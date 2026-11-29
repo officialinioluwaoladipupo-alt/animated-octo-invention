@@ -1,0 +1,86 @@
+@import "tailwindcss";
+
+@theme {
+  --font-jost: "Jost", "Pretendard Variable", system-ui, sans-serif;
+  --font-space-grotesk: "Space Grotesk", "Pretendard Variable", system-ui, sans-serif;
+  --font-space-mono: "Space Mono", ui-monospace, monospace;
+  --font-switzer: "Switzer", "Pretendard Variable", system-ui, sans-serif;
+  --font-pretendard: "Pretendard Variable", system-ui, sans-serif;
+  --font-dm-sans: "DM Sans", system-ui, sans-serif;
+
+  --color-lime: #e2ff51;
+  --color-lilac: #d5b6fa;
+  --color-violet-soft: #e5b5ff;
+  --color-violet: #b67aff;
+  --color-violet-deep: #6408cd;
+  --color-ink: #121212;
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    margin: 0;
+    background: #ffffff;
+    color: #000000;
+    font-family: var(--font-pretendard);
+    overflow-x: hidden;
+  }
+  ::selection {
+    background: #d5b6fa;
+    color: #121212;
+  }
+}
+
+@keyframes ticker {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.ticker {
+  animation: ticker 24s linear infinite;
+}
+.ticker-reverse {
+  animation: ticker 24s linear infinite reverse;
+}
+
+/* Halftone dot treatment used for the AI art circles and collage tiles */
+.halftone {
+  -webkit-mask-image: radial-gradient(circle, #000 1.55px, transparent 2px);
+  mask-image: radial-gradient(circle, #000 1.55px, transparent 2px);
+  -webkit-mask-size: 6px 6px;
+  mask-size: 6px 6px;
+  -webkit-mask-repeat: repeat;
+  mask-repeat: repeat;
+}
+
+.halftone-fine {
+  -webkit-mask-image: radial-gradient(circle, #000 1.05px, transparent 1.4px);
+  mask-image: radial-gradient(circle, #000 1.05px, transparent 1.4px);
+  -webkit-mask-size: 4px 4px;
+  mask-size: 4px 4px;
+  -webkit-mask-repeat: repeat;
+  mask-repeat: repeat;
+}
+
+.dot-field {
+  background-image: radial-gradient(currentColor 1px, transparent 1.35px);
+  background-size: 5px 5px;
+}
+
+.blob {
+  border-radius: 62% 38% 46% 54% / 55% 48% 52% 45%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ticker,
+  .ticker-reverse {
+    animation: none;
+  }
+}
