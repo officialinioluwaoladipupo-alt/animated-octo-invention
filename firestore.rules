@@ -1,0 +1,938 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Primitives ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_.\\-]+$');
+    }
+
+    function isPrimaryAdminEmail() {
+      return isEmailVerified()
+        && request.auth.token.email == 'officialinioluwaoladipupo@gmail.com';
+    }
+
+    function hasAdminDoc() {
+      return isEmailVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function adminRole() {
+      return isPrimaryAdminEmail()
+        ? 'owner'
+        : hasAdminDoc()
+          ? (
+              get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin'
+                ? 'owner'
+                : get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role
+            )
+          : 'none';
+    }
+
+    function isAdmin() {
+      return isEmailVerified() && (isPrimaryAdminEmail() || hasAdminDoc());
+    }
+
+    function isRole(roles) {
+      return isEmailVerified() && (isPrimaryAdminEmail() || (hasAdminDoc() && adminRole() in roles));
+    }
+
+    function isValidEmail(val) {
+      return val is string && val.size() >= 5 && val.size() <= 160 && val.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$');
+    }
+
+    function isValidHttpsOrEmpty(val) {
+      return val is string && val.size() <= 500 && (
+        val == '' || val.matches('^https://.+')
+      );
+    }
+
+    function regStatusFor(uid) {
+      return exists(/databases/$(database)/documents/registrations/$(uid))
+        ? get(/databases/$(database)/documents/registrations/$(uid)).data.status
+        : 'unregistered';
+    }
+
+    function meetsTierMinAmount(status, amount) {
+      return (status == 'paid_standard' && amount >= 2500)
+        || (status == 'paid_pro' && amount >= 7500);
+    }
+
+    // --- Validation Helpers ---
+    function isValidSummitConfig(data) {
+      return data.keys().hasAll([
+        'phase', 'topicsReleased', 'speakersReleased',
+        'freeSeatsRemaining', 'standardEbRemaining', 'proEbRemaining',
+        'buildDayDate', 'summitDate', 'refundCutoff', 'contactEmail', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'phase', 'topicsReleased', 'speakersReleased',
+        'freeSeatsRemaining', 'standardEbRemaining', 'proEbRemaining',
+        'buildDayDate', 'summitDate', 'refundCutoff', 'transferCutoff', 'contactEmail',
+        'liveSessionN', 'liveBreakTime',
+        'maintenance', 'maintenanceKeepAccess', 'paymentsEnabled',
+        'freeRegistrationEnabled', 'waitlistEnabled', 'showSponsorForm',
+        'scheduledPhase', 'scheduledPhaseAt', 'scheduledTopicsAt',
+        'standardEarlyPrice', 'standardRegularPrice', 'proEarlyPrice', 'proRegularPrice',
+        'freeCap', 'standardCap', 'proCap', 'earlyBirdHours', 'earlyBirdAudience',
+        'environment', 'termsVersion', 'privacyVersion', 'allowlistNote',
+        'lastBackupAt', 'lastWebhookAt', 'lastCronRunAt',
+        'version', 'lastEditedBy', 'updatedAt'
+      ])
+      && data.phase in ['waitlist', 'open', 'live', 'after']
+      && data.topicsReleased is bool
+      && data.speakersReleased is bool
+      && data.freeSeatsRemaining is int && data.freeSeatsRemaining >= 0 && data.freeSeatsRemaining <= 50000
+      && data.standardEbRemaining is int && data.standardEbRemaining >= 0 && data.standardEbRemaining <= 50000
+      && data.proEbRemaining is int && data.proEbRemaining >= 0 && data.proEbRemaining <= 50000
+      && data.buildDayDate is string && data.buildDayDate.size() >= 1 && data.buildDayDate.size() <= 64
+      && data.summitDate is string && data.summitDate.size() >= 1 && data.summitDate.size() <= 64
+      && data.refundCutoff is string && data.refundCutoff.size() >= 1 && data.refundCutoff.size() <= 64
+      && isValidEmail(data.contactEmail)
+      && (!('transferCutoff' in data) || (data.transferCutoff is string && data.transferCutoff.size() <= 64))
+      && (!('liveSessionN' in data) || (data.liveSessionN is string && data.liveSessionN.size() <= 16))
+      && (!('liveBreakTime' in data) || (data.liveBreakTime is string && data.liveBreakTime.size() <= 64))
+      && (!('maintenance' in data) || data.maintenance is bool)
+      && (!('maintenanceKeepAccess' in data) || data.maintenanceKeepAccess is bool)
+      && (!('paymentsEnabled' in data) || data.paymentsEnabled is bool)
+      && (!('freeRegistrationEnabled' in data) || data.freeRegistrationEnabled is bool)
+      && (!('waitlistEnabled' in data) || data.waitlistEnabled is bool)
+      && (!('showSponsorForm' in data) || data.showSponsorForm is bool)
+      && (!('scheduledPhase' in data) || (data.scheduledPhase is string && data.scheduledPhase.size() <= 16))
+      && (!('scheduledPhaseAt' in data) || (data.scheduledPhaseAt is string && data.scheduledPhaseAt.size() <= 64))
+      && (!('scheduledTopicsAt' in data) || (data.scheduledTopicsAt is string && data.scheduledTopicsAt.size() <= 64))
+      && (!('standardEarlyPrice' in data) || (data.standardEarlyPrice is int && data.standardEarlyPrice >= 0 && data.standardEarlyPrice <= 500000))
+      && (!('standardRegularPrice' in data) || (data.standardRegularPrice is int && data.standardRegularPrice >= 0 && data.standardRegularPrice <= 500000))
+      && (!('proEarlyPrice' in data) || (data.proEarlyPrice is int && data.proEarlyPrice >= 0 && data.proEarlyPrice <= 500000))
+      && (!('proRegularPrice' in data) || (data.proRegularPrice is int && data.proRegularPrice >= 0 && data.proRegularPrice <= 500000))
+      && (!('freeCap' in data) || (data.freeCap is int && data.freeCap >= 0 && data.freeCap <= 50000))
+      && (!('standardCap' in data) || (data.standardCap is int && data.standardCap >= 0 && data.standardCap <= 50000))
+      && (!('proCap' in data) || (data.proCap is int && data.proCap >= 0 && data.proCap <= 50000))
+      && (!('earlyBirdHours' in data) || (data.earlyBirdHours is int && data.earlyBirdHours >= 1 && data.earlyBirdHours <= 720))
+      && (!('earlyBirdAudience' in data) || (data.earlyBirdAudience is string && data.earlyBirdAudience.size() <= 40))
+      && (!('environment' in data) || data.environment in ['production', 'staging'])
+      && (!('termsVersion' in data) || (data.termsVersion is string && data.termsVersion.size() <= 32))
+      && (!('privacyVersion' in data) || (data.privacyVersion is string && data.privacyVersion.size() <= 32))
+      && (!('allowlistNote' in data) || (data.allowlistNote is string && data.allowlistNote.size() <= 300))
+      && (!('lastBackupAt' in data) || (data.lastBackupAt is string && data.lastBackupAt.size() <= 64))
+      && (!('lastWebhookAt' in data) || (data.lastWebhookAt is string && data.lastWebhookAt.size() <= 64))
+      && (!('lastCronRunAt' in data) || (data.lastCronRunAt is string && data.lastCronRunAt.size() <= 64))
+      && (!('version' in data) || (data.version is int && data.version >= 1 && data.version <= 1000000))
+      && (!('lastEditedBy' in data) || (data.lastEditedBy is string && data.lastEditedBy.size() <= 160))
+      && data.updatedAt == request.time;
+    }
+
+    function isValidVaultFree(data) {
+      return data.keys().hasAll(['youtubeStreamUrl', 'streamNote', 'updatedAt'])
+      && data.keys().hasOnly(['youtubeStreamUrl', 'streamNote', 'updatedAt'])
+      && isValidHttpsOrEmpty(data.youtubeStreamUrl)
+      && data.streamNote is string && data.streamNote.size() <= 300
+      && data.updatedAt == request.time;
+    }
+
+    function isValidVaultStandard(data) {
+      return data.keys().hasAll([
+        'zoomJoinUrl', 'zoomPasscode', 'replayPlaylistUrl',
+        'workshopJoinUrl', 'resourcePackUrl', 'reportUrl',
+        'certificateNote', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'zoomJoinUrl', 'zoomPasscode', 'replayPlaylistUrl',
+        'workshopJoinUrl', 'resourcePackUrl', 'reportUrl',
+        'certificateNote', 'zoomBuildDayUrl', 'zoomDay2Url',
+        'buildDayReplayUrl', 'sessionReplays', 'certificateTemplateUrl',
+        'updatedAt'
+      ])
+      && isValidHttpsOrEmpty(data.zoomJoinUrl)
+      && data.zoomPasscode is string && data.zoomPasscode.size() <= 64
+      && (!('zoomBuildDayUrl' in data) || isValidHttpsOrEmpty(data.zoomBuildDayUrl))
+      && (!('zoomDay2Url' in data) || isValidHttpsOrEmpty(data.zoomDay2Url))
+      && (!('buildDayReplayUrl' in data) || isValidHttpsOrEmpty(data.buildDayReplayUrl))
+      && isValidHttpsOrEmpty(data.replayPlaylistUrl)
+      && (!('sessionReplays' in data) || (data.sessionReplays is map && data.sessionReplays.size() <= 12))
+      && isValidHttpsOrEmpty(data.workshopJoinUrl)
+      && isValidHttpsOrEmpty(data.resourcePackUrl)
+      && isValidHttpsOrEmpty(data.reportUrl)
+      && (!('certificateTemplateUrl' in data) || isValidHttpsOrEmpty(data.certificateTemplateUrl))
+      && data.certificateNote is string && data.certificateNote.size() <= 300
+      && data.updatedAt == request.time;
+    }
+
+    function isValidVaultPro(data) {
+      return data.keys().hasAll(['roundtableUrl', 'roundtableSchedule', 'directoryUrl', 'updatedAt'])
+      && data.keys().hasOnly(['roundtableUrl', 'roundtableSchedule', 'directoryUrl', 'reportFullUrl', 'updatedAt'])
+      && isValidHttpsOrEmpty(data.roundtableUrl)
+      && data.roundtableSchedule is string && data.roundtableSchedule.size() <= 200
+      && isValidHttpsOrEmpty(data.directoryUrl)
+      && (!('reportFullUrl' in data) || isValidHttpsOrEmpty(data.reportFullUrl))
+      && data.updatedAt == request.time;
+    }
+
+    function isValidSession(data) {
+      return data.keys().hasAll(['n', 'title', 'body', 'stack', 'isPublished', 'order', 'updatedAt'])
+      && data.keys().hasOnly([
+        'n', 'title', 'body', 'stack', 'partner',
+        'day', 'startTimeWat', 'endTimeWat', 'africanAngle', 'walkthroughNote',
+        'backupTopic', 'moderatorName', 'version',
+        'isPublished', 'order', 'updatedAt'
+      ])
+      && data.n is string && data.n.size() >= 1 && data.n.size() <= 8
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+      && data.body is string && data.body.size() >= 1 && data.body.size() <= 600
+      && data.stack is list && data.stack.size() <= 10
+      && (data.stack.size() == 0 || (data.stack[0] is string && data.stack[0].size() <= 60))
+      && (!('partner' in data) || (data.partner is string && data.partner.size() <= 120))
+      && (!('day' in data) || data.day in ['Day 1', 'Day 2'])
+      && (!('startTimeWat' in data) || (data.startTimeWat is string && data.startTimeWat.size() <= 16))
+      && (!('endTimeWat' in data) || (data.endTimeWat is string && data.endTimeWat.size() <= 16))
+      && (!('africanAngle' in data) || (data.africanAngle is string && data.africanAngle.size() <= 600))
+      && (!('walkthroughNote' in data) || (data.walkthroughNote is string && data.walkthroughNote.size() <= 200))
+      && (!('backupTopic' in data) || (data.backupTopic is string && data.backupTopic.size() <= 200))
+      && (!('moderatorName' in data) || (data.moderatorName is string && data.moderatorName.size() <= 120))
+      && (!('version' in data) || (data.version is int && data.version >= 1 && data.version <= 1000000))
+      && data.isPublished is bool
+      && data.order is int && data.order >= 0 && data.order <= 100
+      && data.updatedAt == request.time;
+    }
+
+    function isValidSpeaker(data) {
+      return data.keys().hasAll([
+        'session', 'focus', 'name', 'role', 'firm',
+        'location', 'bio', 'photoUrl', 'isPublished', 'order', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'session', 'focus', 'name', 'role', 'firm',
+        'location', 'bio', 'photoUrl', 'status', 'isReserve', 'checklist', 'version',
+        'isPublished', 'order', 'updatedAt'
+      ])
+      && data.session is string && data.session.size() >= 1 && data.session.size() <= 8
+      && data.focus is string && data.focus.size() >= 1 && data.focus.size() <= 100
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.role is string && data.role.size() <= 120
+      && data.firm is string && data.firm.size() <= 120
+      && data.location is string && data.location.size() <= 120
+      && data.bio is string && data.bio.size() <= 500
+      && isValidHttpsOrEmpty(data.photoUrl)
+      && (!('status' in data) || data.status in ['invited', 'confirmed', 'slides_received', 'release_signed'])
+      && (!('isReserve' in data) || data.isReserve is bool)
+      && (!('checklist' in data) || (data.checklist is map && data.checklist.size() <= 10))
+      && (!('version' in data) || (data.version is int && data.version >= 1 && data.version <= 1000000))
+      && data.isPublished is bool
+      && data.order is int && data.order >= 0 && data.order <= 100
+      && data.updatedAt == request.time;
+    }
+
+    function isValidModerator(data) {
+      return data.keys().hasAll([
+        'session', 'name', 'role', 'firm', 'location',
+        'bio', 'photoUrl', 'cueSheetUrl', 'isPublished', 'order', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'session', 'name', 'role', 'firm', 'location',
+        'bio', 'photoUrl', 'cueSheetUrl', 'isPublished', 'order', 'updatedAt'
+      ])
+      && data.session is string && data.session.size() >= 1 && data.session.size() <= 8
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.role is string && data.role.size() <= 120
+      && data.firm is string && data.firm.size() <= 120
+      && data.location is string && data.location.size() <= 120
+      && data.bio is string && data.bio.size() <= 500
+      && isValidHttpsOrEmpty(data.photoUrl)
+      && isValidHttpsOrEmpty(data.cueSheetUrl)
+      && data.isPublished is bool
+      && data.order is int && data.order >= 0 && data.order <= 100
+      && data.updatedAt == request.time;
+    }
+
+    function isValidStudio(data) {
+      return data.keys().hasAll(['name', 'city', 'country', 'seatCount', 'approved', 'updatedAt'])
+      && data.keys().hasOnly(['name', 'city', 'country', 'seatCount', 'approved', 'updatedAt'])
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
+      && data.country is string && data.country.size() >= 1 && data.country.size() <= 80
+      && data.seatCount is int && data.seatCount >= 3 && data.seatCount <= 500
+      && data.approved is bool
+      && data.updatedAt == request.time;
+    }
+
+    function isValidRegistration(data) {
+      return data.keys().hasAll([
+        'uid', 'email', 'displayName', 'discipline', 'organization', 'city',
+        'status', 'isWaitlisted', 'amountPaidNgn', 'paymentReference',
+        'referralCode', 'referredByCode', 'refundStatus', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'email', 'displayName', 'discipline', 'organization', 'city',
+        'status', 'isWaitlisted', 'amountPaidNgn', 'paymentReference',
+        'referralCode', 'referredByCode', 'refundStatus',
+        'updatesOptIn', 'partnerShareOptIn',
+        'compType', 'compReason', 'adminNote', 'anonymised', 'version',
+        'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && isValidEmail(data.email)
+      && data.displayName is string && data.displayName.size() <= 120
+      && data.discipline is string && data.discipline.size() <= 80
+      && data.organization is string && data.organization.size() <= 120
+      && data.city is string && data.city.size() <= 80
+      && data.status in ['waitlisted', 'free_live', 'paid_standard', 'paid_pro']
+      && data.isWaitlisted is bool
+      && data.amountPaidNgn is int && data.amountPaidNgn >= 0 && data.amountPaidNgn <= 1000000
+      && data.paymentReference is string && data.paymentReference.size() <= 128
+      && data.referralCode is string && data.referralCode.size() >= 4 && data.referralCode.size() <= 16 && data.referralCode.matches('^[A-Z0-9]+$')
+      && data.referredByCode is string && data.referredByCode.size() <= 16
+      && data.refundStatus in ['none', 'requested', 'refunded']
+      && (!('updatesOptIn' in data) || data.updatesOptIn is bool)
+      && (!('partnerShareOptIn' in data) || data.partnerShareOptIn is bool)
+      && (!('compType' in data) || (data.compType is string && data.compType.size() <= 32))
+      && (!('compReason' in data) || (data.compReason is string && data.compReason.size() <= 300))
+      && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 500))
+      && (!('anonymised' in data) || data.anonymised is bool)
+      && (!('version' in data) || (data.version is int && data.version >= 1 && data.version <= 1000000))
+      && data.updatedAt == request.time;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+        'reference', 'uid', 'email', 'tier', 'priceType', 'amountNgn', 'status', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'reference', 'uid', 'email', 'tier', 'priceType', 'amountNgn', 'status',
+        'reviewReason', 'refundReference', 'adminNote', 'paystackRaw', 'version',
+        'createdAt', 'updatedAt'
+      ])
+      && data.reference is string && data.reference.size() >= 6 && data.reference.size() <= 128
+      && isValidId(data.uid)
+      && isValidEmail(data.email)
+      && data.tier in ['standard', 'pro']
+      && data.priceType in ['early', 'regular', 'upgrade', 'comp']
+      && data.amountNgn is int && data.amountNgn >= 0 && data.amountNgn <= 1000000
+      && data.status in ['pending', 'paid', 'verified', 'needs_review', 'abandoned', 'refunded']
+      && (!('reviewReason' in data) || (data.reviewReason is string && data.reviewReason.size() <= 300))
+      && (!('refundReference' in data) || (data.refundReference is string && data.refundReference.size() <= 128))
+      && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 400))
+      && (!('paystackRaw' in data) || (data.paystackRaw is string && data.paystackRaw.size() <= 4000))
+      && (!('version' in data) || (data.version is int && data.version >= 1 && data.version <= 1000000))
+      && data.updatedAt == request.time;
+    }
+
+    function isValidSponsorCRM(data) {
+      return data.keys().hasAll([
+        'company', 'contactName', 'email', 'country', 'stage', 'showPublic', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'company', 'contactName', 'email', 'phone', 'country', 'notes', 'stage',
+        'sessionN', 'agreementStatus', 'paymentStatus', 'assetsChecklist',
+        'publicName', 'publicLogoUrl', 'publicTagline', 'showPublic',
+        'nextAction', 'nextDueDate', 'version', 'createdAt', 'updatedAt'
+      ])
+      && data.company is string && data.company.size() >= 1 && data.company.size() <= 140
+      && data.contactName is string && data.contactName.size() >= 1 && data.contactName.size() <= 120
+      && isValidEmail(data.email)
+      && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+      && data.country is string && data.country.size() >= 1 && data.country.size() <= 80
+      && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1200))
+      && data.stage in ['prospect', 'contacted', 'call_booked', 'proposal_sent', 'signed', 'paid']
+      && (!('sessionN' in data) || (data.sessionN is string && data.sessionN.size() <= 8))
+      && (!('agreementStatus' in data) || (data.agreementStatus is string && data.agreementStatus.size() <= 32))
+      && (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus.size() <= 32))
+      && (!('assetsChecklist' in data) || (data.assetsChecklist is map && data.assetsChecklist.size() <= 12))
+      && (!('publicName' in data) || (data.publicName is string && data.publicName.size() <= 140))
+      && (!('publicLogoUrl' in data) || isValidHttpsOrEmpty(data.publicLogoUrl))
+      && (!('publicTagline' in data) || (data.publicTagline is string && data.publicTagline.size() <= 220))
+      && data.showPublic is bool
+      && (!('nextAction' in data) || (data.nextAction is string && data.nextAction.size() <= 200))
+      && (!('nextDueDate' in data) || (data.nextDueDate is string && data.nextDueDate.size() <= 32))
+      && (!('version' in data) || (data.version is int && data.version >= 1 && data.version <= 1000000))
+      && data.updatedAt == request.time;
+    }
+
+    function isValidSponsorFinance(data) {
+      return data.keys().hasAll(['sponsorId', 'amountNgn', 'depositNgn', 'invoiceNumber', 'updatedAt'])
+      && data.keys().hasOnly([
+        'sponsorId', 'amountNgn', 'depositNgn', 'balanceDueDate', 'invoiceNumber', 'paymentRef', 'updatedAt'
+      ])
+      && isValidId(data.sponsorId)
+      && data.amountNgn is int && data.amountNgn >= 0 && data.amountNgn <= 100000000
+      && data.depositNgn is int && data.depositNgn >= 0 && data.depositNgn <= 100000000
+      && (!('balanceDueDate' in data) || (data.balanceDueDate is string && data.balanceDueDate.size() <= 32))
+      && data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 40
+      && (!('paymentRef' in data) || (data.paymentRef is string && data.paymentRef.size() <= 128))
+      && data.updatedAt == request.time;
+    }
+
+    function isValidContentBlock(data) {
+      return data.keys().hasAll(['key', 'section', 'label', 'draftValue', 'publishedValue', 'version', 'updatedAt'])
+      && data.keys().hasOnly([
+        'key', 'section', 'label', 'draftValue', 'publishedValue',
+        'draftVariants', 'publishedVariants', 'charLimit',
+        'allowedPlaceholders', 'version', 'lastChangeNote', 'updatedBy', 'updatedAt'
+      ])
+      && data.key is string && data.key.size() >= 1 && data.key.size() <= 80
+      && data.section is string && data.section.size() >= 1 && data.section.size() <= 40
+      && data.label is string && data.label.size() >= 1 && data.label.size() <= 120
+      && data.draftValue is string && data.draftValue.size() <= 2000
+      && data.publishedValue is string && data.publishedValue.size() <= 2000
+      && (!('draftVariants' in data) || (data.draftVariants is map && data.draftVariants.size() <= 20))
+      && (!('publishedVariants' in data) || (data.publishedVariants is map && data.publishedVariants.size() <= 20))
+      && (!('charLimit' in data) || (data.charLimit is int && data.charLimit >= 10 && data.charLimit <= 5000))
+      && (!('allowedPlaceholders' in data) || (data.allowedPlaceholders is list && data.allowedPlaceholders.size() <= 20))
+      && data.version is int && data.version >= 1 && data.version <= 1000000
+      && (!('lastChangeNote' in data) || (data.lastChangeNote is string && data.lastChangeNote.size() <= 200))
+      && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 160))
+      && data.updatedAt == request.time;
+    }
+
+    function isValidContentVersion(data) {
+      return data.keys().hasAll(['blockKey', 'version', 'snapshot', 'changeNote', 'publishedBy', 'createdAt'])
+      && data.keys().hasOnly(['blockKey', 'version', 'snapshot', 'variantsSnapshot', 'changeNote', 'publishedBy', 'createdAt'])
+      && data.blockKey is string && data.blockKey.size() >= 1 && data.blockKey.size() <= 80
+      && data.version is int && data.version >= 1 && data.version <= 1000000
+      && data.snapshot is string && data.snapshot.size() <= 2000
+      && (!('variantsSnapshot' in data) || (data.variantsSnapshot is map && data.variantsSnapshot.size() <= 20))
+      && data.changeNote is string && data.changeNote.size() >= 1 && data.changeNote.size() <= 200
+      && data.publishedBy is string && data.publishedBy.size() <= 160
+      && data.createdAt == request.time;
+    }
+
+    function isValidEmailTemplate(data) {
+      return data.keys().hasAll(['key', 'name', 'subject', 'body', 'paused', 'updatedAt'])
+      && data.keys().hasOnly(['key', 'name', 'subject', 'body', 'paused', 'updatedBy', 'updatedAt'])
+      && data.key is string && data.key.size() >= 1 && data.key.size() <= 80
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 200
+      && data.body is string && data.body.size() >= 1 && data.body.size() <= 5000
+      && data.paused is bool
+      && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 160))
+      && data.updatedAt == request.time;
+    }
+
+    function isValidEmailCampaign(data) {
+      return data.keys().hasAll(['subject', 'body', 'segment', 'recipientCount', 'status', 'sentBy', 'createdAt'])
+      && data.keys().hasOnly(['subject', 'body', 'segment', 'recipientCount', 'status', 'sentBy', 'createdAt'])
+      && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 200
+      && data.body is string && data.body.size() >= 1 && data.body.size() <= 5000
+      && data.segment is string && data.segment.size() >= 1 && data.segment.size() <= 80
+      && data.recipientCount is int && data.recipientCount >= 0 && data.recipientCount <= 50000
+      && data.status in ['queued', 'sent', 'failed', 'paused']
+      && data.sentBy is string && data.sentBy.size() <= 160
+      && data.createdAt == request.time;
+    }
+
+    function isValidEmailSuppression(data) {
+      return data.keys().hasAll(['email', 'reason', 'addedBy', 'createdAt'])
+      && data.keys().hasOnly(['email', 'reason', 'addedBy', 'createdAt'])
+      && isValidEmail(data.email)
+      && data.reason in ['bounce', 'unsubscribe', 'gdpr_erase', 'manual']
+      && data.addedBy is string && data.addedBy.size() <= 160
+      && data.createdAt == request.time;
+    }
+
+    function isValidPoll(data) {
+      return data.keys().hasAll([
+        'title', 'sessionN', 'responsesCount', 'options', 'counts', 'headlineFindings', 'uploadedBy', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'title', 'sessionN', 'questionBankKey', 'responsesCount', 'options', 'counts', 'headlineFindings', 'uploadedBy', 'createdAt', 'updatedAt'
+      ])
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+      && data.sessionN is string && data.sessionN.size() >= 1 && data.sessionN.size() <= 16
+      && (!('questionBankKey' in data) || (data.questionBankKey is string && data.questionBankKey.size() <= 80))
+      && data.responsesCount is int && data.responsesCount >= 0 && data.responsesCount <= 100000
+      && data.options is list && data.options.size() <= 20
+      && data.counts is map && data.counts.size() <= 20
+      && data.headlineFindings is string && data.headlineFindings.size() <= 1500
+      && data.uploadedBy is string && data.uploadedBy.size() <= 160
+      && data.updatedAt == request.time;
+    }
+
+    function isValidCounterAdjustment(data) {
+      return data.keys().hasAll(['counterKey', 'delta', 'previousValue', 'nextValue', 'reason', 'actorUid', 'actorEmail', 'createdAt'])
+      && data.keys().hasOnly(['counterKey', 'delta', 'previousValue', 'nextValue', 'reason', 'actorUid', 'actorEmail', 'createdAt'])
+      && data.counterKey is string && data.counterKey.size() >= 1 && data.counterKey.size() <= 40
+      && data.delta is int && data.delta >= -10000 && data.delta <= 10000
+      && data.previousValue is int && data.previousValue >= 0
+      && data.nextValue is int && data.nextValue >= 0
+      && data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 300
+      && data.actorUid == request.auth.uid
+      && isValidEmail(data.actorEmail)
+      && data.createdAt == request.time;
+    }
+
+    function isValidSavedView(data) {
+      return data.keys().hasAll(['name', 'scope', 'filters', 'createdBy', 'createdAt'])
+      && data.keys().hasOnly(['name', 'scope', 'filters', 'createdBy', 'createdAt'])
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+      && data.scope in ['attendees', 'orders', 'sponsors', 'segment']
+      && data.filters is map && data.filters.size() <= 20
+      && data.createdBy == request.auth.uid
+      && data.createdAt == request.time;
+    }
+
+    function isValidRunbook(data) {
+      return data.keys().hasAll(['checks', 'updatedBy', 'updatedAt'])
+      && data.keys().hasOnly(['checks', 'updatedBy', 'updatedAt'])
+      && data.checks is map && data.checks.size() <= 30
+      && data.updatedBy is string && data.updatedBy.size() <= 160
+      && data.updatedAt == request.time;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorUid', 'actorEmail', 'actorRole', 'action', 'targetCollection', 'targetId', 'reason', 'createdAt'])
+      && data.keys().hasOnly(['actorUid', 'actorEmail', 'actorRole', 'action', 'targetCollection', 'targetId', 'reason', 'beforeJson', 'afterJson', 'createdAt'])
+      && data.actorUid == request.auth.uid
+      && isValidEmail(data.actorEmail)
+      && data.actorRole is string && data.actorRole.size() >= 1 && data.actorRole.size() <= 32
+      && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
+      && data.targetCollection is string && data.targetCollection.size() >= 1 && data.targetCollection.size() <= 80
+      && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
+      && data.reason is string && data.reason.size() <= 400
+      && (!('beforeJson' in data) || (data.beforeJson is string && data.beforeJson.size() <= 4000))
+      && (!('afterJson' in data) || (data.afterJson is string && data.afterJson.size() <= 4000))
+      && data.createdAt == request.time;
+    }
+
+    function isValidSecurityEvent(data) {
+      return data.keys().hasAll(['uid', 'email', 'event', 'createdAt'])
+      && data.keys().hasOnly(['uid', 'email', 'event', 'createdAt'])
+      && data.uid == request.auth.uid
+      && isValidEmail(data.email)
+      && data.event is string && data.event.size() >= 1 && data.event.size() <= 64
+      && data.createdAt == request.time;
+    }
+
+    function isValidNextEdition(data) {
+      return data.keys().hasAll(['email', 'createdAt'])
+      && data.keys().hasOnly(['email', 'createdAt'])
+      && isValidEmail(data.email)
+      && data.createdAt == request.time;
+    }
+
+    function isValidReferralCode(data) {
+      return data.keys().hasAll(['code', 'uid', 'createdAt'])
+      && data.keys().hasOnly(['code', 'uid', 'createdAt'])
+      && data.code is string && data.code.size() >= 4 && data.code.size() <= 16 && data.code.matches('^[A-Z0-9]+$')
+      && data.uid == request.auth.uid
+      && data.createdAt == request.time;
+    }
+
+    function isValidReferral(data) {
+      return data.keys().hasAll(['referredUid', 'referrerUid', 'code', 'createdAt'])
+      && data.keys().hasOnly(['referredUid', 'referrerUid', 'code', 'createdAt'])
+      && data.referredUid == request.auth.uid
+      && isValidId(data.referrerUid)
+      && data.referrerUid != request.auth.uid
+      && data.code is string && data.code.size() >= 4 && data.code.size() <= 16 && data.code.matches('^[A-Z0-9]+$')
+      && data.createdAt == request.time;
+    }
+
+    function isValidInquiry(data) {
+      return data.keys().hasAll([
+        'uid', 'email', 'kind', 'name', 'organization', 'country',
+        'seatCount', 'message', 'status', 'adminNote', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'email', 'kind', 'name', 'organization', 'country',
+        'seatCount', 'message', 'status', 'adminNote', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && isValidEmail(data.email)
+      && data.kind in ['studio', 'partner', 'country_lead']
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.organization is string && data.organization.size() >= 1 && data.organization.size() <= 140
+      && data.country is string && data.country.size() >= 1 && data.country.size() <= 80
+      && data.seatCount is int && data.seatCount >= 0 && data.seatCount <= 500
+      && data.message is string && data.message.size() >= 1 && data.message.size() <= 1200
+      && data.status in ['new', 'reviewing', 'approved', 'declined']
+      && data.adminNote is string && data.adminNote.size() <= 400
+      && data.updatedAt == request.time;
+    }
+
+    function isValidAdminRole(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'addedBy', 'createdAt'])
+      && data.keys().hasOnly(['uid', 'email', 'name', 'role', 'twoFaRequired', 'addedBy', 'createdAt', 'updatedAt'])
+      && isValidId(data.uid)
+      && isValidEmail(data.email)
+      && (!('name' in data) || (data.name is string && data.name.size() <= 120))
+      && data.role in ['owner', 'editor', 'ops', 'finance', 'support', 'admin']
+      && (!('twoFaRequired' in data) || data.twoFaRequired is bool)
+      && isValidId(data.addedBy)
+      && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    match /test/connection {
+      allow get: if true;
+    }
+
+    match /config/{docId} {
+      allow get: if isValidId(docId) && docId == 'summit';
+      allow create: if isValidId(docId) && docId == 'summit' && isRole(['owner']) && isValidSummitConfig(incoming());
+      allow update: if isValidId(docId) && docId == 'summit' && isValidSummitConfig(incoming()) && (
+        isRole(['owner']) ||
+        (
+          isRole(['ops']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'maintenance', 'maintenanceKeepAccess', 'paymentsEnabled',
+            'freeRegistrationEnabled', 'waitlistEnabled', 'showSponsorForm',
+            'liveSessionN', 'liveBreakTime', 'lastEditedBy', 'version', 'updatedAt'
+          ])
+        ) ||
+        (
+          isEmailVerified() && (
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['freeSeatsRemaining', 'updatedAt'])
+              && existing().phase in ['open', 'live']
+              && existing().freeSeatsRemaining > 0
+              && incoming().freeSeatsRemaining == existing().freeSeatsRemaining - 1
+              && regStatusFor(request.auth.uid) in ['unregistered', 'waitlisted']
+              && getAfter(/databases/$(database)/documents/registrations/$(request.auth.uid)).data.status == 'free_live'
+            ) ||
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['standardEbRemaining', 'updatedAt'])
+              && existing().phase == 'open'
+              && existing().standardEbRemaining > 0
+              && incoming().standardEbRemaining == existing().standardEbRemaining - 1
+              && regStatusFor(request.auth.uid) in ['unregistered', 'waitlisted', 'free_live']
+              && getAfter(/databases/$(database)/documents/registrations/$(request.auth.uid)).data.status == 'paid_standard'
+              && getAfter(/databases/$(database)/documents/registrations/$(request.auth.uid)).data.isWaitlisted == true
+            ) ||
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['proEbRemaining', 'updatedAt'])
+              && existing().phase == 'open'
+              && existing().proEbRemaining > 0
+              && incoming().proEbRemaining == existing().proEbRemaining - 1
+              && regStatusFor(request.auth.uid) in ['unregistered', 'waitlisted', 'free_live', 'paid_standard']
+              && getAfter(/databases/$(database)/documents/registrations/$(request.auth.uid)).data.status == 'paid_pro'
+              && getAfter(/databases/$(database)/documents/registrations/$(request.auth.uid)).data.isWaitlisted == true
+            )
+          )
+        )
+      );
+    }
+
+    match /vault/{tierDoc} {
+      allow get: if isValidId(tierDoc) && (
+        (tierDoc == 'free' && (
+          isRole(['owner', 'ops']) ||
+          (isEmailVerified() && regStatusFor(request.auth.uid) in ['free_live', 'paid_standard', 'paid_pro'])
+        )) ||
+        (tierDoc == 'standard' && (
+          isRole(['owner', 'ops']) ||
+          (isEmailVerified() && regStatusFor(request.auth.uid) in ['paid_standard', 'paid_pro'])
+        )) ||
+        (tierDoc == 'pro' && (
+          isRole(['owner', 'ops']) ||
+          (isEmailVerified() && regStatusFor(request.auth.uid) == 'paid_pro')
+        ))
+      );
+
+      allow create, update: if isValidId(tierDoc) && isRole(['owner', 'ops']) && (
+        (tierDoc == 'free' && isValidVaultFree(incoming())) ||
+        (tierDoc == 'standard' && isValidVaultStandard(incoming())) ||
+        (tierDoc == 'pro' && isValidVaultPro(incoming()))
+      );
+    }
+
+    match /sessions/{sessionId} {
+      allow get: if isValidId(sessionId) && (existing().isPublished == true || isRole(['owner', 'editor', 'ops']));
+      allow list: if resource.data.isPublished == true || isRole(['owner', 'editor', 'ops']);
+      allow create, update: if isValidId(sessionId) && isRole(['owner', 'editor']) && isValidSession(incoming());
+      allow delete: if isValidId(sessionId) && isRole(['owner', 'editor']);
+    }
+
+    match /speakers/{speakerId} {
+      allow get: if isValidId(speakerId) && (existing().isPublished == true || isRole(['owner', 'editor', 'ops']));
+      allow list: if resource.data.isPublished == true || isRole(['owner', 'editor', 'ops']);
+      allow create, update: if isValidId(speakerId) && isRole(['owner', 'editor']) && isValidSpeaker(incoming());
+      allow delete: if isValidId(speakerId) && isRole(['owner', 'editor']);
+    }
+
+    match /moderators/{moderatorId} {
+      allow get: if isValidId(moderatorId) && (existing().isPublished == true || isRole(['owner', 'editor', 'ops']));
+      allow list: if resource.data.isPublished == true || isRole(['owner', 'editor', 'ops']);
+      allow create, update: if isValidId(moderatorId) && isRole(['owner', 'editor']) && isValidModerator(incoming());
+      allow delete: if isValidId(moderatorId) && isRole(['owner', 'editor']);
+    }
+
+    match /studios/{studioId} {
+      allow get: if isValidId(studioId) && (existing().approved == true || isRole(['owner', 'ops', 'editor']));
+      allow list: if resource.data.approved == true || isRole(['owner', 'ops', 'editor']);
+      allow create, update: if isValidId(studioId) && isRole(['owner', 'ops']) && isValidStudio(incoming());
+      allow delete: if isValidId(studioId) && isRole(['owner', 'ops']);
+    }
+
+    match /registrations/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isRole(['owner', 'ops', 'support']));
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isRole(['owner', 'ops', 'support']));
+
+      allow create: if isValidId(uid)
+        && isEmailVerified()
+        && isValidRegistration(incoming())
+        && incoming().createdAt == request.time
+        && (
+          isRole(['owner', 'ops']) ||
+          (
+            isOwner(uid)
+            && incoming().uid == request.auth.uid
+            && incoming().email == request.auth.token.email
+            && incoming().refundStatus == 'none'
+            && (
+              incoming().status == 'waitlisted' ||
+              (incoming().status == 'free_live' && incoming().amountPaidNgn == 0) ||
+              (
+                incoming().status in ['paid_standard', 'paid_pro']
+                && meetsTierMinAmount(incoming().status, incoming().amountPaidNgn)
+                && incoming().paymentReference.size() >= 6
+              )
+            )
+          )
+        );
+
+      allow update: if isValidId(uid)
+        && isEmailVerified()
+        && isValidRegistration(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && (
+          isRole(['owner']) ||
+          (
+            isRole(['ops'])
+            && incoming().email == existing().email
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'discipline', 'organization', 'city',
+              'status', 'isWaitlisted', 'compType', 'compReason', 'adminNote',
+              'version', 'updatedAt'
+            ])
+          ) ||
+          (
+            isRole(['finance'])
+            && incoming().email == existing().email
+            && incoming().diff(existing()).affectedKeys().hasOnly(['refundStatus', 'version', 'updatedAt'])
+          ) ||
+          (
+            isOwner(uid)
+            && incoming().email == existing().email
+            && incoming().referralCode == existing().referralCode
+            && incoming().referredByCode == existing().referredByCode
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'discipline', 'organization', 'city', 'updatesOptIn', 'partnerShareOptIn', 'updatedAt']) ||
+              (
+                existing().status == 'waitlisted'
+                && incoming().status == 'free_live'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'displayName', 'discipline', 'organization', 'city', 'updatesOptIn', 'partnerShareOptIn', 'updatedAt'])
+              ) ||
+              (
+                incoming().status in ['paid_standard', 'paid_pro']
+                && !(existing().status == 'paid_pro' && incoming().status == 'paid_standard')
+                && meetsTierMinAmount(incoming().status, incoming().amountPaidNgn)
+                && incoming().amountPaidNgn >= existing().amountPaidNgn
+                && incoming().paymentReference.size() >= 6
+                && incoming().isWaitlisted == true
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'isWaitlisted', 'amountPaidNgn', 'paymentReference',
+                  'displayName', 'discipline', 'organization', 'city',
+                  'updatesOptIn', 'partnerShareOptIn', 'updatedAt'
+                ])
+              ) ||
+              (
+                existing().status in ['paid_standard', 'paid_pro']
+                && existing().refundStatus == 'none'
+                && incoming().refundStatus == 'requested'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['refundStatus', 'updatedAt'])
+              )
+            )
+          )
+        );
+    }
+
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && (
+        (isSignedIn() && existing().uid == request.auth.uid) ||
+        isRole(['owner', 'ops', 'finance', 'support'])
+      );
+      allow list: if isSignedIn() && (
+        resource.data.uid == request.auth.uid ||
+        isRole(['owner', 'ops', 'finance', 'support'])
+      );
+      allow create: if isValidId(orderId) && isEmailVerified() && isValidOrder(incoming()) && incoming().createdAt == request.time && (
+        isRole(['owner', 'finance', 'ops']) ||
+        (isOwner(incoming().uid) && incoming().email == request.auth.token.email)
+      );
+      allow update: if isValidId(orderId)
+        && isRole(['owner', 'finance'])
+        && isValidOrder(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().uid == existing().uid;
+    }
+
+    match /sponsors/{sponsorId} {
+      allow get, list: if isRole(['owner', 'editor', 'ops', 'finance']);
+      allow create: if isValidId(sponsorId) && isRole(['owner', 'editor', 'finance']) && isValidSponsorCRM(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(sponsorId) && isRole(['owner', 'editor', 'finance', 'ops']) && isValidSponsorCRM(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(sponsorId) && isRole(['owner']);
+    }
+
+    match /sponsorFinance/{sponsorId} {
+      allow get, list: if isRole(['owner', 'finance']);
+      allow create, update: if isValidId(sponsorId) && isRole(['owner', 'finance']) && isValidSponsorFinance(incoming());
+      allow delete: if isValidId(sponsorId) && isRole(['owner']);
+    }
+
+    match /contentBlocks/{key} {
+      allow get, list: if true;
+      allow create, update: if isValidId(key) && isRole(['owner', 'editor']) && isValidContentBlock(incoming());
+    }
+
+    match /contentVersions/{versionId} {
+      allow get, list: if isRole(['owner', 'editor']);
+      allow create: if isValidId(versionId) && isRole(['owner', 'editor']) && isValidContentVersion(incoming());
+    }
+
+    match /emailTemplates/{key} {
+      allow get, list: if isRole(['owner', 'editor', 'ops']);
+      allow create, update: if isValidId(key) && isRole(['owner', 'editor', 'ops']) && isValidEmailTemplate(incoming());
+    }
+
+    match /emailCampaigns/{campaignId} {
+      allow get, list: if isRole(['owner', 'ops', 'support']);
+      allow create: if isValidId(campaignId) && isRole(['owner', 'ops', 'support']) && isValidEmailCampaign(incoming());
+    }
+
+    match /emailSuppression/{suppressionId} {
+      allow get, list: if isRole(['owner', 'ops']);
+      allow create: if isValidId(suppressionId) && isRole(['owner', 'ops']) && isValidEmailSuppression(incoming());
+      allow delete: if isValidId(suppressionId) && isRole(['owner']);
+    }
+
+    match /polls/{pollId} {
+      allow get, list: if isRole(['owner', 'editor', 'ops']);
+      allow create: if isValidId(pollId) && isRole(['owner', 'editor', 'ops']) && isValidPoll(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(pollId) && isRole(['owner', 'editor', 'ops']) && isValidPoll(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(pollId) && isRole(['owner', 'editor']);
+    }
+
+    match /counterAdjustments/{adjId} {
+      allow get, list: if isRole(['owner', 'finance']);
+      allow create: if isValidId(adjId) && isRole(['owner']) && isValidCounterAdjustment(incoming());
+    }
+
+    match /savedViews/{viewId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(viewId) && isAdmin() && isValidSavedView(incoming());
+      allow delete: if isValidId(viewId) && (isRole(['owner']) || (isAdmin() && existing().createdBy == request.auth.uid));
+    }
+
+    match /runbooks/{docId} {
+      allow get, list: if isRole(['owner', 'ops']);
+      allow create, update: if isValidId(docId) && isRole(['owner', 'ops']) && isValidRunbook(incoming());
+    }
+
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && (isRole(['owner']) || (isRole(['ops']) && existing().actorUid == request.auth.uid));
+      allow list: if isRole(['owner']) || (isRole(['ops']) && resource.data.actorUid == request.auth.uid);
+      allow create: if isValidId(logId) && isAdmin() && isValidAuditLog(incoming());
+    }
+
+    match /securityEvents/{eventId} {
+      allow get, list: if isRole(['owner']);
+      allow create: if isValidId(eventId) && isEmailVerified() && isValidSecurityEvent(incoming());
+    }
+
+    match /referralCodes/{code} {
+      allow get: if isValidId(code);
+      allow create: if isValidId(code)
+        && isEmailVerified()
+        && isValidReferralCode(incoming())
+        && incoming().code == code;
+    }
+
+    match /referrals/{referredUid} {
+      allow get: if isValidId(referredUid) && (
+        isOwner(referredUid) ||
+        (isSignedIn() && existing().referrerUid == request.auth.uid) ||
+        isRole(['owner', 'ops'])
+      );
+      allow list: if isSignedIn() && (
+        resource.data.referredUid == request.auth.uid ||
+        resource.data.referrerUid == request.auth.uid ||
+        isRole(['owner', 'ops'])
+      );
+      allow create: if isValidId(referredUid)
+        && isEmailVerified()
+        && isOwner(referredUid)
+        && isValidReferral(incoming())
+        && exists(/databases/$(database)/documents/referralCodes/$(incoming().code))
+        && get(/databases/$(database)/documents/referralCodes/$(incoming().code)).data.uid == incoming().referrerUid;
+    }
+
+    match /inquiries/{inquiryId} {
+      allow get: if isValidId(inquiryId) && (
+        (isSignedIn() && existing().uid == request.auth.uid) ||
+        isRole(['owner', 'ops'])
+      );
+      allow list: if isSignedIn() && (
+        resource.data.uid == request.auth.uid ||
+        isRole(['owner', 'ops'])
+      );
+      allow create: if isValidId(inquiryId)
+        && isEmailVerified()
+        && isValidInquiry(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().email == request.auth.token.email
+        && incoming().status == 'new'
+        && incoming().adminNote == ''
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(inquiryId)
+        && isRole(['owner', 'ops'])
+        && isValidInquiry(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+    }
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isRole(['owner']));
+      allow list: if isRole(['owner']);
+      allow create, update: if isValidId(uid)
+        && isRole(['owner'])
+        && isValidAdminRole(incoming())
+        && incoming().uid == uid
+        && incoming().addedBy == request.auth.uid;
+      allow delete: if isValidId(uid) && isRole(['owner']) && uid != request.auth.uid;
+    }
+
+    match /nextEdition/{docId} {
+      allow get, list: if isRole(['owner', 'ops']);
+      allow create: if isValidId(docId)
+        && isValidNextEdition(incoming())
+        && incoming().createdAt == request.time;
+      allow delete: if isRole(['owner']);
+    }
+  }
+}

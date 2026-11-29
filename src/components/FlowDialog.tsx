@@ -1,0 +1,1545 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  AEC_LOCATIONS,
+  CANONICAL_SHARE_HOST,
+  DISCIPLINES,
+  LIMITS,
+  PRICES,
+  SEAT_CAPS,
+  downloadSummitIcs,
+  formatSessionTimes,
+  naira,
+  tierName,
+  type InquiryKind,
+  type PaidTier,
+} from "../config";
+import { BRAND_LOGOS } from "../data/media";
+import { useFlow } from "../flow";
+import { useSummit } from "../store";
+import { Button } from "./ui";
+
+const INPUT =
+  "w-full border border-[#383838] bg-white px-3 py-2.5 font-space-mono text-[13px] text-black outline-none transition-colors focus:border-[#6408cd]";
+
+const TITLES = {
+  waitlist: "Join the waitlist",
+  free: "Free live seat",
+  checkout: "Pass checkout",
+  lookup: "My pass & vault",
+  inquiry: "Application",
+  session: "Session details",
+  speaker: "Speaker bio",
+  legal: "Legal notice",
+} as const;
+
+function safeExternalUrl(url: string): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function FlowDialog() {
+  const { dialog, close } = useFlow();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!dialog) return;
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
+
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        close();
+        return;
+      }
+      if (event.key === "Tab" && dialogRef.current) {
+        const focusable = dialogRef.current.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        );
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    document.addEventListener("keydown", onKey);
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const timer = window.setTimeout(() => {
+      const firstInput = dialogRef.current?.querySelector<HTMLElement>(
+        "input, select, button:not([aria-label='Close'])",
+      );
+      firstInput?.focus();
+    }, 10);
+
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = previousOverflow;
+      previousFocusRef.current?.focus?.();
+    };
+  }, [dialog, close]);
+
+  if (!dialog) return null;
+
+  const title =
+    dialog.kind === "inquiry"
+      ? dialog.inquiryKind === "studio"
+        ? "Studio group registration"
+        : dialog.inquiryKind === "partner"
+          ? "Become a founding partner"
+          : "Apply as a country lead"
+      : dialog.kind === "legal"
+        ? dialog.doc === "privacy"
+          ? "Privacy Policy"
+          : "Terms of Use"
+        : TITLES[dialog.kind];
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 backdrop-blur-[2px] sm:items-center sm:p-6"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) close();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="flow-dialog-title"
+        className="max-h-[92vh] w-full max-w-[540px] overflow-y-auto rounded-t-[6px] border border-[#383838] bg-white sm:rounded-[4px]"
+      >
+        <div className="flex items-center justify-between border-b border-[#383838] px-5 py-2.5">
+          <div className="flex items-center gap-2.5">
+            <img
+              src={BRAND_LOGOS.iconBlackOnBone}
+              alt=""
+              aria-hidden="true"
+              className="size-6 shrink-0 border border-[#383838]/20 object-contain"
+            />
+            <p
+              id="flow-dialog-title"
+              className="font-space-mono text-[13px] uppercase tracking-[-0.2px] text-black/75"
+            >
+              {title}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={close}
+            aria-label="Close"
+            className="flex size-10 items-center justify-center font-space-grotesk text-[16px] text-black/60 transition-colors hover:text-black"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div className="px-5 py-6">
+          {dialog.kind === "waitlist" ? <WaitlistForm /> : null}
+          {dialog.kind === "free" ? <FreeForm /> : null}
+          {dialog.kind === "checkout" ? <CheckoutForm tier={dialog.tier} /> : null}
+          {dialog.kind === "lookup" ? <PassPortal /> : null}
+          {dialog.kind === "inquiry" ? <InquiryForm kind={dialog.inquiryKind} /> : null}
+          {dialog.kind === "session" ? <SessionDetailModal sessionId={dialog.sessionId} /> : null}
+          {dialog.kind === "speaker" ? <SpeakerBioModal speakerId={dialog.speakerId} /> : null}
+          {dialog.kind === "legal" ? <LegalModal doc={dialog.doc} /> : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ErrorNote({ children }: { children: string }) {
+  return (
+    <p
+      role="alert"
+      className="mt-4 border border-[#6408cd]/40 bg-[#f4ebff] px-3 py-2.5 font-switzer text-[13px] leading-[1.4] tracking-[-0.26px] text-black"
+    >
+      {children}
+    </p>
+  );
+}
+
+function GoogleAccountBar() {
+  const { user, signInWithGoogle, signOutUser } = useSummit();
+
+  if (!user) {
+    return (
+      <div className="border border-[#383838] bg-[#f6f6f6] p-4">
+        <p className="font-switzer text-[14px] leading-[1.4] text-black/80">
+          Sign in with your Google account so your pass, waitlist priority, and vault access stay
+          synced across all devices.
+        </p>
+        <Button type="button" onClick={signInWithGoogle} className="mt-3 w-full">
+          Continue with Google
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex items-center justify-between gap-3 border border-[#383838] bg-[#f4ebff]/60 px-3 py-2.5">
+      <div className="min-w-0">
+        <p className="font-space-mono text-[12px] uppercase tracking-[-0.15px] text-[#6408cd]">
+          Verified account
+        </p>
+        <p className="truncate font-space-mono text-[12px] text-black">{user.email}</p>
+      </div>
+      <button
+        type="button"
+        onClick={signOutUser}
+        className="shrink-0 font-space-mono text-[12px] uppercase text-black/70 underline underline-offset-4 hover:text-black"
+      >
+        Switch
+      </button>
+    </div>
+  );
+}
+
+function ProfileFields({
+  displayName,
+  setDisplayName,
+  discipline,
+  setDiscipline,
+  organization,
+  setOrganization,
+  city,
+  setCity,
+}: {
+  displayName: string;
+  setDisplayName: (v: string) => void;
+  discipline: string;
+  setDiscipline: (v: string) => void;
+  organization: string;
+  setOrganization: (v: string) => void;
+  city: string;
+  setCity: (v: string) => void;
+}) {
+  return (
+    <div className="mt-4 space-y-3">
+      <label className="block">
+        <span className="font-space-mono text-[12px] uppercase tracking-[-0.15px] text-black/70">
+          Full name
+        </span>
+        <input
+          type="text"
+          required
+          maxLength={LIMITS.displayNameMax}
+          value={displayName}
+          onChange={(e) => setDisplayName(e.target.value)}
+          placeholder="Adaeze Okonkwo"
+          className={`${INPUT} mt-1.5`}
+        />
+      </label>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="block">
+          <span className="font-space-mono text-[12px] uppercase tracking-[-0.15px] text-black/70">
+            Your role
+          </span>
+          <select
+            value={discipline}
+            onChange={(e) => setDiscipline(e.target.value)}
+            className={`${INPUT} mt-1.5`}
+          >
+            {DISCIPLINES.map((item) => (
+              <option key={item} value={item}>
+                {item}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="block">
+          <span className="font-space-mono text-[12px] uppercase tracking-[-0.15px] text-black/70">
+            Country
+          </span>
+          <select
+            value={city}
+            onChange={(e) => setCity(e.target.value)}
+            className={`${INPUT} mt-1.5`}
+          >
+            {AEC_LOCATIONS.map((loc) => (
+              <option key={loc} value={loc}>
+                {loc}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <label className="block">
+        <span className="font-space-mono text-[12px] uppercase tracking-[-0.15px] text-black/70">
+          Studio / Firm / University (optional)
+        </span>
+        <input
+          type="text"
+          maxLength={LIMITS.organizationMax}
+          value={organization}
+          onChange={(e) => setOrganization(e.target.value)}
+          placeholder="Studio or organisation"
+          className={`${INPUT} mt-1.5`}
+        />
+      </label>
+    </div>
+  );
+}
+
+function useProfileState() {
+  const { attendee, user } = useSummit();
+  const [displayName, setDisplayName] = useState(
+    attendee.displayName || user?.displayName || "",
+  );
+  const [discipline, setDiscipline] = useState(attendee.discipline || DISCIPLINES[0]);
+  const [organization, setOrganization] = useState(attendee.organization || "");
+  const [city, setCity] = useState(attendee.city || AEC_LOCATIONS[0]);
+
+  useEffect(() => {
+    if (attendee.displayName || user?.displayName) {
+      setDisplayName((prev) => prev || attendee.displayName || user?.displayName || "");
+    }
+    if (attendee.discipline) setDiscipline(attendee.discipline);
+    if (attendee.organization) setOrganization(attendee.organization);
+    if (attendee.city) setCity(attendee.city);
+  }, [attendee, user]);
+
+  return {
+    displayName,
+    setDisplayName,
+    discipline,
+    setDiscipline,
+    organization,
+    setOrganization,
+    city,
+    setCity,
+  };
+}
+
+function WaitlistForm() {
+  const { user, attendee, joinWaitlist, pendingRefCode } = useSummit();
+  const { close } = useFlow();
+  const profile = useProfileState();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!user) {
+      setError("Sign in with Google above first.");
+      return;
+    }
+    if (!profile.displayName.trim()) {
+      setError("Enter your name.");
+      return;
+    }
+    setError("");
+    setPending(true);
+    try {
+      const ok = await joinWaitlist({
+        displayName: profile.displayName,
+        discipline: profile.discipline,
+        organization: profile.organization,
+        city: profile.city,
+      });
+      if (ok) close();
+    } catch {
+      setError("Could not save waitlist registration. Please try again.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} noValidate>
+      <p className="font-switzer text-[15px] leading-[1.45] tracking-[-0.3px] text-black">
+        Join the waitlist to be first to see what&apos;s on, and first in line for the lowest
+        ticket prices.
+      </p>
+      {pendingRefCode ? (
+        <p className="mt-2 font-space-mono text-[12px] uppercase text-[#6408cd]">
+          Referral code active: {pendingRefCode}
+        </p>
+      ) : null}
+
+      <div className="mt-4">
+        <GoogleAccountBar />
+      </div>
+
+      {user ? <ProfileFields {...profile} /> : null}
+      {error ? <ErrorNote>{error}</ErrorNote> : null}
+
+      {user ? (
+        <>
+          <Button type="submit" disabled={pending} className="mt-5 w-full">
+            {pending
+              ? "Saving…"
+              : attendee.status === "unregistered"
+                ? "Join the waitlist"
+                : "Update attendee details"}
+          </Button>
+          <p className="mt-3 font-switzer text-[13px] text-black/65">
+            We&apos;ll only email you about this summit. Unsubscribe any time.
+          </p>
+        </>
+      ) : null}
+    </form>
+  );
+}
+
+function FreeForm() {
+  const store = useSummit();
+  const { close, open } = useFlow();
+  const profile = useProfileState();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const [soldOut, setSoldOut] = useState(false);
+
+  const standardFrom = store.priceFor("standard")?.amount ?? PRICES.standard.regular;
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!store.user) {
+      setError("Sign in with Google above first.");
+      return;
+    }
+    if (!profile.displayName.trim()) {
+      setError("Enter your name.");
+      return;
+    }
+    setError("");
+    setPending(true);
+    try {
+      const result = await store.registerFree({
+        displayName: profile.displayName,
+        discipline: profile.discipline,
+        organization: profile.organization,
+        city: profile.city,
+      });
+      if (result === "ok") close();
+      else if (result === "sold_out") {
+        setSoldOut(true);
+        setError(
+          `All ${SEAT_CAPS.free} free spots are taken. A Standard pass gets you into the interactive room, with replays and a certificate, from ${naira(standardFrom)}.`,
+        );
+      }
+    } catch {
+      setError("Could not reserve free seat. Please try again.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} noValidate>
+      <p className="font-switzer text-[15px] leading-[1.45] tracking-[-0.3px] text-black">
+        Watch the live broadcast on YouTube.{" "}
+        <span className="font-space-mono text-[13px] uppercase tracking-[-0.2px] text-[#6408cd]">
+          {store.freeSeatsRemaining} of {SEAT_CAPS.free} left
+        </span>
+      </p>
+
+      <div className="mt-4">
+        <GoogleAccountBar />
+      </div>
+
+      {store.user ? <ProfileFields {...profile} /> : null}
+      {error ? <ErrorNote>{error}</ErrorNote> : null}
+
+      {store.user ? (
+        <Button type="submit" disabled={pending} className="mt-5 w-full">
+          {pending ? "Reserving seat…" : "Reserve my free seat"}
+        </Button>
+      ) : null}
+
+      {soldOut ? (
+        <Button
+          type="button"
+          variant="outline"
+          className="mt-3 w-full"
+          onClick={() => open({ kind: "checkout", tier: "standard" })}
+        >
+          Get Standard — {naira(standardFrom)}
+        </Button>
+      ) : null}
+    </form>
+  );
+}
+
+function CheckoutForm({ tier }: { tier: PaidTier }) {
+  const store = useSummit();
+  const { close, open } = useFlow();
+  const profile = useProfileState();
+  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [updatesOptIn, setUpdatesOptIn] = useState(false);
+  const [partnerShareOptIn, setPartnerShareOptIn] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [waitingPaystack, setWaitingPaystack] = useState(false);
+  const [error, setError] = useState("");
+  const [paystackMode, setPaystackMode] = useState<"paystack" | "sandbox" | null>(null);
+  const [authUrl, setAuthUrl] = useState("");
+  const [confirmedRef, setConfirmedRef] = useState("");
+
+  useEffect(() => {
+    fetch("/api/health")
+      .then((r) => r.json())
+      .then((data: { mode?: "paystack" | "sandbox" }) => {
+        if (data.mode) setPaystackMode(data.mode);
+      })
+      .catch(() => setPaystackMode("sandbox"));
+  }, []);
+
+  const price = store.priceFor(tier);
+  const earlyLeft = store.earlySeatsLeft(tier);
+  const regular = PRICES[tier].regular;
+  const earlyGone =
+    price !== null &&
+    !price.earlyBird &&
+    store.phase === "open" &&
+    store.attendee.isWaitlisted &&
+    earlyLeft === 0;
+
+  if (!price) {
+    return (
+      <div>
+        <p className="font-switzer text-[15px] leading-[1.45] tracking-[-0.3px] text-black">
+          Ticket prices are shown when tickets open. Join the waitlist to be first in line for the
+          lowest prices.
+        </p>
+        <Button className="mt-6 w-full" onClick={() => open({ kind: "waitlist" })}>
+          Join the waitlist
+        </Button>
+      </div>
+    );
+  }
+
+  const isUpgrade = tier === "pro" && store.attendee.status === "paid_standard";
+  const chargeAmount = isUpgrade ? price.upgradeDelta : price.amount;
+
+  function goToStep2() {
+    if (!store.user) {
+      setError("Sign in with Google above first.");
+      return;
+    }
+    if (!profile.displayName.trim()) {
+      setError("Enter your name.");
+      return;
+    }
+    setError("");
+    setStep(2);
+  }
+
+  async function completeCheckout(event: FormEvent) {
+    event.preventDefault();
+    if (!store.user) {
+      setError("Sign in with Google first.");
+      return;
+    }
+    setError("");
+    setPending(true);
+    setWaitingPaystack(true);
+
+    try {
+      const idToken = await store.getIdToken();
+      if (!idToken) {
+        setError("Session expired. Sign in again.");
+        setPending(false);
+        setWaitingPaystack(false);
+        return;
+      }
+
+      const initRes = await fetch("/api/paystack/initialize", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          tier,
+          earlyBird: price?.earlyBird ?? false,
+          alreadyPaidNgn: isUpgrade ? store.attendee.amountPaidNgn || PRICES.standard.early : 0,
+          callbackOrigin: window.location.origin,
+        }),
+      });
+      const initData = (await initRes.json()) as {
+        error?: string;
+        mode?: "paystack" | "sandbox";
+        authorizationUrl?: string;
+        reference?: string;
+        chargeNgn?: number;
+        totalNgn?: number;
+        exp?: number;
+        signature?: string;
+      };
+
+      if (!initRes.ok || !initData.reference) {
+        setError(initData.error || "Unable to start payment.");
+        setPending(false);
+        setWaitingPaystack(false);
+        return;
+      }
+
+      if (initData.mode === "paystack" && initData.authorizationUrl) {
+        try {
+          window.sessionStorage.setItem(
+            "ctrlbuild.pendingProfile",
+            JSON.stringify({
+              tier,
+              earlyBird: price?.earlyBird ?? false,
+              profile: {
+                displayName: profile.displayName,
+                discipline: profile.discipline,
+                organization: profile.organization,
+                city: profile.city,
+                updatesOptIn,
+                partnerShareOptIn,
+              },
+            }),
+          );
+        } catch {
+          /* ignore */
+        }
+        setAuthUrl(initData.authorizationUrl);
+        setPending(false);
+        return;
+      }
+
+      // Server-signed sandbox verification
+      const verifyRes = await fetch("/api/paystack/verify", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          tier,
+          reference: initData.reference,
+          chargeNgn: initData.chargeNgn,
+          totalNgn: initData.totalNgn,
+          exp: initData.exp,
+          signature: initData.signature,
+        }),
+      });
+      const verifyData = (await verifyRes.json()) as {
+        verified?: boolean;
+        reference?: string;
+        totalNgn?: number;
+        error?: string;
+      };
+
+      if (!verifyRes.ok || !verifyData.verified || !verifyData.reference || !verifyData.totalNgn) {
+        setError(verifyData.error || "Payment verification failed.");
+        setPending(false);
+        setWaitingPaystack(false);
+        return;
+      }
+
+      const saved = await store.completeVerifiedPurchase({
+        tier,
+        totalNgn: verifyData.totalNgn,
+        paymentReference: verifyData.reference,
+        earlyBird: price?.earlyBird ?? false,
+        profile: {
+          displayName: profile.displayName,
+          discipline: profile.discipline,
+          organization: profile.organization,
+          city: profile.city,
+          updatesOptIn,
+          partnerShareOptIn,
+        },
+      });
+      if (saved) {
+        setConfirmedRef(verifyData.reference);
+        setWaitingPaystack(false);
+      }
+    } catch {
+      setError("Checkout could not complete. Please try again.");
+      setWaitingPaystack(false);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function shareSummit() {
+    const shareUrl = store.attendee.referralCode
+      ? `https://${CANONICAL_SHARE_HOST}/?ref=${store.attendee.referralCode}`
+      : `https://${CANONICAL_SHARE_HOST}`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      store.toast("Share link copied.", "success");
+    } catch {
+      store.toast("Copy blocked — share ctrlbuild.thethinkingarchitects.com.ng", "info");
+    }
+  }
+
+  // Success confirmation state
+  if (confirmedRef) {
+    return (
+      <div className="space-y-5">
+        <div className="border border-[#6408cd] bg-[#f4ebff] p-4">
+          <p className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
+            ✓ Pass confirmed
+          </p>
+          <p className="mt-1 font-jost text-[26px] leading-tight text-black">
+            {tierName(tier)} pass active
+          </p>
+          <p className="mt-2 font-space-mono text-[13px] text-black/80">
+            Reference: <strong>{confirmedRef}</strong>
+          </p>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Button
+            type="button"
+            onClick={() => {
+              downloadSummitIcs(tierName(tier), store.vaultStandard?.zoomJoinUrl);
+              store.toast("Calendar invite (.ics) downloaded.", "success");
+            }}
+          >
+            Add to calendar
+          </Button>
+          <Button type="button" variant="outline" onClick={shareSummit}>
+            Share the summit
+          </Button>
+        </div>
+
+        {tier === "standard" ? (
+          <div className="border border-black/15 p-4">
+            <p className="font-switzer text-[14px] text-black/80">
+              Want the live Speaker &amp; Founder Roundtable, priority Q&amp;A and Builder Directory?
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmedRef("");
+                open({ kind: "checkout", tier: "pro" });
+              }}
+              className="mt-2 font-space-mono text-[12px] font-bold uppercase text-[#6408cd] underline underline-offset-4"
+            >
+              Upgrade to Pro (pay the difference) →
+            </button>
+          </div>
+        ) : null}
+
+        <Button type="button" variant="outline" onClick={close} className="w-full">
+          Done
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <form onSubmit={completeCheckout} noValidate>
+      {/* Header summary */}
+      <div className="flex items-baseline justify-between border-b border-black/15 pb-3">
+        <div>
+          <p className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
+            {step} OF 3
+          </p>
+          <p className="mt-0.5 font-space-grotesk text-[16px] font-bold text-black">
+            {isUpgrade ? "Upgrade Standard → Pro" : `${tierName(tier)} pass`}
+          </p>
+        </div>
+        <span className="font-jost text-[32px] leading-none tracking-[-0.9px]">
+          {naira(chargeAmount)}
+        </span>
+      </div>
+
+      {earlyGone ? (
+        <ErrorNote>{`Early-bird seats are gone. Regular price: ${naira(regular)}.`}</ErrorNote>
+      ) : null}
+
+      {step === 1 ? (
+        <div className="mt-4">
+          <GoogleAccountBar />
+          {store.user ? <ProfileFields {...profile} /> : null}
+          {error ? <ErrorNote>{error}</ErrorNote> : null}
+          {store.user ? (
+            <Button type="button" onClick={goToStep2} className="mt-5 w-full">
+              Continue →
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {step === 2 ? (
+        <div className="mt-4 space-y-4">
+          <div className="border border-black/15 bg-[#f6f6f6] p-3.5 font-space-mono text-[12px] uppercase text-black/75">
+            <p>
+              {price.earlyBird
+                ? `Early bird · ${earlyLeft} of ${SEAT_CAPS[tier]} seats left`
+                : "Regular price"}
+            </p>
+            {isUpgrade ? (
+              <p className="mt-1">
+                Credited {naira(store.attendee.amountPaidNgn || PRICES.standard.early)} already paid
+              </p>
+            ) : null}
+            <p className="mt-1">Refundable until {store.refundCutoff}</p>
+          </div>
+
+          <label className="flex cursor-pointer items-start gap-3 border border-black/20 p-3">
+            <input
+              type="checkbox"
+              checked={updatesOptIn}
+              onChange={(e) => setUpdatesOptIn(e.target.checked)}
+              className="mt-0.5 size-4 shrink-0 accent-[#6408cd]"
+            />
+            <span className="font-switzer text-[14px] leading-[1.4] text-black">
+              Send me summit updates.
+            </span>
+          </label>
+
+          <label className="flex cursor-pointer items-start gap-3 border border-black/20 p-3">
+            <input
+              type="checkbox"
+              checked={partnerShareOptIn}
+              onChange={(e) => setPartnerShareOptIn(e.target.checked)}
+              className="mt-0.5 size-4 shrink-0 accent-[#6408cd]"
+            />
+            <span className="font-switzer text-[14px] leading-[1.4] text-black">
+              Share my details with session partners who ask for them.
+            </span>
+          </label>
+
+          {error ? <ErrorNote>{error}</ErrorNote> : null}
+
+          <div className="flex gap-2 pt-1">
+            <Button type="button" variant="outline" onClick={() => setStep(1)} className="w-1/3">
+              ← Back
+            </Button>
+            <Button type="button" onClick={() => setStep(3)} className="flex-1">
+              Continue to payment →
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {step === 3 ? (
+        <div className="mt-4 space-y-4">
+          <div className="border border-[#6408cd]/40 bg-[#f4ebff] p-3.5">
+            <p className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
+              Your price is held for 15 minutes.
+            </p>
+            <p className="mt-1 font-switzer text-[14px] text-black/80">
+              Total due: <strong>{naira(chargeAmount)}</strong> · Paystack card, transfer or USSD.
+            </p>
+          </div>
+
+          {waitingPaystack ? (
+            <p className="border border-black bg-[#e2ff52] px-3 py-2.5 font-space-mono text-[12px] font-bold uppercase text-black">
+              Waiting for Paystack. Don&apos;t close this page.
+            </p>
+          ) : null}
+
+          {error ? <ErrorNote>{error}</ErrorNote> : null}
+
+          {authUrl ? (
+            <div className="border border-[#6408cd] bg-[#f4ebff] p-4">
+              <p className="font-switzer text-[14px] text-black">
+                Paystack checkout initialized. Click below to finish paying:
+              </p>
+              <a
+                href={authUrl}
+                className="mt-3 inline-flex w-full items-center justify-center bg-[#2c2c2c] px-4 py-3 font-space-grotesk text-[15px] font-bold text-[#e2ff51] hover:bg-black"
+              >
+                Continue to Paystack ({naira(chargeAmount)}) →
+              </a>
+            </div>
+          ) : (
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setStep(2)}
+                disabled={pending}
+                className="w-1/3"
+              >
+                ← Back
+              </Button>
+              <Button type="submit" disabled={pending} className="flex-1">
+                {pending
+                  ? "Processing…"
+                  : paystackMode === "sandbox"
+                    ? `Pay ${naira(chargeAmount)} (Sandbox)`
+                    : `Pay ${naira(chargeAmount)} with Paystack`}
+              </Button>
+            </div>
+          )}
+        </div>
+      ) : null}
+    </form>
+  );
+}
+
+function VaultLinkRow({
+  label,
+  url,
+  note,
+}: {
+  label: string;
+  url?: string;
+  note?: string;
+}) {
+  const safeUrl = url ? safeExternalUrl(url) : null;
+  return (
+    <div className="flex items-center justify-between gap-3 border-b border-black/10 py-2.5 last:border-b-0">
+      <div className="min-w-0">
+        <p className="font-space-grotesk text-[14px] font-medium text-black">{label}</p>
+        {note ? <p className="font-space-mono text-[12px] text-black/65">{note}</p> : null}
+      </div>
+      {safeUrl ? (
+        <a
+          href={safeUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="shrink-0 border border-[#2c2c2c] bg-[#2c2c2c] px-3 py-1.5 font-space-mono text-[12px] uppercase text-[#e2ff51] hover:bg-black"
+        >
+          Open →
+        </a>
+      ) : (
+        <span className="shrink-0 font-space-mono text-[12px] uppercase text-black/50">
+          Pending link
+        </span>
+      )}
+    </div>
+  );
+}
+
+function PassPortal() {
+  const store = useSummit();
+  const { open, openAdmin } = useFlow();
+  const [copied, setCopied] = useState(false);
+
+  if (!store.user) {
+    return (
+      <div>
+        <p className="font-switzer text-[15px] leading-[1.45] text-black">
+          Already registered or paid? Sign in with the Google account you used to view your pass,
+          receipt, room links and vault.
+        </p>
+        <div className="mt-4">
+          <GoogleAccountBar />
+        </div>
+      </div>
+    );
+  }
+
+  const { attendee } = store;
+  const displayRefUrl = attendee.referralCode
+    ? `${CANONICAL_SHARE_HOST}/?ref=${attendee.referralCode}`
+    : "";
+  const copyRefUrl = attendee.referralCode
+    ? `${window.location.origin}/?ref=${attendee.referralCode}`
+    : "";
+
+  async function copyRef() {
+    if (!copyRefUrl) return;
+    try {
+      await navigator.clipboard.writeText(copyRefUrl);
+      setCopied(true);
+      store.toast("Referral link copied.", "success");
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      store.toast("Copy blocked — select and copy the link manually.", "error");
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      <GoogleAccountBar />
+
+      {store.isAdmin ? (
+        <div className="flex items-center justify-between border border-[#6408cd] bg-[#f4ebff] px-3.5 py-2.5">
+          <span className="font-space-mono text-[12px] uppercase text-[#6408cd]">
+            Organizer Admin access active
+          </span>
+          <button
+            type="button"
+            onClick={openAdmin}
+            className="bg-[#6408cd] px-3 py-1 font-space-mono text-[12px] uppercase text-white hover:bg-black"
+          >
+            Open Admin CMS →
+          </button>
+        </div>
+      ) : null}
+
+      {attendee.status === "unregistered" ? (
+        <div className="border border-[#383838] p-4">
+          <p className="font-switzer text-[15px] text-black">
+            No pass or waitlist entry found for <strong>{store.user.email}</strong> yet.
+          </p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            {store.phase === "waitlist" ? (
+              <Button onClick={() => open({ kind: "waitlist" })} className="w-full">
+                Join the waitlist
+              </Button>
+            ) : (
+              <>
+                <Button onClick={() => open({ kind: "free" })} className="flex-1">
+                  Reserve Free Live
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => open({ kind: "checkout", tier: "standard" })}
+                  className="flex-1"
+                >
+                  Get Standard Pass
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="border border-[#383838] p-4">
+          <div className="flex items-baseline justify-between gap-2 border-b border-black/10 pb-3">
+            <div>
+              <p className="font-space-mono text-[12px] uppercase text-[#6408cd]">Status</p>
+              <p className="mt-0.5 font-jost text-[26px] leading-none">
+                {attendee.status === "waitlisted"
+                  ? "Waitlist"
+                  : attendee.status === "free_live"
+                    ? "Free Live Seat"
+                    : attendee.status === "paid_standard"
+                      ? "Standard Pass"
+                      : "Pro Pass"}
+              </p>
+            </div>
+            {attendee.amountPaidNgn > 0 ? (
+              <span className="font-space-mono text-[13px] text-black/70">
+                {naira(attendee.amountPaidNgn)}
+              </span>
+            ) : null}
+          </div>
+
+          <dl className="mt-3 grid grid-cols-2 gap-2 font-space-mono text-[12px] text-black/70">
+            <div>
+              <dt className="uppercase text-black/50">Name</dt>
+              <dd className="mt-0.5 text-black">{attendee.displayName || "—"}</dd>
+            </div>
+            <div>
+              <dt className="uppercase text-black/50">Country</dt>
+              <dd className="mt-0.5 text-black">{attendee.city || "—"}</dd>
+            </div>
+            {attendee.paymentReference ? (
+              <div className="col-span-2">
+                <dt className="uppercase text-black/50">Reference</dt>
+                <dd className="mt-0.5 text-black">{attendee.paymentReference}</dd>
+              </div>
+            ) : null}
+          </dl>
+
+          {attendee.status === "paid_standard" ? (
+            <Button
+              type="button"
+              onClick={() => open({ kind: "checkout", tier: "pro" })}
+              className="mt-4 w-full"
+            >
+              Upgrade to Pro (pay difference) →
+            </Button>
+          ) : null}
+
+          {(attendee.status === "paid_standard" || attendee.status === "paid_pro") && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-black/10 pt-3">
+              <button
+                type="button"
+                onClick={() => {
+                  downloadSummitIcs(
+                    attendee.status === "paid_pro" ? "Pro" : "Standard",
+                    store.vaultStandard?.zoomJoinUrl,
+                  );
+                  store.toast("Calendar invite (.ics) downloaded.", "success");
+                }}
+                className="font-space-mono text-[12px] uppercase text-[#6408cd] underline underline-offset-4"
+              >
+                Add to calendar
+              </button>
+              <div className="flex items-center gap-3">
+                <span className="font-space-mono text-[12px] uppercase text-black/60">
+                  Refund: {attendee.refundStatus}
+                </span>
+                {attendee.refundStatus === "none" ? (
+                  <button
+                    type="button"
+                    onClick={store.requestRefund}
+                    className="font-space-mono text-[12px] uppercase text-black/70 underline underline-offset-4 hover:text-black"
+                  >
+                    Request refund
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tiered Stream & Vault Access */}
+      {store.vaultFree || store.vaultStandard || store.vaultPro ? (
+        <div className="border border-[#383838] p-4">
+          <p className="font-space-mono text-[12px] uppercase tracking-[-0.18px] text-[#6408cd]">
+            Your stream &amp; vault access
+          </p>
+          <div className="mt-2">
+            {store.vaultFree ? (
+              <VaultLinkRow
+                label="YouTube Live Stream"
+                url={store.vaultFree.youtubeStreamUrl}
+                note={store.vaultFree.streamNote}
+              />
+            ) : null}
+            {store.vaultStandard ? (
+              <>
+                <VaultLinkRow
+                  label="Interactive Zoom Room"
+                  url={store.vaultStandard.zoomJoinUrl}
+                  note={
+                    store.vaultStandard.zoomPasscode
+                      ? `Passcode: ${store.vaultStandard.zoomPasscode}`
+                      : undefined
+                  }
+                />
+                <VaultLinkRow
+                  label="Session Replays"
+                  url={store.vaultStandard.replayPlaylistUrl}
+                />
+                <VaultLinkRow
+                  label="Workflow Workshop"
+                  url={store.vaultStandard.workshopJoinUrl}
+                />
+                <VaultLinkRow label="Downloads" url={store.vaultStandard.resourcePackUrl} />
+                {store.vaultStandard.reportUrl ? (
+                  <VaultLinkRow
+                    label="State of African AEC Tech (2027)"
+                    url={store.vaultStandard.reportUrl}
+                    note={store.vaultStandard.certificateNote}
+                  />
+                ) : null}
+              </>
+            ) : null}
+            {store.vaultPro ? (
+              <>
+                <VaultLinkRow
+                  label="Speaker & Founder Roundtable"
+                  url={store.vaultPro.roundtableUrl}
+                  note={store.vaultPro.roundtableSchedule}
+                />
+                <VaultLinkRow label="Builder Directory" url={store.vaultPro.directoryUrl} />
+              </>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Referral Card */}
+      {displayRefUrl ? (
+        <div className="border border-[#383838] p-4">
+          <div className="flex items-center justify-between">
+            <p className="font-space-mono text-[12px] uppercase text-black/65">
+              Share with 3 colleagues ({attendee.referralCount}/3)
+            </p>
+          </div>
+          <div className="mt-2 flex items-stretch gap-2">
+            <div className="min-w-0 flex-1 truncate border border-[#383838] bg-[#f6f6f6] px-2.5 py-2 font-space-mono text-[12px] text-black/75">
+              {displayRefUrl}
+            </div>
+            <button
+              type="button"
+              onClick={copyRef}
+              className="shrink-0 bg-[#2c2c2c] px-3 font-space-grotesk text-[13px] font-bold uppercase text-[#e2ff51] hover:bg-black"
+            >
+              {copied ? "Copied" : "Copy"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* My Applications */}
+      {store.myInquiries.length > 0 ? (
+        <div className="border border-[#383838] p-4">
+          <p className="font-space-mono text-[12px] uppercase text-black/65">Your applications</p>
+          <ul className="mt-2 space-y-2">
+            {store.myInquiries.map((inq) => (
+              <li
+                key={inq.id}
+                className="flex items-center justify-between border-b border-black/10 pb-2 text-[13px] last:border-b-0 last:pb-0"
+              >
+                <span>
+                  {inq.kind === "studio"
+                    ? "Studio group"
+                    : inq.kind === "partner"
+                      ? "Founding partner"
+                      : "Country lead"}{" "}
+                  · {inq.organization}
+                </span>
+                <span className="font-space-mono text-[12px] uppercase text-[#6408cd]">
+                  {inq.status}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function InquiryForm({ kind }: { kind: InquiryKind }) {
+  const { user, attendee, submitInquiry } = useSummit();
+  const { close } = useFlow();
+  const [name, setName] = useState(attendee.displayName || user?.displayName || "");
+  const [organization, setOrganization] = useState(attendee.organization || "");
+  const [country, setCountry] = useState(attendee.city || AEC_LOCATIONS[0]);
+  const [seatCount, setSeatCount] = useState(kind === "studio" ? 3 : 0);
+  const [message, setMessage] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!user) {
+      setError("Sign in with Google above first.");
+      return;
+    }
+    if (!name.trim() || !organization.trim() || !message.trim()) {
+      setError("Complete all required fields.");
+      return;
+    }
+    if (kind === "studio" && seatCount < 3) {
+      setError("Studio group wall listing requires at least 3 passes.");
+      return;
+    }
+    setError("");
+    setPending(true);
+    try {
+      const ok = await submitInquiry({
+        kind,
+        name,
+        organization,
+        country,
+        seatCount,
+        message,
+      });
+      if (ok) close();
+    } catch {
+      setError("Could not submit application. Please try again.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} noValidate>
+      <p className="font-switzer text-[15px] leading-[1.45] text-black">
+        {kind === "studio"
+          ? "Register 3 or more passes for your studio to appear on the Participating Studios wall with a live shoutout."
+          : kind === "partner"
+            ? "Each session has one founding partner who shows a product for 10 minutes. Every sponsored session is labelled."
+            : "Country Leads connect their local AEC community to one pan-African stage."}
+      </p>
+
+      <div className="mt-4">
+        <GoogleAccountBar />
+      </div>
+
+      {user ? (
+        <div className="mt-4 space-y-3">
+          <label className="block">
+            <span className="font-space-mono text-[12px] uppercase text-black/70">Your name</span>
+            <input
+              type="text"
+              required
+              maxLength={LIMITS.displayNameMax}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className={`${INPUT} mt-1.5`}
+            />
+          </label>
+          <label className="block">
+            <span className="font-space-mono text-[12px] uppercase text-black/70">
+              {kind === "studio"
+                ? "Studio / Firm name"
+                : kind === "partner"
+                  ? "Company / Product name"
+                  : "Community / Practice name"}
+            </span>
+            <input
+              type="text"
+              required
+              maxLength={LIMITS.inquiryOrgMax}
+              value={organization}
+              onChange={(e) => setOrganization(e.target.value)}
+              className={`${INPUT} mt-1.5`}
+            />
+          </label>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block">
+              <span className="font-space-mono text-[12px] uppercase text-black/70">Country</span>
+              <select
+                value={country}
+                onChange={(e) => setCountry(e.target.value)}
+                className={`${INPUT} mt-1.5`}
+              >
+                {AEC_LOCATIONS.map((loc) => (
+                  <option key={loc} value={loc}>
+                    {loc}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {kind === "studio" ? (
+              <label className="block">
+                <span className="font-space-mono text-[12px] uppercase text-black/70">
+                  Number of passes (3+)
+                </span>
+                <input
+                  type="number"
+                  min={3}
+                  max={500}
+                  value={seatCount}
+                  onChange={(e) => setSeatCount(Math.max(3, Number(e.target.value) || 3))}
+                  className={`${INPUT} mt-1.5`}
+                />
+              </label>
+            ) : null}
+          </div>
+          <label className="block">
+            <span className="font-space-mono text-[12px] uppercase text-black/70">Notes</span>
+            <textarea
+              required
+              rows={3}
+              maxLength={LIMITS.messageMax}
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              placeholder={
+                kind === "studio"
+                  ? "Team disciplines or pass emails…"
+                  : kind === "partner"
+                    ? "Which session focus fits your product?"
+                    : "Tell us about your local AEC community…"
+              }
+              className={`${INPUT} mt-1.5`}
+            />
+          </label>
+        </div>
+      ) : null}
+
+      {error ? <ErrorNote>{error}</ErrorNote> : null}
+
+      {user ? (
+        <Button type="submit" disabled={pending} className="mt-5 w-full">
+          {pending ? "Submitting…" : "Submit application"}
+        </Button>
+      ) : null}
+    </form>
+  );
+}
+
+function SessionDetailModal({ sessionId }: { sessionId: string }) {
+  const { sessions, speakers, speakersReleased, phase } = useSummit();
+  const { open, close } = useFlow();
+
+  const session = sessions.find((s) => s.id === sessionId);
+  if (!session) {
+    return <p className="font-switzer text-[15px] text-black">Session not found.</p>;
+  }
+
+  const sessionSpeakers = speakers.filter(
+    (sp) => sp.session === session.n && (speakersReleased || sp.isPublished),
+  );
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <p className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
+          Session {session.n} · {session.day || "Main Summit"} ·{" "}
+          {formatSessionTimes(session.startTimeWat, session.endTimeWat)}
+        </p>
+        <h3 className="mt-2 font-jost text-[28px] leading-tight text-black">{session.title}</h3>
+      </div>
+
+      <div className="border-t border-black/15 pt-4">
+        <p className="font-space-mono text-[12px] uppercase text-black/60">What it covers</p>
+        <p className="mt-1.5 font-switzer text-[15px] leading-[1.5] text-black/85">
+          {session.body}
+        </p>
+      </div>
+
+      {session.africanAngle ? (
+        <div className="border-l-4 border-[#6408cd] bg-[#f4ebff] p-4">
+          <p className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
+            African firm angle
+          </p>
+          <p className="mt-1.5 font-switzer text-[15px] leading-[1.5] text-black">
+            {session.africanAngle}
+          </p>
+        </div>
+      ) : null}
+
+      <div>
+        <p className="font-space-mono text-[12px] uppercase text-black/60">Tools discussed</p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {session.stack.map((tool) => (
+            <span
+              key={tool}
+              className="border border-black/25 px-2.5 py-1 font-space-mono text-[12px] uppercase text-black"
+            >
+              {tool}
+            </span>
+          ))}
+        </div>
+      </div>
+
+      {speakersReleased && sessionSpeakers.length > 0 ? (
+        <div className="border-t border-black/15 pt-4">
+          <p className="font-space-mono text-[12px] uppercase text-black/60">Speakers</p>
+          <ul className="mt-2 space-y-2">
+            {sessionSpeakers.map((sp) => (
+              <li key={sp.id} className="flex items-center justify-between gap-2">
+                <div className="font-switzer text-[15px] text-black">
+                  <strong>{sp.name}</strong> — {sp.role}, {sp.firm} ({sp.location})
+                </div>
+                <button
+                  type="button"
+                  onClick={() => open({ kind: "speaker", speakerId: sp.id })}
+                  className="shrink-0 font-space-mono text-[12px] uppercase text-[#6408cd] underline"
+                >
+                  Bio →
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      <div className="border border-[#383838] bg-[#f6f6f6] p-3.5">
+        <p className="font-space-mono text-[12px] font-bold uppercase text-black">
+          Founding partner walkthrough (10 min · clearly labelled)
+        </p>
+        <p className="mt-1 font-switzer text-[14px] text-black/80">
+          {session.partner
+            ? `Session partner: ${session.partner}. `
+            : "Founding session partner slot open. "}
+          {session.walkthroughNote ||
+            "10-minute labelled founding partner product walkthrough included."}
+        </p>
+      </div>
+
+      {phase !== "waitlist" ? (
+        <Button
+          type="button"
+          onClick={() => open({ kind: "checkout", tier: "standard" })}
+          className="w-full"
+        >
+          Get a pass for this session →
+        </Button>
+      ) : (
+        <Button type="button" variant="outline" onClick={close} className="w-full">
+          Close
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function SpeakerBioModal({ speakerId }: { speakerId: string }) {
+  const { speakers } = useSummit();
+  const { close } = useFlow();
+  const sp = speakers.find((item) => item.id === speakerId);
+  if (!sp) {
+    return <p className="font-switzer text-[15px] text-black">Speaker not found.</p>;
+  }
+
+  return (
+    <div className="space-y-4">
+      <p className="font-space-mono text-[12px] uppercase text-[#6408cd]">
+        Session {sp.session} · {sp.focus}
+      </p>
+      <div>
+        <h3 className="font-jost text-[30px] leading-tight text-black">{sp.name}</h3>
+        <p className="mt-1 font-switzer text-[16px] text-black/80">
+          {sp.role} · {sp.firm}
+        </p>
+        <p className="font-space-mono text-[12px] uppercase text-black/60">{sp.location}</p>
+      </div>
+      <p className="border-t border-black/15 pt-4 font-switzer text-[16px] leading-[1.55] text-black/85">
+        {sp.bio || "Full bio publishes shortly."}
+      </p>
+      <Button type="button" variant="outline" onClick={close} className="w-full">
+        Close
+      </Button>
+    </div>
+  );
+}
+
+function LegalModal({ doc }: { doc: "privacy" | "terms" }) {
+  const { contactEmail, refundCutoff } = useSummit();
+  const { close } = useFlow();
+
+  return (
+    <div className="space-y-4 font-switzer text-[15px] leading-[1.55] text-black/85">
+      {doc === "privacy" ? (
+        <>
+          <p>
+            <strong>The Thinking Architect LTD</strong> operates [CTRL] + BUILD 2027. We collect
+            your name, Google account email, role, country, and optional studio/organisation solely
+            to issue your summit pass, deliver session &amp; vault links, and process Paystack
+            transactions.
+          </p>
+          <p>
+            <strong>Partner sharing:</strong> Your contact details are never shared with founding
+            session partners unless you explicitly tick &ldquo;Share my details with session
+            partners who ask for them&rdquo; during checkout.
+          </p>
+          <p>
+            <strong>Cookies:</strong> We use only the cookies and local browser storage strictly
+            needed to keep you signed in and remember cookie-notice dismissal. No advertising
+            pixels or third-party trackers are used.
+          </p>
+          <p>
+            To update or delete your data, email{" "}
+            <a href={`mailto:${contactEmail}`} className="underline">
+              {contactEmail}
+            </a>
+            .
+          </p>
+        </>
+      ) : (
+        <>
+          <p>
+            Passes to <strong>[CTRL] + BUILD 2027</strong> (hosted by The Thinking Architect LTD)
+            grant personal access to the corresponding tier: Free Live (YouTube live broadcast),
+            Standard (interactive Zoom room, replays, workshop, downloads &amp; certificate), or Pro
+            (plus speaker roundtable, priority Q&amp;A &amp; Builder Directory).
+          </p>
+          <p>
+            <strong>Refunds &amp; Transfers:</strong> Paid passes are refundable up to 14 days
+            before the main summit ({refundCutoff}). After {refundCutoff}, passes are non-refundable
+            and continue to include full replays and downloadable resources. You may update your
+            attendee name up to 48 hours before the summit inside My pass.
+          </p>
+          <p>
+            Questions? Contact{" "}
+            <a href={`mailto:${contactEmail}`} className="underline">
+              {contactEmail}
+            </a>
+            .
+          </p>
+        </>
+      )}
+      <Button type="button" variant="outline" onClick={close} className="w-full">
+        Close
+      </Button>
+    </div>
+  );
+}

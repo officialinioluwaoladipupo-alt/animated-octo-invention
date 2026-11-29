@@ -1,11 +1,10 @@
 @import "tailwindcss";
 
 @theme {
-  --font-jost: "Jost", "Pretendard Variable", system-ui, sans-serif;
-  --font-space-grotesk: "Space Grotesk", "Pretendard Variable", system-ui, sans-serif;
+  --font-jost: "Jost", system-ui, sans-serif;
+  --font-space-grotesk: "Space Grotesk", system-ui, sans-serif;
   --font-space-mono: "Space Mono", ui-monospace, monospace;
-  --font-switzer: "Switzer", "Pretendard Variable", system-ui, sans-serif;
-  --font-pretendard: "Pretendard Variable", system-ui, sans-serif;
+  --font-switzer: "Switzer", system-ui, sans-serif;
   --font-dm-sans: "DM Sans", system-ui, sans-serif;
 
   --color-lime: #e2ff51;
@@ -20,17 +19,23 @@
   html {
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    scroll-behavior: smooth;
+    scroll-padding-top: 88px;
   }
   body {
     margin: 0;
     background: #ffffff;
     color: #000000;
-    font-family: var(--font-pretendard);
+    font-family: var(--font-switzer);
     overflow-x: hidden;
   }
   ::selection {
     background: #d5b6fa;
     color: #121212;
+  }
+  :where(a, button, summary, input, select, textarea):focus-visible {
+    outline: 2px solid #6408cd;
+    outline-offset: 3px;
   }
 }
 
@@ -44,13 +49,19 @@
 }
 
 .ticker {
-  animation: ticker 24s linear infinite;
+  animation: ticker 48s linear infinite;
 }
 .ticker-reverse {
-  animation: ticker 24s linear infinite reverse;
+  animation: ticker 48s linear infinite reverse;
+}
+.ticker-slow {
+  animation: ticker 80s linear infinite;
+}
+.ticker-slow-reverse {
+  animation: ticker 80s linear infinite reverse;
 }
 
-/* Halftone dot treatment used for the AI art circles and collage tiles */
+/* Halftone dot treatment used for the art circles and collage tiles */
 .halftone {
   -webkit-mask-image: radial-gradient(circle, #000 1.55px, transparent 2px);
   mask-image: radial-gradient(circle, #000 1.55px, transparent 2px);
@@ -78,9 +89,25 @@
   border-radius: 62% 38% 46% 54% / 55% 48% 52% 45%;
 }
 
+details > summary {
+  list-style: none;
+  cursor: pointer;
+}
+details > summary::-webkit-details-marker {
+  display: none;
+}
+details[open] .faq-plus {
+  transform: rotate(45deg);
+}
+
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
   .ticker,
-  .ticker-reverse {
+  .ticker-reverse,
+  .ticker-slow,
+  .ticker-slow-reverse {
     animation: none;
   }
 }

@@ -1,11 +1,76 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  AEC_LOCATIONS,
+  CANONICAL_SHARE_HOST,
+  DATES,
+  DISCIPLINES,
+  downloadSummitIcs,
+  formatSessionTimes,
+  tierName,
+} from "../config";
+import { BRAND_LOGOS, HERO_MEDIA } from "../data/media";
+import { useFlow } from "../flow";
+import { stateButtonCta, statusLine } from "../lib/cta";
+import { nat } from "../lib/text";
+import { useSummit } from "../store";
 import { ArrowUpRight, ChevronDown } from "./Icon";
-import { partners, winnerSrc, winners } from "../data/site";
+import { BlackCta, Button, TickerBand } from "./ui";
 
-function AwardLabel() {
+const INPUT =
+  "w-full border border-[#383838] bg-white px-3 py-2.5 font-space-mono text-[13px] text-black outline-none transition-colors focus:border-[#6408cd]";
+
+function AutoPlayVideo({
+  src,
+  fallbackMp4,
+  poster,
+  className,
+}: {
+  src: string;
+  fallbackMp4?: string;
+  poster?: string;
+  className: string;
+}) {
+  const ref = useRef<HTMLVideoElement>(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.muted = true;
+    el.defaultMuted = true;
+    const play = () => {
+      const p = el.play();
+      if (p && typeof p.catch === "function") {
+        p.catch(() => {});
+      }
+    };
+    play();
+    el.addEventListener("canplay", play);
+    return () => el.removeEventListener("canplay", play);
+  }, [src, fallbackMp4]);
+
+  return (
+    <video
+      ref={ref}
+      poster={poster}
+      autoPlay
+      loop
+      muted
+      playsInline
+      preload="auto"
+      aria-hidden="true"
+      className={className}
+    >
+      <source src={src} type={src.endsWith(".webm") ? "video/webm" : "video/mp4"} />
+      {fallbackMp4 ? <source src={fallbackMp4} type="video/mp4" /> : null}
+    </video>
+  );
+}
+
+function SummitLabel() {
   return (
     <span className="relative inline-flex self-start">
-      <span className="bg-[#f4ebff] px-2 py-1 font-space-grotesk text-[25px] leading-[0.9] font-medium tracking-[-1.25px] text-[#1a1a1a]">
-        HOBAN AI ART AWARD
+      <span className="bg-[#f4ebff] px-3 py-1.5 font-space-grotesk text-[16px] leading-none font-bold tracking-[-0.02em] text-[#1a1a1a] md:text-[22px]">
+        PAN-AFRICAN AEC TECHNOLOGY SUMMIT · VIRTUAL · 2027
       </span>
       <span aria-hidden="true" className="absolute inset-y-0 left-0 w-[2px] bg-[#b98ee8]">
         <span className="absolute bottom-full -left-[2px] size-[6px] rounded-full bg-[#6408cd]" />
@@ -17,101 +82,37 @@ function AwardLabel() {
   );
 }
 
-function NoticeCard({ className = "" }: { className?: string }) {
-  return (
-    <div
-      className={`relative flex flex-col gap-6 rounded-[4px] border border-[#383838] bg-white p-4 lg:gap-8 lg:p-8 ${className}`}
-    >
-      <div className="flex w-full flex-col items-end gap-5 lg:gap-8">
-        <div className="flex w-full flex-col gap-2 break-keep text-[#1e1e1e] lg:gap-3">
-          <p className="font-pretendard text-[16px] leading-[1.4] font-bold tracking-[-0.48px] lg:text-[20px] lg:leading-[1.35] lg:tracking-[-0.6px]">
-            AI ART AWARD ‘NEXT ART AI’ – Winners Announcement
-          </p>
-          <p className="font-pretendard text-[14px] leading-[1.4] tracking-[-0.28px] whitespace-pre-line lg:text-[15px] lg:tracking-[-0.3px]">
-            2026 AI ART AWARD ‘NEXT ART AI’ – Winners Announcement
-          </p>
-        </div>
-        <div className="flex w-full items-center justify-end gap-4">
-          <a
-            href="#notice"
-            className="group/cta relative inline-flex shrink-0 items-center gap-2 overflow-hidden border border-[#2c2c2c] bg-[#2c2c2c] py-0.5 pr-0.5 pl-2.5 font-space-grotesk text-[15px] font-bold text-[#e2ff51] transition-colors duration-[400ms] ease-[cubic-bezier(0.7,-0.01,0.56,1)] hover:text-black lg:py-1 lg:pr-1.5 lg:pl-3 lg:text-[18px]"
-          >
-            <span
-              aria-hidden="true"
-              className="absolute inset-0 origin-left scale-x-0 bg-[#e2ff51] transition-transform duration-[400ms] ease-[cubic-bezier(0.7,-0.01,0.56,1)] group-hover/cta:scale-x-100"
-            />
-            <span className="relative z-10">View More</span>
-            <ArrowUpRight className="relative z-10 size-5" />
-          </a>
-        </div>
-      </div>
-    </div>
-  );
-}
+const NUMBERS = [
+  { value: "100", label: "Free live seats" },
+  { value: "150", label: "Standard EB" },
+  { value: "75", label: "Pro EB" },
+  { value: "6", label: "Sessions" },
+];
 
-function HeroCta({ href, children }: { href: string; children: React.ReactNode }) {
+function Numbers() {
   return (
-    <a
-      href={href}
-      className="group/cta relative inline-flex shrink-0 items-center gap-2 overflow-hidden border border-[#2c2c2c] bg-[#2c2c2c] py-[3px] pr-[3px] pl-3 font-space-grotesk text-[22px] font-bold tracking-[-0.22px] text-[#e2ff51] transition-colors duration-[400ms] ease-[cubic-bezier(0.7,-0.01,0.56,1)] hover:text-black"
-    >
-      <span
-        aria-hidden="true"
-        className="absolute inset-0 origin-left scale-x-0 bg-[#e2ff51] transition-transform duration-[400ms] ease-[cubic-bezier(0.7,-0.01,0.56,1)] group-hover/cta:scale-x-100"
-      />
-      <span className="relative z-10">{children}</span>
-      <ArrowUpRight className="relative z-10 size-[18px]" />
-    </a>
-  );
-}
-
-function ScrollBadge() {
-  return (
-    <div className="flex items-center justify-center rounded-[6px] bg-[#d5b6fa]" style={{ width: 44, height: 46 }}>
-      <ChevronDown className="size-5 text-black/60" />
-    </div>
-  );
-}
-
-function Ticker({ reverse = false }: { reverse?: boolean }) {
-  return (
-    <div className="w-full overflow-hidden border-y border-[#303030] bg-[#e2ff52] py-[7.5px] text-[18px] font-semibold tracking-[-0.54px] text-[#1e1e1e]">
-      <div className={`flex w-max ${reverse ? "ticker-reverse" : "ticker"}`}>
-        {[0, 1].map((i) => (
-          <div key={i} aria-hidden={i === 1} className="flex shrink-0 items-center gap-6 pr-6">
-            {[0, 1, 2, 3].map((j) => (
-              <div key={j} className="shrink-0 whitespace-nowrap">
-                Now on view: The 2026 Winners
-              </div>
-            ))}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function Partners() {
-  return (
-    <div className="relative flex-1 py-6 lg:py-8">
+    <div className="relative flex-1 pt-10 pb-6 lg:pt-14 lg:pb-8">
       <span className="absolute inset-x-0 top-0 h-px bg-black" />
       <span className="absolute inset-x-0 bottom-0 h-px bg-black" />
-      <div className="absolute top-[70px] left-0 font-space-mono text-[13px] leading-[1.3] tracking-[-0.39px] text-black/25">
-        Supported by
+      <div className="absolute top-[14px] left-0 hidden font-space-mono text-[14px] leading-[1.3] tracking-[-0.3px] text-black/75 lg:block">
+        By the numbers
       </div>
       <div className="w-full overflow-hidden">
         <div className="ticker flex w-max">
           {[0, 1].map((i) => (
             <div key={i} aria-hidden={i === 1} className="flex shrink-0 items-center gap-4 pr-4">
               {[0, 1, 2, 3, 4, 5].map((j) =>
-                partners.map((p) => (
-                  <div key={`${j}-${p.alt}`} className="flex h-[56px] w-[118px] items-center justify-center lg:h-[105px] lg:w-[220px]">
-                    <img
-                      src={p.src}
-                      alt={p.alt}
-                      draggable={false}
-                      className="max-h-[25px] max-w-[90px] object-contain lg:max-h-[46px] lg:max-w-[123px]"
-                    />
+                NUMBERS.map((item) => (
+                  <div
+                    key={`${j}-${item.label}`}
+                    className="flex h-[68px] w-[156px] flex-col items-center justify-center lg:h-[112px] lg:w-[240px]"
+                  >
+                    <span className="font-jost text-[30px] leading-none font-medium tracking-[-0.6px] lg:text-[46px]">
+                      {item.value}
+                    </span>
+                    <span className="mt-1.5 font-space-mono text-[12px] leading-none tracking-[-0.2px] text-black/75 lg:text-[13px]">
+                      {item.label.toUpperCase()}
+                    </span>
                   </div>
                 )),
               )}
@@ -123,164 +124,584 @@ function Partners() {
   );
 }
 
-export default function Hero() {
+function ScrollBadge({ target }: { target: string }) {
   return (
-    <section id="top" className="w-full">
-      {/* Desktop */}
-      <div className="hidden min-h-[133.6vh] items-stretch overflow-x-clip lg:flex">
-        <div className="flex w-2/5 flex-col">
-          <div className="flex h-[44.5vh]">
-            <div className="h-full w-[43.75%] overflow-hidden bg-black">
-              <video
-                poster="/images/landing/hero-poster-1.webp"
-                autoPlay
-                loop
-                muted
-                playsInline
-                preload="metadata"
-                aria-hidden="true"
-                className="block h-full w-full object-cover"
-              >
-                <source src="/videos/landing/herocard-1.webm" type="video/webm" />
-              </video>
-            </div>
-            <div className="relative h-full w-[56.25%] overflow-hidden bg-[#B67AFF]">
-              <video
-                autoPlay
-                loop
-                muted
-                playsInline
-                preload="metadata"
-                aria-hidden="true"
-                className="halftone-fine absolute inset-0 h-full w-full object-cover opacity-80 mix-blend-luminosity grayscale"
-              >
-                <source src="/media/exhibition/card-image.mp4" type="video/mp4" />
-              </video>
-              <div className="dot-field pointer-events-none absolute inset-0 text-white/25" />
-            </div>
-          </div>
-          <div className="relative w-full flex-1 overflow-hidden bg-black">
-            <video
-              poster="/images/landing/hero-poster-3.webp"
-              autoPlay
-              loop
-              muted
-              playsInline
-              preload="metadata"
-              aria-hidden="true"
-              className="absolute inset-0 h-full w-full object-cover"
-            >
-              <source src="/videos/landing/herocard-3.mp4" type="video/mp4" />
-            </video>
-            <div className="pointer-events-none absolute right-[13%] bottom-[26%] h-[58px] w-[38px] border border-white/50" />
-            <div className="pointer-events-none absolute right-[13%] bottom-[19%] flex h-[58px] w-[38px] items-end justify-start border border-white/40">
-              <span className="p-[3px] font-space-mono text-[7px] leading-none tracking-[0.09em] text-white/80">
-                a.i_0624
-              </span>
-            </div>
-          </div>
-        </div>
+    <a
+      href={target}
+      aria-label="Scroll to next section"
+      className="flex items-center justify-center rounded-[6px] bg-[#d5b6fa] transition-colors hover:bg-[#b67aff]"
+      style={{ width: 44, height: 46 }}
+    >
+      <ChevronDown className="size-5 text-black/80" />
+    </a>
+  );
+}
 
-        <div className="flex w-3/5 flex-col">
-          <div className="flex h-screen flex-col">
-            <div className="flex h-[44.5vh] shrink-0 flex-col justify-end overflow-hidden">
-              <div className="p-10">
-                <AwardLabel />
-                <h1 className="mt-2 font-jost text-[clamp(56px,8vw,155px)] leading-none font-normal tracking-[-0.015em]">
-                  Next Art AI
-                </h1>
-                <a
-                  href="#exhibition"
-                  className="mt-8 flex w-fit items-start gap-0.5 font-jost text-[40px] leading-[1.25] font-normal tracking-[-1.6px] text-black transition-opacity hover:opacity-70"
-                >
-                  Meet the 20 winning works of 2026
-                  <ArrowUpRight className="size-8 [&_path]:stroke-[1.5]" />
-                </a>
-              </div>
-            </div>
+function WaitlistJoinCard() {
+  const { user, signInWithGoogle, joinWaitlist, toast } = useSummit();
+  const [email, setEmail] = useState(user?.email ?? "");
+  const [discipline, setDiscipline] = useState(DISCIPLINES[0]);
+  const [country, setCountry] = useState(AEC_LOCATIONS[0]);
+  const [pending, setPending] = useState(false);
 
-            <div className="flex-1" />
+  useEffect(() => {
+    if (user?.email) setEmail(user.email);
+  }, [user]);
 
-            <div className="relative">
-              <div className="px-8 pb-10">
-                <div className="flex justify-end">
-                  <NoticeCard className="w-full max-w-[400px]" />
-                </div>
-                <div className="mt-[34px] flex items-end justify-between gap-6">
-                  <div className="flex items-center gap-6">
-                    <HeroCta href="#archive">ARCHIVE</HeroCta>
-                    <HeroCta href="#exhibition">EXHIBITION</HeroCta>
-                  </div>
-                  <p className="w-[266px] font-switzer text-[16px] leading-[1.35] tracking-[-0.34px] text-black">
-                    Discovering the next generation of visual language where art meets AI. From image to video, we're
-                    waiting for your imagination.
-                  </p>
-                  <ScrollBadge />
-                </div>
-              </div>
-            </div>
-          </div>
+  async function onSubmit(e: FormEvent) {
+    e.preventDefault();
+    setPending(true);
+    try {
+      let currentUser = user;
+      if (!currentUser) {
+        currentUser = await signInWithGoogle();
+        if (!currentUser) return;
+      }
+      const fallbackName =
+        currentUser.displayName?.trim() ||
+        email.split("@")[0]?.trim() ||
+        "Summit Attendee";
+      const ok = await joinWaitlist({
+        displayName: fallbackName,
+        discipline,
+        organization: "",
+        city: country,
+      });
+      if (!ok) toast("Could not save waitlist entry. Try again.", "error");
+    } finally {
+      setPending(false);
+    }
+  }
 
-          <Ticker />
-          <div className="flex flex-1 items-end">
-            <div className="w-full px-8">
-              <Partners />
-            </div>
-          </div>
+  return (
+    <form
+      onSubmit={onSubmit}
+      className="relative flex w-full flex-col gap-3.5 rounded-[4px] border border-[#383838] bg-white p-5 lg:p-6"
+    >
+      <p className="font-space-mono text-[12px] uppercase tracking-[-0.2px] text-[#6408cd]">
+        Phase 01 // Join the waitlist
+      </p>
+
+      <label className="block">
+        <span className="font-space-mono text-[12px] uppercase text-black/70">Email</span>
+        <input
+          type="email"
+          required
+          value={user?.email ?? email}
+          readOnly={Boolean(user?.email)}
+          onChange={(e) => setEmail(e.target.value)}
+          placeholder="you@studio.com"
+          className={`${INPUT} mt-1 ${user?.email ? "bg-[#f6f6f6]" : ""}`}
+        />
+      </label>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="block">
+          <span className="font-space-mono text-[12px] uppercase text-black/70">Your role</span>
+          <select
+            value={discipline}
+            onChange={(e) => setDiscipline(e.target.value)}
+            className={`${INPUT} mt-1`}
+          >
+            {DISCIPLINES.map((item) => (
+              <option key={item} value={item}>
+                {item}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="block">
+          <span className="font-space-mono text-[12px] uppercase text-black/70">Country</span>
+          <select
+            value={country}
+            onChange={(e) => setCountry(e.target.value)}
+            className={`${INPUT} mt-1`}
+          >
+            {AEC_LOCATIONS.map((loc) => (
+              <option key={loc} value={loc}>
+                {loc}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <Button type="submit" disabled={pending} className="w-full">
+        {pending ? "Joining…" : user ? "Join the waitlist" : "Continue with Google & join"}
+      </Button>
+
+      <p className="font-switzer text-[13px] leading-[1.35] text-black/65">
+        We&apos;ll only email you about this summit. Unsubscribe any time.
+      </p>
+    </form>
+  );
+}
+
+function WaitlistConfirmedCard() {
+  const { attendee, toast } = useSummit();
+  const [copied, setCopied] = useState(false);
+  const displayLink = `${CANONICAL_SHARE_HOST}/?ref=${attendee.referralCode}`;
+  const shareUrl = `${window.location.origin}/?ref=${attendee.referralCode}`;
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopied(true);
+      toast("Referral link copied.", "success");
+      window.setTimeout(() => setCopied(false), 2200);
+    } catch {
+      toast("Copy blocked by the browser — select the link and copy it.", "error");
+    }
+  }
+
+  return (
+    <div className="relative flex w-full flex-col gap-4 rounded-[4px] border border-[#383838] bg-white p-5 lg:p-6">
+      <div>
+        <p className="font-space-grotesk text-[19px] leading-[1.25] font-bold tracking-[-0.4px] text-black">
+          ✓ You&apos;re on the list, {attendee.email}.
+        </p>
+        <p className="mt-2 font-switzer text-[14px] leading-[1.45] text-black/80">
+          You&apos;ll be first to see the programme and speakers, and first in line when tickets
+          open.
+        </p>
+      </div>
+
+      <div className="border-t border-black/15 pt-3">
+        <p className="font-switzer text-[14px] leading-[1.4] text-black/85">
+          Move up: share your link with 3 colleagues ({attendee.referralCount}/3) to lock in your
+          early-bird place and get a bonus resource pack.
+        </p>
+        <div className="mt-2 flex gap-1">
+          {[0, 1, 2].map((i) => (
+            <span
+              key={i}
+              className={`h-[4px] flex-1 ${
+                i < attendee.referralCount ? "bg-[#6408cd]" : "bg-black/15"
+              }`}
+            />
+          ))}
         </div>
       </div>
 
-      {/* Mobile */}
-      <div className="lg:hidden">
-        <div className="grid grid-cols-2">
-          <div className="relative aspect-[3/4] overflow-hidden bg-black">
-            <video autoPlay loop muted playsInline className="h-full w-full object-cover">
-              <source src="/videos/landing/herocard-1.webm" type="video/webm" />
-            </video>
-          </div>
-          <div className="relative aspect-[3/4] overflow-hidden bg-[#B67AFF]">
-            <video autoPlay loop muted playsInline className="halftone-fine h-full w-full object-cover opacity-80 mix-blend-luminosity grayscale">
-              <source src="/media/exhibition/card-image.mp4" type="video/mp4" />
-            </video>
-            <div className="dot-field pointer-events-none absolute inset-0 text-white/25" />
-          </div>
+      <div className="flex items-stretch gap-2">
+        <div className="min-w-0 flex-1 truncate border border-[#383838] bg-[#f6f6f6] px-2.5 py-2 font-space-mono text-[12px] text-black/80">
+          {displayLink}
         </div>
-        <div className="relative aspect-[4/3] overflow-hidden bg-black">
-          <video poster="/images/landing/hero-poster-3.webp" autoPlay loop muted playsInline className="h-full w-full object-cover">
-            <source src="/videos/landing/herocard-3.mp4" type="video/mp4" />
-          </video>
-        </div>
+        <button
+          type="button"
+          onClick={copy}
+          className="shrink-0 bg-[#2c2c2c] px-3 font-space-grotesk text-[13px] font-bold uppercase text-[#e2ff51] transition-colors hover:bg-[#e2ff51] hover:text-black"
+        >
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+    </div>
+  );
+}
 
-        <div className="px-4 pt-6">
-          <AwardLabel />
-          <h1 className="mt-2 font-jost text-[56px] leading-none font-normal tracking-[-0.84px]">Next Art AI</h1>
-          <a href="#exhibition" className="mt-4 flex w-fit items-start gap-0.5 font-jost text-[26px] leading-[1.2] tracking-[-1px]">
-            Meet the 20 winning works of 2026
-            <ArrowUpRight className="size-6" />
-          </a>
-        </div>
+function LiveScheduleCard() {
+  const {
+    sessions,
+    liveSessionN,
+    liveBreakTime,
+    attendee,
+    vaultStandard,
+    contactEmail,
+  } = useSummit();
+  const { open } = useFlow();
 
-        <div className="mt-6 px-4">
-          <div className="flex gap-3">
-            <HeroCta href="#archive">ARCHIVE</HeroCta>
-            <HeroCta href="#exhibition">EXHIBITION</HeroCta>
-          </div>
-          <p className="mt-5 font-switzer text-[15px] leading-[1.35] tracking-[-0.3px]">
-            Discovering the next generation of visual language where art meets AI. From image to video, we're waiting
-            for your imagination.
+  const isPaid = attendee.status === "paid_standard" || attendee.status === "paid_pro";
+  const isBreak = liveSessionN === "break";
+  const ordered = [...sessions].sort((a, b) => a.order - b.order);
+  const currentIdx = ordered.findIndex((s) => s.n === liveSessionN);
+  const current = currentIdx >= 0 ? ordered[currentIdx] : ordered[0];
+  const next = currentIdx >= 0 ? ordered[currentIdx + 1] : ordered[1];
+
+  return (
+    <div className="flex w-full flex-col gap-4 rounded-[4px] border border-[#383838] bg-white p-5 lg:p-6">
+      <div className="flex items-center justify-between border-b border-black/15 pb-3">
+        <span className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
+          Now and next
+        </span>
+        <span className="font-space-mono text-[12px] uppercase text-black/70">
+          {isBreak ? `BREAK · BACK AT ${liveBreakTime}` : "LIVE STAGE"}
+        </span>
+      </div>
+
+      {isBreak ? (
+        <div className="bg-[#f4ebff] p-3.5">
+          <p className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
+            BREAK · BACK AT {liveBreakTime}
           </p>
-          <NoticeCard className="mt-6" />
+          {next ? (
+            <p className="mt-1 font-jost text-[18px] leading-snug text-black">
+              Up next: Session {next.n} — {next.title}
+            </p>
+          ) : null}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {current ? (
+            <div className="border-l-4 border-[#6408cd] pl-3">
+              <p className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
+                NOW · Session {current.n}
+              </p>
+              <p className="mt-0.5 font-jost text-[19px] leading-snug text-black">
+                {current.title}
+              </p>
+              <p className="mt-1 font-space-mono text-[12px] text-black/65">
+                {formatSessionTimes(current.startTimeWat, current.endTimeWat)}
+              </p>
+            </div>
+          ) : null}
+          {next ? (
+            <div className="border-t border-black/10 pt-2.5">
+              <p className="font-space-mono text-[12px] uppercase text-black/60">
+                UP NEXT · Session {next.n}
+              </p>
+              <p className="mt-0.5 font-switzer text-[15px] font-medium text-black">
+                {next.title}
+              </p>
+            </div>
+          ) : null}
+        </div>
+      )}
+
+      {isPaid ? (
+        <div className="border border-[#383838] bg-[#f6f6f6] p-3">
+          <p className="font-space-mono text-[12px] font-bold uppercase text-black">
+            Room help
+          </p>
+          {vaultStandard?.zoomPasscode ? (
+            <p className="mt-1 font-space-mono text-[12px] text-black/80">
+              Zoom passcode: <strong>{vaultStandard.zoomPasscode}</strong>
+            </p>
+          ) : null}
+          <p className="mt-1 font-switzer text-[13px] text-black/75">
+            Trouble joining? Open{" "}
+            <button
+              type="button"
+              onClick={() => open({ kind: "lookup" })}
+              className="font-bold underline"
+            >
+              My pass
+            </button>{" "}
+            or email{" "}
+            <a href={`mailto:${contactEmail}`} className="underline">
+              {contactEmail}
+            </a>
+            .
+          </p>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function StatusNoticeCard({
+  kicker,
+  title,
+  body,
+  actionLabel,
+  onAction,
+}: {
+  kicker: string;
+  title: string;
+  body: string;
+  actionLabel: string;
+  onAction: () => void;
+}) {
+  return (
+    <div className="flex w-full flex-col gap-5 rounded-[4px] border border-[#383838] bg-white p-5 lg:p-6">
+      <div>
+        <p className="font-space-mono text-[12px] uppercase tracking-[-0.2px] text-[#6408cd]">
+          {kicker}
+        </p>
+        <p className="mt-2 font-space-grotesk text-[21px] leading-[1.25] font-bold tracking-[-0.5px] text-black">
+          {title}
+        </p>
+        <p className="mt-2 font-switzer text-[15px] leading-[1.45] text-black/80">{body}</p>
+      </div>
+      <BlackCta onClick={onAction}>{actionLabel}</BlackCta>
+    </div>
+  );
+}
+
+export function Hero() {
+  const store = useSummit();
+  const { run, open } = useFlow();
+
+  const { phase, attendee, sessions, liveSessionN, totalSeats, topicsReleased } = store;
+  const isPaid = attendee.status === "paid_standard" || attendee.status === "paid_pro";
+  const isWaitlisted = attendee.status === "waitlisted";
+  const isFree = attendee.status === "free_live";
+  const tierLabel = attendee.status === "paid_pro" ? tierName("pro") : tierName("standard");
+
+  const cta = stateButtonCta(phase, attendee.status);
+
+  const liveSession = sessions.find((s) => s.n === liveSessionN) || sessions[0];
+  const isBreak = liveSessionN === "break";
+
+  const heroCopy = useMemo(() => {
+    if (phase === "waitlist") {
+      return {
+        headline: "See the tech reshaping African AEC, and who is making it work.",
+        sub: "Candid conversations with the firms, engineers and founders using emerging tools across Africa. Join the waitlist to be first to see what's on, and first in line for the lowest ticket prices.",
+        primaryLabel: isWaitlisted ? "You're on the list ✓" : "Join the waitlist",
+      };
+    }
+
+    if (phase === "open") {
+      if (isPaid) {
+        return {
+          headline: `Your ${tierLabel} pass is confirmed ✓`,
+          sub: "Your room opens 17 September. We'll email your access link 24 hours before.",
+          primaryLabel: "Add to calendar",
+        };
+      }
+      if (isFree) {
+        return {
+          headline: "Your free spot is reserved ✓",
+          sub: "Want to ask questions live and keep the replays? Upgrade to Standard.",
+          primaryLabel: "Upgrade",
+        };
+      }
+      if (isWaitlisted) {
+        return {
+          headline: "Your early-bird pass is open.",
+          sub: "Waitlist members get the lowest prices for the first 72 hours.",
+          primaryLabel: "Claim early bird",
+        };
+      }
+      return {
+        headline: "Registration is open.",
+        sub: "Pick a pass for two days of live sessions, replays and a certificate.",
+        primaryLabel: "Get a pass",
+      };
+    }
+
+    if (phase === "live") {
+      if (isPaid) {
+        return {
+          headline: "Welcome in.",
+          sub: "Your interactive room is open.",
+          primaryLabel: "Enter room",
+        };
+      }
+      if (isFree) {
+        return {
+          headline: "The stream is live.",
+          sub: "Watch on YouTube or upgrade to join Q&A and keep replays.",
+          primaryLabel: "Watch live",
+        };
+      }
+      return {
+        headline: "CTRL + BUILD is live now.",
+        sub: "Join on YouTube for free or unlock the interactive Zoom room.",
+        primaryLabel: "Get a pass",
+      };
+    }
+
+    // phase === "after"
+    if (isPaid) {
+      return {
+        headline: "Your vault is open.",
+        sub: "Replays, workshop, downloadable resource packs and your certificate are ready below.",
+        primaryLabel: "Open vault",
+      };
+    }
+    if (isFree) {
+      return {
+        headline: "Thanks for watching live.",
+        sub: "Upgrade to unlock full replays, the workshop, downloads and a certificate.",
+        primaryLabel: "Upgrade",
+      };
+    }
+    return {
+      headline: "Summit complete. The vault is open.",
+      sub: "Unlock full replays of all six sessions, the workflow workshop, downloadable packs and your certificate.",
+      primaryLabel: "Unlock replays",
+    };
+  }, [phase, isPaid, isFree, isWaitlisted, tierLabel]);
+
+  function handlePrimaryClick() {
+    if (phase === "open" && isPaid) {
+      downloadSummitIcs(tierLabel, store.vaultStandard?.zoomJoinUrl);
+      store.toast("Calendar invite (.ics) downloaded.", "success");
+      return;
+    }
+    run(cta);
+  }
+
+  const rightCard = useMemo(() => {
+    if (phase === "waitlist") {
+      return isWaitlisted && attendee.referralCode ? (
+        <WaitlistConfirmedCard />
+      ) : (
+        <WaitlistJoinCard />
+      );
+    }
+
+    if (phase === "live") {
+      return <LiveScheduleCard />;
+    }
+
+    if (phase === "open") {
+      return (
+        <StatusNoticeCard
+          kicker={`Phase 02 // ${nat(totalSeats)} early seats left`}
+          title={
+            isPaid
+              ? `${tierLabel} pass active`
+              : isFree
+                ? "Free Live seat active"
+                : "Early registration live"
+          }
+          body={
+            isPaid
+              ? "Manage your pass details or download your calendar invite anytime in My pass."
+              : isFree
+                ? `${nat(store.standardEbRemaining)} Standard early-bird passes left.`
+                : `${nat(store.freeSeatsRemaining)} Free Live seats and ${nat(store.standardEbRemaining + store.proEbRemaining)} early-bird paid passes left.`
+          }
+          actionLabel={isPaid ? "Manage pass" : "See passes"}
+          onAction={() => (isPaid ? open({ kind: "lookup" }) : run({ label: "", kind: "passes" }))}
+        />
+      );
+    }
+
+    return (
+      <StatusNoticeCard
+        kicker="Phase 04 // Vault open"
+        title={isPaid ? "Replays & workshop ready" : "All six sessions on demand"}
+        body={
+          isPaid
+            ? "Scroll to Your Vault below for replays, slide packs, workshop links, downloads and your certificate."
+            : "Standard (₦3,500) unlocks all replays, downloads, the workshop and a certificate."
+        }
+        actionLabel={isPaid ? "Open vault" : "Unlock vault"}
+        onAction={() => run(cta)}
+      />
+    );
+  }, [
+    attendee.referralCode,
+    cta,
+    isFree,
+    isPaid,
+    isWaitlisted,
+    open,
+    phase,
+    run,
+    store.freeSeatsRemaining,
+    store.proEbRemaining,
+    store.standardEbRemaining,
+    tierLabel,
+    totalSeats,
+  ]);
+
+  return (
+    <section id="top" className="w-full md:flex md:min-h-[100vh] md:flex-col">
+      <div className="relative aspect-[4/3] w-full shrink-0 overflow-hidden bg-black md:aspect-auto md:h-[62vh]">
+        <AutoPlayVideo
+          src={HERO_MEDIA.video3}
+          poster={HERO_MEDIA.poster3}
+          className="absolute inset-0 h-full w-full object-cover"
+        />
+
+        <div className="pointer-events-none absolute inset-y-0 right-0 hidden w-[27%] overflow-hidden bg-[#B67AFF]/50 mix-blend-screen [mask-image:linear-gradient(to_right,transparent,black_38%)] xl:block">
+          <AutoPlayVideo
+            src={HERO_MEDIA.textureWebm}
+            fallbackMp4={HERO_MEDIA.textureMp4}
+            className="halftone-fine absolute inset-0 h-full w-full object-cover opacity-80 mix-blend-luminosity grayscale"
+          />
+          <div className="dot-field absolute inset-0 text-white/25" />
         </div>
 
-        <div className="mt-8 pb-2">
-          <Ticker />
-          <div className="px-4">
-            <Partners />
+        <div aria-hidden="true" className="absolute inset-0 bg-black/25 md:hidden" />
+        <div
+          aria-hidden="true"
+          className="absolute inset-x-0 bottom-0 h-[78%] bg-gradient-to-t from-black/90 via-black/45 to-transparent md:h-[66%] md:from-black/85 md:via-black/40"
+        />
+
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute right-[11%] bottom-[34%] hidden h-[64px] w-[74px] items-center justify-center border border-white/50 bg-[#111111]/75 md:flex"
+        >
+          <img
+            src={BRAND_LOGOS.iconBoneOnBlack}
+            alt=""
+            className="size-8 object-contain opacity-95"
+          />
+        </div>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute right-[11%] bottom-[24%] hidden h-[52px] w-[74px] items-end justify-start border border-white/40 md:flex"
+        >
+          <span className="p-1.5 font-space-mono text-[12px] leading-none tracking-[0.02em] text-white/85">
+            c.b_2027
+          </span>
+        </div>
+
+        <div className="relative flex h-full flex-col justify-end p-4 md:p-10">
+          <SummitLabel />
+          <h1 className="mt-4 w-[min(92vw,680px)] overflow-hidden md:mt-5 md:w-[min(76vw,1040px)]">
+            <span className="sr-only">[CTRL] + BUILD — Pan-African AEC Technology Summit 2027</span>
+            <img
+              src={BRAND_LOGOS.wordmarkHorizontalBone}
+              alt="[CTRL] + BUILD"
+              className="-my-[4.5%] block h-auto w-full object-contain object-left drop-shadow-[0_6px_28px_rgba(0,0,0,0.65)]"
+            />
+          </h1>
+          <button
+            type="button"
+            onClick={handlePrimaryClick}
+            className="mt-4 flex w-fit cursor-pointer items-center gap-2 text-left font-jost text-[30px] leading-[1.12] font-semibold tracking-[-0.03em] text-white transition-opacity hover:opacity-80 md:mt-6 md:text-[50px] lg:text-[58px]"
+          >
+            {heroCopy.primaryLabel}
+            <ArrowUpRight className="size-7 shrink-0 md:size-11 [&_path]:stroke-[2]" />
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-1 flex-col bg-white">
+        <div className="grid grid-cols-1 gap-6 px-4 pt-7 pb-9 md:grid-cols-[minmax(0,1fr)_360px] md:gap-8 md:px-8 md:pt-10 md:pb-10 lg:grid-cols-[minmax(0,1fr)_400px] lg:gap-10 xl:grid-cols-[minmax(0,1fr)_430px]">
+          <div className="flex flex-col gap-4 md:gap-5">
+            <p className="font-space-mono text-[13px] font-medium uppercase tracking-[-0.01em] text-black/75 md:text-[14px]">
+              {DATES.dateLine}
+            </p>
+            <h2 className="max-w-[24ch] font-jost text-[30px] leading-[1.15] font-medium tracking-[-0.03em] text-black md:text-[38px] lg:text-[44px]">
+              {heroCopy.headline}
+            </h2>
+            <p className="max-w-[48ch] font-switzer text-[18px] leading-[1.42] tracking-[-0.02em] text-black/85 md:text-[20px]">
+              {heroCopy.sub}
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-3 md:mt-auto md:gap-4 md:pt-4">
+              <BlackCta onClick={handlePrimaryClick}>{heroCopy.primaryLabel.toUpperCase()}</BlackCta>
+              {phase === "live" && isFree ? (
+                <BlackCta onClick={() => open({ kind: "checkout", tier: "standard" })}>
+                  UPGRADE
+                </BlackCta>
+              ) : null}
+              {topicsReleased ? <BlackCta href="#programme">PROGRAMME</BlackCta> : null}
+              <BlackCta href="#passes">PASSES</BlackCta>
+              <div className="hidden xl:block">
+                <ScrollBadge target="#about" />
+              </div>
+            </div>
+          </div>
+
+          <div className="w-full">{rightCard}</div>
+        </div>
+
+        <TickerBand text={statusLine(phase, totalSeats, liveSession?.title, isBreak)} />
+
+        <div className="flex flex-1 items-end">
+          <div className="w-full px-4 pb-2 md:px-8">
+            <Numbers />
           </div>
         </div>
       </div>
-      {/* keep winners data referenced for the collage elsewhere */}
-      <span className="hidden">{winnerSrc(winners[0])}</span>
     </section>
   );
 }

@@ -1,158 +1,177 @@
-import { useState } from "react";
-import { Instagram, Plus } from "./Icon";
+import { useMemo, useState } from "react";
+import { DATES } from "../config";
+import { BRAND_LOGOS } from "../data/media";
+import { useFlow } from "../flow";
+import { useSummit } from "../store";
+import { ArrowUpRight } from "./Icon";
 
-const LINKS = [
-  { label: "Next Art AI", href: "#about" },
-  { label: "Hoban Cultural Foundation", href: "#about" },
-  { label: "Overview", href: "#" },
-  { label: "Apply", href: "#" },
-  { label: "Notice", href: "#notice" },
-  { label: "FAQ", href: "#" },
-  { label: "VOTE", href: "#" },
-  { label: "EXHIBITION", href: "#exhibition" },
-  { label: "History", href: "#" },
-  { label: "Winners", href: "#archive" },
-];
+const COOKIE_DISMISSED_KEY = "ctrlbuild.cookieDismissed.v3";
 
-const FAMILY = [
-  { label: "HOBAN CULTURAL FOUNDATION", href: "https://hobancf.or.kr/" },
-  { label: "HOBAN CONSTRUCTION", href: "https://www.ihoban.co.kr/web" },
-  { label: "HOBAN SCHOLARSHIP FOUNDATION", href: "https://www.hobansf.or.kr/main.do" },
-  { label: "HOBAN ARTRIUM", href: "https://hobanartrium.co.kr/" },
-  { label: "HOBAN ARTIST AWARDS", href: "https://hobanartist.com/" },
-  { label: "H ART LAB", href: "https://www.h-art-lab.co.kr/" },
-];
+export function CookieNotice() {
+  const { open } = useFlow();
+  const [dismissed, setDismissed] = useState(() => {
+    try {
+      return window.localStorage.getItem(COOKIE_DISMISSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
 
-function FamilySite() {
-  const [open, setOpen] = useState(false);
+  if (dismissed) return null;
+
+  function dismiss() {
+    setDismissed(true);
+    try {
+      window.localStorage.setItem(COOKIE_DISMISSED_KEY, "1");
+    } catch {
+      /* ignore */
+    }
+  }
+
   return (
-    <div className="relative w-fit self-start">
-      {open && (
-        <div className="absolute bottom-full left-0 mb-2 flex w-max min-w-[120px] flex-col gap-3 border border-[#222222] bg-white p-2">
-          {FAMILY.map((f) => (
-            <a
-              key={f.label}
-              href={f.href}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-fit text-[15px] leading-[15px] font-medium tracking-[-0.5px] text-[#1a1a1a]"
-            >
-              {f.label}
-            </a>
-          ))}
-        </div>
-      )}
+    <div
+      role="region"
+      aria-label="Cookie notice"
+      className="fixed right-3 bottom-3 left-3 z-40 mx-auto flex max-w-[680px] flex-wrap items-center justify-between gap-3 border border-[#383838] bg-[#121212] px-4 py-3 text-white shadow-lg"
+    >
+      <p className="font-switzer text-[13px] leading-[1.4] text-white/90">
+        We use only the cookies we need to run the site. No ads, no tracking.{" "}
+        <button
+          type="button"
+          onClick={() => open({ kind: "legal", doc: "privacy" })}
+          className="cursor-pointer underline underline-offset-4 hover:text-[#e2ff51]"
+        >
+          Privacy policy
+        </button>
+        .
+      </p>
       <button
         type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-        className="flex items-center gap-1.5 font-switzer text-[17px] font-semibold tracking-[-0.24px]"
+        onClick={dismiss}
+        className="shrink-0 cursor-pointer bg-[#e2ff51] px-3 py-1 font-space-mono text-[12px] font-bold uppercase text-black transition-colors hover:bg-white"
       >
-        <span className="underline">FAMILY SITE</span>
-        <Plus className={`size-4 transition-transform ${open ? "rotate-45" : ""}`} />
+        Okay
       </button>
     </div>
   );
 }
 
-export default function Footer() {
+export function Footer() {
+  const { contactEmail, isAdmin, topicsReleased, speakersReleased } = useSummit();
+  const { open, openAdmin } = useFlow();
+
+  const navLinks = useMemo(() => {
+    const items = [{ label: "About", href: "#about" }];
+    if (topicsReleased) items.push({ label: "Programme", href: "#programme" });
+    items.push({ label: "Passes", href: "#passes" });
+    if (speakersReleased) items.push({ label: "Speakers", href: "#speakers" });
+    items.push({ label: "Partners", href: "#partners" });
+    items.push({ label: "FAQ", href: "#faq" });
+    return items;
+  }, [topicsReleased, speakersReleased]);
+
   return (
     <footer className="bg-[#121212] text-white">
-      <div className="hidden min-h-[200px] lg:grid lg:grid-cols-4">
-        <div className="flex flex-1 flex-col gap-4 border-r border-[#383838] px-10 py-6">
-          <div className="font-switzer text-[24px] leading-[1.1] font-semibold tracking-[-0.72px]">
-            <p>AI ART AWARD</p>
-            <p>NEXT ART AI</p>
+      <div className="mx-auto grid gap-8 px-4 py-10 md:px-8 lg:grid-cols-4 lg:px-10 lg:py-12">
+        <div className="flex flex-col justify-between gap-4 border-b border-[#383838] pb-6 lg:border-r lg:border-b-0 lg:pr-8 lg:pb-0">
+          <div>
+            <img
+              src={BRAND_LOGOS.wordmarkStackedBone}
+              alt="[CTRL] + BUILD"
+              className="h-[52px] w-auto object-contain object-left"
+            />
+            <p className="mt-3 font-switzer text-[14px] text-white/85">
+              An initiative by <strong>The Thinking Architect LTD</strong>
+            </p>
           </div>
-          <p className="text-[15px] font-semibold tracking-[-0.3px]">HOBAN CULTURAL FOUNDATION</p>
+          <p className="font-space-mono text-[12px] uppercase tracking-[-0.18px] text-white/70">
+            {DATES.dateLine}
+          </p>
         </div>
 
-        <div className="flex flex-1 flex-col gap-[22px] border-r border-[#383838] p-6">
-          <div className="flex flex-col gap-2.5 text-[15px] leading-[1.4] tracking-[-0.3px]">
-            <p>943, Sangmu-daero, Seo-gu, Jeonnam-Gwangju Special Metropolitan City, Republic of Korea</p>
-            <p>E. contact@next-art-ai.com</p>
-          </div>
-          <div className="flex items-center gap-2">
-            <a
-              href="https://www.instagram.com/next_art_ai/"
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Instagram"
-              className="flex size-8 shrink-0 items-center justify-center rounded-full border border-white bg-[#0a0a0a] text-white transition-colors hover:bg-[#6408CD]"
+        <div className="flex flex-col gap-3 border-b border-[#383838] pb-6 lg:border-r lg:border-b-0 lg:pr-8 lg:pb-0">
+          <p className="font-space-mono text-[12px] uppercase text-white/60">Contact</p>
+          <a
+            href={`mailto:${contactEmail}`}
+            className="inline-flex w-fit items-center gap-1.5 font-switzer text-[15px] text-white underline underline-offset-4 hover:text-[#e2ff51]"
+          >
+            {contactEmail}
+            <ArrowUpRight className="size-4" />
+          </a>
+          <div className="mt-2 flex flex-col items-start gap-2">
+            <button
+              type="button"
+              onClick={() => open({ kind: "inquiry", inquiryKind: "partner" })}
+              className="cursor-pointer font-switzer text-[14px] text-white/85 underline underline-offset-4 hover:text-[#e2ff51]"
             >
-              <Instagram />
-            </a>
+              Sponsor enquiries
+            </button>
+            <button
+              type="button"
+              onClick={() => open({ kind: "inquiry", inquiryKind: "country_lead" })}
+              className="cursor-pointer font-switzer text-[14px] text-white/85 underline underline-offset-4 hover:text-[#e2ff51]"
+            >
+              Country Lead applications
+            </button>
           </div>
         </div>
 
-        <div className="flex flex-1 flex-col gap-6 border-r border-[#383838] p-6">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-            {LINKS.map((l, i) => (
-              <span key={l.label} className="flex items-center gap-x-2.5">
-                <a
-                  href={l.href}
-                  className="text-[15px] tracking-[-0.3px] whitespace-nowrap uppercase transition-opacity hover:opacity-70"
-                >
-                  {l.label}
-                </a>
-                {i < LINKS.length - 1 && <span aria-hidden="true" className="h-3 w-px bg-white/40" />}
-              </span>
+        <div className="flex flex-col gap-3 border-b border-[#383838] pb-6 lg:border-r lg:border-b-0 lg:pr-8 lg:pb-0">
+          <p className="font-space-mono text-[12px] uppercase text-white/60">Navigate</p>
+          <div className="flex flex-wrap gap-x-4 gap-y-2">
+            {navLinks.map((link) => (
+              <a
+                key={link.label}
+                href={link.href}
+                className="font-switzer text-[14px] uppercase text-white/85 hover:text-[#e2ff51]"
+              >
+                {link.label}
+              </a>
             ))}
           </div>
-          <FamilySite />
+          <div className="mt-3 flex flex-wrap items-center gap-4">
+            <button
+              type="button"
+              onClick={() => open({ kind: "lookup" })}
+              className="cursor-pointer font-space-mono text-[12px] uppercase text-[#e2ff51] underline underline-offset-4 hover:text-white"
+            >
+              My pass &amp; vault
+            </button>
+            {isAdmin ? (
+              <button
+                type="button"
+                onClick={openAdmin}
+                className="cursor-pointer font-space-mono text-[12px] uppercase text-[#e5b5ff] underline underline-offset-4 hover:text-white"
+              >
+                Admin CMS
+              </button>
+            ) : null}
+          </div>
         </div>
 
-        <div className="flex flex-1 flex-col gap-5 border-r border-[#383838] p-6">
-          <p className="text-[15px] tracking-[-0.3px]">
-            <a href="#" className="cursor-pointer transition-opacity hover:opacity-70">
-              Terms of Use
-            </a>
-            <span aria-hidden="true" className="px-2 text-[#808080]">|</span>
-            <a href="#" className="cursor-pointer transition-opacity hover:opacity-70">
-              Privacy Policy
-            </a>
-          </p>
-          <p className="text-[15px] tracking-[-0.3px] text-[#b3b3b3]">COPYRIGHT © 2026 HOBAN ALL RIGHTS RESERVED.</p>
-        </div>
-      </div>
-
-      <div className="flex flex-col gap-6 px-4 py-8 lg:hidden">
-        <div className="font-switzer text-[22px] leading-[1.1] font-semibold tracking-[-0.66px]">
-          <p>AI ART AWARD</p>
-          <p>NEXT ART AI</p>
-        </div>
-        <p className="text-[13px] font-semibold tracking-[-0.26px]">HOBAN CULTURAL FOUNDATION</p>
-        <div className="flex flex-col gap-1.5 text-[13px] leading-[1.4] tracking-[-0.26px] text-[#ededed]">
-          <p>943, Sangmu-daero, Seo-gu, Jeonnam-Gwangju Special Metropolitan City, Republic of Korea</p>
-          <p>E. contact@next-art-ai.com</p>
-        </div>
-        <a
-          href="https://www.instagram.com/next_art_ai/"
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label="Instagram"
-          className="flex size-7 w-7 items-center justify-center rounded-full border border-white bg-[#0a0a0a]"
-        >
-          <Instagram />
-        </a>
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-[#383838] pt-5">
-          {LINKS.map((l, i) => (
-            <span key={l.label} className="flex items-center gap-x-2">
-              <a href={l.href} className="text-[12px] tracking-[-0.24px] uppercase text-[#ededed]">
-                {l.label}
-              </a>
-              {i < LINKS.length - 1 && <span aria-hidden="true" className="h-2.5 w-px bg-white/30" />}
+        <div className="flex flex-col justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-3 font-switzer text-[14px]">
+            <button
+              type="button"
+              onClick={() => open({ kind: "legal", doc: "privacy" })}
+              className="cursor-pointer text-white underline underline-offset-4 hover:text-[#e2ff51]"
+            >
+              Privacy
+            </button>
+            <span aria-hidden="true" className="text-white/40">
+              ·
             </span>
-          ))}
-        </div>
-        <FamilySite />
-        <div className="flex flex-col gap-2 border-t border-[#383838] pt-5 text-[12px] tracking-[-0.24px]">
-          <p>
-            <a href="#">Terms of Use</a>
-            <span aria-hidden="true" className="px-2 text-[#808080]">|</span>
-            <a href="#">Privacy Policy</a>
+            <button
+              type="button"
+              onClick={() => open({ kind: "legal", doc: "terms" })}
+              className="cursor-pointer text-white underline underline-offset-4 hover:text-[#e2ff51]"
+            >
+              Terms
+            </button>
+          </div>
+          <p className="font-space-mono text-[12px] uppercase tracking-[-0.18px] text-white/65">
+            COPYRIGHT © 2027 THE THINKING ARCHITECT LTD. ALL RIGHTS RESERVED.
           </p>
-          <p className="text-[#b3b3b3]">COPYRIGHT © 2026 HOBAN ALL RIGHTS RESERVED.</p>
         </div>
       </div>
     </footer>

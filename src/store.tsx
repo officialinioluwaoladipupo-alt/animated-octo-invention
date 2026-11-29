@@ -1,0 +1,1570 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from "firebase/auth";
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  onSnapshot,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from "firebase/firestore";
+import {
+  DATES,
+  CONTACT_EMAIL,
+  LIMITS,
+  PRICES,
+  PRIMARY_ADMIN_EMAIL,
+  SEAT_CAPS,
+  type InquiryKind,
+  type InquiryStatus,
+  type PaidTier,
+  type Phase,
+  type RefundStatus,
+  type UserStatus,
+} from "./config";
+import { SPEAKER_SLOTS, SUMMIT_SESSIONS } from "./data/programme";
+import { auth, db, googleProvider, handleFirestoreError, OperationType } from "./firebase";
+
+export interface SummitConfigDoc {
+  phase: Phase;
+  topicsReleased: boolean;
+  speakersReleased: boolean;
+  freeSeatsRemaining: number;
+  standardEbRemaining: number;
+  proEbRemaining: number;
+  buildDayDate: string;
+  summitDate: string;
+  refundCutoff: string;
+  contactEmail: string;
+  liveSessionN?: string;
+  liveBreakTime?: string;
+}
+
+export interface VaultFreeDoc {
+  youtubeStreamUrl: string;
+  streamNote: string;
+}
+
+export interface VaultStandardDoc {
+  zoomJoinUrl: string;
+  zoomPasscode: string;
+  replayPlaylistUrl: string;
+  workshopJoinUrl: string;
+  resourcePackUrl: string;
+  reportUrl: string;
+  certificateNote: string;
+}
+
+export interface VaultProDoc {
+  roundtableUrl: string;
+  roundtableSchedule: string;
+  directoryUrl: string;
+}
+
+export interface SessionDoc {
+  id: string;
+  n: string;
+  title: string;
+  body: string;
+  stack: string[];
+  partner?: string;
+  day?: "Day 1" | "Day 2";
+  startTimeWat?: string;
+  endTimeWat?: string;
+  africanAngle?: string;
+  walkthroughNote?: string;
+  isPublished: boolean;
+  order: number;
+}
+
+export interface SpeakerDoc {
+  id: string;
+  session: string;
+  focus: string;
+  name: string;
+  role: string;
+  firm: string;
+  location: string;
+  bio: string;
+  photoUrl: string;
+  isPublished: boolean;
+  order: number;
+}
+
+export interface StudioDoc {
+  id: string;
+  name: string;
+  city: string;
+  country: string;
+  seatCount: number;
+  approved: boolean;
+}
+
+export interface RegistrationDoc {
+  uid: string;
+  email: string;
+  displayName: string;
+  discipline: string;
+  organization: string;
+  city: string;
+  status: Exclude<UserStatus, "unregistered">;
+  isWaitlisted: boolean;
+  amountPaidNgn: number;
+  paymentReference: string;
+  referralCode: string;
+  referredByCode: string;
+  refundStatus: RefundStatus;
+  updatesOptIn?: boolean;
+  partnerShareOptIn?: boolean;
+}
+
+export interface InquiryDoc {
+  id: string;
+  uid: string;
+  email: string;
+  kind: InquiryKind;
+  name: string;
+  organization: string;
+  country: string;
+  seatCount: number;
+  message: string;
+  status: InquiryStatus;
+  adminNote: string;
+}
+
+export interface AdminRoleDoc {
+  uid: string;
+  email: string;
+  role: "admin";
+  addedBy: string;
+}
+
+export interface Toast {
+  id: number;
+  text: string;
+  tone: "info" | "error" | "success";
+}
+
+export interface AttendeeProfileInput {
+  displayName: string;
+  discipline: string;
+  organization: string;
+  city: string;
+  updatesOptIn?: boolean;
+  partnerShareOptIn?: boolean;
+}
+
+const DEFAULT_CONFIG: SummitConfigDoc = {
+  phase: "waitlist",
+  topicsReleased: false,
+  speakersReleased: false,
+  freeSeatsRemaining: SEAT_CAPS.free,
+  standardEbRemaining: SEAT_CAPS.standard,
+  proEbRemaining: SEAT_CAPS.pro,
+  buildDayDate: DATES.buildDay,
+  summitDate: DATES.summit,
+  refundCutoff: DATES.refundCutoff,
+  contactEmail: CONTACT_EMAIL,
+  liveSessionN: "01",
+  liveBreakTime: "13:30 WAT",
+};
+
+const DEFAULT_VAULT_FREE: VaultFreeDoc = {
+  youtubeStreamUrl: "",
+  streamNote: "YouTube livestream opens 15 minutes before the first session.",
+};
+
+const DEFAULT_VAULT_STANDARD: VaultStandardDoc = {
+  zoomJoinUrl: "",
+  zoomPasscode: "",
+  replayPlaylistUrl: "",
+  workshopJoinUrl: "",
+  resourcePackUrl: "",
+  reportUrl: "",
+  certificateNote: "Issued within 7 days of the summit close.",
+};
+
+const DEFAULT_VAULT_PRO: VaultProDoc = {
+  roundtableUrl: "",
+  roundtableSchedule: "Speaker & Founder Roundtable — date TBC",
+  directoryUrl: "",
+};
+
+const DEFAULT_SESSIONS: SessionDoc[] = SUMMIT_SESSIONS.map((s, idx) => ({
+  id: `session-${s.n}`,
+  n: s.n,
+  title: s.title,
+  body: s.body,
+  stack: s.stack,
+  ...(s.partner ? { partner: s.partner } : {}),
+  day: s.day,
+  startTimeWat: s.startTimeWat,
+  endTimeWat: s.endTimeWat,
+  africanAngle: s.africanAngle,
+  walkthroughNote: s.walkthroughNote,
+  isPublished: false,
+  order: idx + 1,
+}));
+
+const DEFAULT_SPEAKERS: SpeakerDoc[] = SPEAKER_SLOTS.map((slot, idx) => ({
+  id: `speaker-${slot.session}`,
+  session: slot.session,
+  focus: slot.focus,
+  name: "Speaker to be announced",
+  role: "Practitioner",
+  firm: "Line-up in progress",
+  location: "Pan-African",
+  bio: "Confirmed speaker bio publishes alongside topic release.",
+  photoUrl: "",
+  isPublished: false,
+  order: idx + 1,
+}));
+
+function makeReferralCode(email: string, uid: string): string {
+  const stem = email
+    .split("@")[0]
+    ?.replace(/[^a-z0-9]/gi, "")
+    .slice(0, 5)
+    .toUpperCase();
+  const suffix = uid.replace(/[^a-z0-9]/gi, "").slice(0, 4).toUpperCase();
+  return `${stem || "CTRL"}${suffix || "2027"}`.slice(0, 12);
+}
+
+const PENDING_REF_KEY = "ctrlbuild.pendingRef";
+
+function captureUrlRef(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get("ref")?.trim().toUpperCase() || "";
+    if (LIMITS.referralCodePattern.test(raw)) {
+      window.sessionStorage.setItem(PENDING_REF_KEY, raw);
+      return raw;
+    }
+    return window.sessionStorage.getItem(PENDING_REF_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export interface AttendeeView {
+  email: string;
+  displayName: string;
+  discipline: string;
+  organization: string;
+  city: string;
+  status: UserStatus;
+  isWaitlisted: boolean;
+  amountPaidNgn: number;
+  paymentReference: string;
+  referralCount: number;
+  referralCode: string;
+  referredByCode: string;
+  refundStatus: RefundStatus;
+  updatesOptIn: boolean;
+  partnerShareOptIn: boolean;
+}
+
+const EMPTY_ATTENDEE: AttendeeView = {
+  email: "",
+  displayName: "",
+  discipline: "",
+  organization: "",
+  city: "",
+  status: "unregistered",
+  isWaitlisted: false,
+  amountPaidNgn: 0,
+  paymentReference: "",
+  referralCount: 0,
+  referralCode: "",
+  referredByCode: "",
+  refundStatus: "none",
+  updatesOptIn: false,
+  partnerShareOptIn: false,
+};
+
+export interface Store {
+  authReady: boolean;
+  user: User | null;
+  isAdmin: boolean;
+  isPrimaryAdmin: boolean;
+  configExists: boolean;
+  phase: Phase;
+  topicsReleased: boolean;
+  speakersReleased: boolean;
+  freeSeatsRemaining: number;
+  standardEbRemaining: number;
+  proEbRemaining: number;
+  buildDayDate: string;
+  summitDate: string;
+  refundCutoff: string;
+  contactEmail: string;
+  liveSessionN: string;
+  liveBreakTime: string;
+  totalSeats: number;
+  attendee: AttendeeView;
+  sessions: SessionDoc[];
+  speakers: SpeakerDoc[];
+  studios: StudioDoc[];
+  vaultFree: VaultFreeDoc | null;
+  vaultStandard: VaultStandardDoc | null;
+  vaultPro: VaultProDoc | null;
+  myInquiries: InquiryDoc[];
+  adminRegistrations: RegistrationDoc[];
+  adminInquiries: InquiryDoc[];
+  adminRoles: AdminRoleDoc[];
+  pendingRefCode: string;
+  priceFor: (tier: PaidTier) => { amount: number; upgradeDelta: number; earlyBird: boolean } | null;
+  earlySeatsLeft: (tier: PaidTier) => number;
+  signInWithGoogle: () => Promise<User | null>;
+  signOutUser: () => Promise<void>;
+  getIdToken: () => Promise<string | null>;
+  joinWaitlist: (profile: AttendeeProfileInput) => Promise<boolean>;
+  registerFree: (profile: AttendeeProfileInput) => Promise<"ok" | "sold_out" | "error">;
+  completeVerifiedPurchase: (params: {
+    tier: PaidTier;
+    totalNgn: number;
+    paymentReference: string;
+    earlyBird: boolean;
+    profile: AttendeeProfileInput;
+  }) => Promise<boolean>;
+  requestRefund: () => Promise<boolean>;
+  subscribeNextEdition: (email: string) => Promise<boolean>;
+  submitInquiry: (input: {
+    kind: InquiryKind;
+    name: string;
+    organization: string;
+    country: string;
+    seatCount: number;
+    message: string;
+  }) => Promise<boolean>;
+  seedCmsDefaults: () => Promise<void>;
+  updateConfig: (patch: Partial<SummitConfigDoc>) => Promise<void>;
+  saveVaultFree: (data: VaultFreeDoc) => Promise<void>;
+  saveVaultStandard: (data: VaultStandardDoc) => Promise<void>;
+  saveVaultPro: (data: VaultProDoc) => Promise<void>;
+  saveSession: (session: SessionDoc) => Promise<void>;
+  deleteSession: (id: string) => Promise<void>;
+  saveSpeaker: (speaker: SpeakerDoc) => Promise<void>;
+  deleteSpeaker: (id: string) => Promise<void>;
+  saveStudio: (studio: StudioDoc) => Promise<void>;
+  deleteStudio: (id: string) => Promise<void>;
+  updateRegistrationAdmin: (
+    uid: string,
+    patch: Partial<Pick<RegistrationDoc, "status" | "refundStatus" | "isWaitlisted" | "amountPaidNgn">>,
+  ) => Promise<void>;
+  updateInquiryAdmin: (
+    id: string,
+    status: InquiryStatus,
+    adminNote: string,
+    alsoPublishStudio?: StudioDoc,
+  ) => Promise<void>;
+  addAdminRole: (uid: string, email: string) => Promise<void>;
+  removeAdminRole: (uid: string) => Promise<void>;
+  toast: (text: string, tone?: Toast["tone"]) => void;
+  toasts: Toast[];
+  dismissToast: (id: number) => void;
+}
+
+const StoreContext = createContext<Store | null>(null);
+
+export function SummitProvider({ children }: { children: ReactNode }) {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [hasDelegatedAdmin, setHasDelegatedAdmin] = useState(false);
+
+  const [config, setConfig] = useState<SummitConfigDoc>(DEFAULT_CONFIG);
+  const [configExists, setConfigExists] = useState(false);
+  const [sessions, setSessions] = useState<SessionDoc[]>(DEFAULT_SESSIONS);
+  const [speakers, setSpeakers] = useState<SpeakerDoc[]>(DEFAULT_SPEAKERS);
+  const [studios, setStudios] = useState<StudioDoc[]>([]);
+
+  const [registration, setRegistration] = useState<RegistrationDoc | null>(null);
+  const [referralCount, setReferralCount] = useState(0);
+  const [myInquiries, setMyInquiries] = useState<InquiryDoc[]>([]);
+
+  const [vaultFree, setVaultFree] = useState<VaultFreeDoc | null>(null);
+  const [vaultStandard, setVaultStandard] = useState<VaultStandardDoc | null>(null);
+  const [vaultPro, setVaultPro] = useState<VaultProDoc | null>(null);
+
+  const [adminRegistrations, setAdminRegistrations] = useState<RegistrationDoc[]>([]);
+  const [adminInquiries, setAdminInquiries] = useState<InquiryDoc[]>([]);
+  const [adminRoles, setAdminRoles] = useState<AdminRoleDoc[]>([]);
+
+  const [pendingRefCode, setPendingRefCode] = useState<string>(captureUrlRef);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const nextToastId = useRef(1);
+  const timers = useRef<number[]>([]);
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((current) => current.filter((t) => t.id !== id));
+  }, []);
+
+  const toast = useCallback((text: string, tone: Toast["tone"] = "info") => {
+    const id = nextToastId.current;
+    nextToastId.current += 1;
+    setToasts((current) => [...current.slice(-2), { id, text, tone }]);
+    const timer = window.setTimeout(() => {
+      setToasts((current) => current.filter((item) => item.id !== id));
+    }, 6000);
+    timers.current.push(timer);
+  }, []);
+
+  useEffect(() => {
+    const pending = timers.current;
+    return () => {
+      pending.forEach((id) => window.clearTimeout(id));
+    };
+  }, []);
+
+  // Auth listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      if (!nextUser) {
+        setHasDelegatedAdmin(false);
+        setRegistration(null);
+        setReferralCount(0);
+        setMyInquiries([]);
+        setVaultFree(null);
+        setVaultStandard(null);
+        setVaultPro(null);
+        setAdminRegistrations([]);
+        setAdminInquiries([]);
+        setAdminRoles([]);
+      }
+    });
+    return unsub;
+  }, []);
+
+  const isPrimaryAdmin = Boolean(
+    user && user.emailVerified && user.email === PRIMARY_ADMIN_EMAIL,
+  );
+  const isAdmin = isPrimaryAdmin || hasDelegatedAdmin;
+
+  // Check delegated admin record
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified || isPrimaryAdmin) {
+      setHasDelegatedAdmin(false);
+      return;
+    }
+    const adminRef = doc(db, "admins", user.uid);
+    getDoc(adminRef)
+      .then((snap) => setHasDelegatedAdmin(snap.exists()))
+      .catch(() => setHasDelegatedAdmin(false));
+  }, [authReady, isPrimaryAdmin, user]);
+
+  // Public /config/summit listener
+  useEffect(() => {
+    if (!authReady) return;
+    const ref = doc(db, "config", "summit");
+    return onSnapshot(
+      ref,
+      (snap) => {
+        if (snap.exists()) {
+          setConfigExists(true);
+          const data = snap.data() as Partial<SummitConfigDoc>;
+          setConfig({ ...DEFAULT_CONFIG, ...data });
+        } else {
+          setConfigExists(false);
+          setConfig(DEFAULT_CONFIG);
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, "config/summit"),
+    );
+  }, [authReady]);
+
+  // Sessions listener (all for primary admin, published only for public)
+  useEffect(() => {
+    if (!authReady) return;
+    const q = isPrimaryAdmin
+      ? query(collection(db, "sessions"))
+      : query(collection(db, "sessions"), where("isPublished", "==", true));
+    return onSnapshot(
+      q,
+      (snap) => {
+        if (snap.empty && !configExists) {
+          setSessions(DEFAULT_SESSIONS);
+          return;
+        }
+        const items = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<SessionDoc, "id">) }))
+          .sort((a, b) => a.order - b.order);
+        setSessions(items.length > 0 || configExists ? items : DEFAULT_SESSIONS);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, "sessions"),
+    );
+  }, [authReady, configExists, isPrimaryAdmin]);
+
+  // Speakers listener
+  useEffect(() => {
+    if (!authReady) return;
+    const q = isPrimaryAdmin
+      ? query(collection(db, "speakers"))
+      : query(collection(db, "speakers"), where("isPublished", "==", true));
+    return onSnapshot(
+      q,
+      (snap) => {
+        if (snap.empty && !configExists) {
+          setSpeakers(DEFAULT_SPEAKERS);
+          return;
+        }
+        const items = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<SpeakerDoc, "id">) }))
+          .sort((a, b) => a.order - b.order);
+        setSpeakers(items.length > 0 || configExists ? items : DEFAULT_SPEAKERS);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, "speakers"),
+    );
+  }, [authReady, configExists, isPrimaryAdmin]);
+
+  // Participating Studios wall listener
+  useEffect(() => {
+    if (!authReady) return;
+    const q = isPrimaryAdmin
+      ? query(collection(db, "studios"))
+      : query(collection(db, "studios"), where("approved", "==", true));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const items = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<StudioDoc, "id">) }))
+          .sort((a, b) => b.seatCount - a.seatCount);
+        setStudios(items);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, "studios"),
+    );
+  }, [authReady, isPrimaryAdmin]);
+
+  // Authenticated user's own registration, referrals, and inquiries
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified) return;
+
+    const regRef = doc(db, "registrations", user.uid);
+    const unsubReg = onSnapshot(
+      regRef,
+      (snap) => {
+        if (snap.exists()) {
+          setRegistration(snap.data() as RegistrationDoc);
+        } else {
+          setRegistration(null);
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, `registrations/${user.uid}`),
+    );
+
+    const refQuery = query(collection(db, "referrals"), where("referrerUid", "==", user.uid));
+    const unsubRefs = onSnapshot(
+      refQuery,
+      (snap) => setReferralCount(snap.size),
+      (err) => handleFirestoreError(err, OperationType.LIST, "referrals"),
+    );
+
+    const inqQuery = query(collection(db, "inquiries"), where("uid", "==", user.uid));
+    const unsubInq = onSnapshot(
+      inqQuery,
+      (snap) => {
+        setMyInquiries(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InquiryDoc, "id">) })),
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, "inquiries"),
+    );
+
+    return () => {
+      unsubReg();
+      unsubRefs();
+      unsubInq();
+    };
+  }, [authReady, user]);
+
+  // Tiered Vault listeners
+  const status: UserStatus = registration?.status ?? "unregistered";
+
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified) return;
+    const canFree =
+      isAdmin || status === "free_live" || status === "paid_standard" || status === "paid_pro";
+    const canStd = isAdmin || status === "paid_standard" || status === "paid_pro";
+    const canPro = isAdmin || status === "paid_pro";
+
+    const unsubs: (() => void)[] = [];
+    if (canFree) {
+      unsubs.push(
+        onSnapshot(
+          doc(db, "vault", "free"),
+          (snap) => setVaultFree(snap.exists() ? (snap.data() as VaultFreeDoc) : DEFAULT_VAULT_FREE),
+          (err) => handleFirestoreError(err, OperationType.GET, "vault/free"),
+        ),
+      );
+    } else {
+      setVaultFree(null);
+    }
+
+    if (canStd) {
+      unsubs.push(
+        onSnapshot(
+          doc(db, "vault", "standard"),
+          (snap) =>
+            setVaultStandard(
+              snap.exists() ? (snap.data() as VaultStandardDoc) : DEFAULT_VAULT_STANDARD,
+            ),
+          (err) => handleFirestoreError(err, OperationType.GET, "vault/standard"),
+        ),
+      );
+    } else {
+      setVaultStandard(null);
+    }
+
+    if (canPro) {
+      unsubs.push(
+        onSnapshot(
+          doc(db, "vault", "pro"),
+          (snap) => setVaultPro(snap.exists() ? (snap.data() as VaultProDoc) : DEFAULT_VAULT_PRO),
+          (err) => handleFirestoreError(err, OperationType.GET, "vault/pro"),
+        ),
+      );
+    } else {
+      setVaultPro(null);
+    }
+
+    return () => unsubs.forEach((u) => u());
+  }, [authReady, isAdmin, status, user]);
+
+  // Primary Admin CMS collection listeners
+  useEffect(() => {
+    if (!authReady || !isPrimaryAdmin) {
+      setAdminRegistrations([]);
+      setAdminInquiries([]);
+      setAdminRoles([]);
+      return;
+    }
+
+    const u1 = onSnapshot(
+      collection(db, "registrations"),
+      (snap) => setAdminRegistrations(snap.docs.map((d) => d.data() as RegistrationDoc)),
+      (err) => handleFirestoreError(err, OperationType.LIST, "registrations"),
+    );
+    const u2 = onSnapshot(
+      collection(db, "inquiries"),
+      (snap) =>
+        setAdminInquiries(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InquiryDoc, "id">) })),
+        ),
+      (err) => handleFirestoreError(err, OperationType.LIST, "inquiries"),
+    );
+    const u3 = onSnapshot(
+      collection(db, "admins"),
+      (snap) => setAdminRoles(snap.docs.map((d) => d.data() as AdminRoleDoc)),
+      (err) => handleFirestoreError(err, OperationType.LIST, "admins"),
+    );
+
+    return () => {
+      u1();
+      u2();
+      u3();
+    };
+  }, [authReady, isPrimaryAdmin]);
+
+  const attendee = useMemo<AttendeeView>(() => {
+    if (!user) return EMPTY_ATTENDEE;
+    if (!registration) {
+      return {
+        ...EMPTY_ATTENDEE,
+        email: user.email || "",
+        displayName: user.displayName || "",
+      };
+    }
+    return {
+      email: registration.email,
+      displayName: registration.displayName,
+      discipline: registration.discipline,
+      organization: registration.organization,
+      city: registration.city,
+      status: registration.status,
+      isWaitlisted: registration.isWaitlisted,
+      amountPaidNgn: registration.amountPaidNgn,
+      paymentReference: registration.paymentReference,
+      referralCount,
+      referralCode: registration.referralCode,
+      referredByCode: registration.referredByCode,
+      refundStatus: registration.refundStatus,
+      updatesOptIn: Boolean(registration.updatesOptIn),
+      partnerShareOptIn: Boolean(registration.partnerShareOptIn),
+    };
+  }, [referralCount, registration, user]);
+
+  const signInWithGoogle = useCallback(async (): Promise<User | null> => {
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      if (!cred.user.emailVerified) {
+        toast("Please use a Google account with a verified email address.", "error");
+        return null;
+      }
+      return cred.user;
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+        return null;
+      }
+      toast("Google sign-in could not complete. Allow popups for this site and try again.", "error");
+      return null;
+    }
+  }, [toast]);
+
+  const signOutUser = useCallback(async () => {
+    await signOut(auth);
+    toast("Signed out.", "info");
+  }, [toast]);
+
+  const getIdToken = useCallback(async (): Promise<string | null> => {
+    if (!auth.currentUser) return null;
+    return auth.currentUser.getIdToken();
+  }, []);
+
+  const earlySeatsLeft = useCallback(
+    (tier: PaidTier) =>
+      tier === "standard" ? config.standardEbRemaining : config.proEbRemaining,
+    [config.proEbRemaining, config.standardEbRemaining],
+  );
+
+  const priceFor = useCallback(
+    (tier: PaidTier) => {
+      if (config.phase === "waitlist") return null;
+      const earlyBird =
+        config.phase === "open" &&
+        attendee.isWaitlisted &&
+        earlySeatsLeft(tier) > 0;
+      const amount = earlyBird ? PRICES[tier].early : PRICES[tier].regular;
+      const priorPaid =
+        tier === "pro" && attendee.status === "paid_standard"
+          ? Math.max(PRICES.standard.early, attendee.amountPaidNgn)
+          : 0;
+      const upgradeDelta = priorPaid > 0 ? Math.max(1000, amount - priorPaid) : amount;
+      return { amount, upgradeDelta, earlyBird };
+    },
+    [attendee.amountPaidNgn, attendee.isWaitlisted, attendee.status, config.phase, earlySeatsLeft],
+  );
+
+  const resolveReferrerUid = useCallback(
+    async (uid: string): Promise<{ code: string; referrerUid: string } | null> => {
+      if (!pendingRefCode || !LIMITS.referralCodePattern.test(pendingRefCode)) return null;
+      try {
+        const snap = await getDoc(doc(db, "referralCodes", pendingRefCode));
+        if (!snap.exists()) return null;
+        const data = snap.data() as { uid: string; code: string };
+        if (!data.uid || data.uid === uid) return null;
+        return { code: data.code, referrerUid: data.uid };
+      } catch {
+        return null;
+      }
+    },
+    [pendingRefCode],
+  );
+
+  const joinWaitlist = useCallback(
+    async (profile: AttendeeProfileInput): Promise<boolean> => {
+      const currentUser = auth.currentUser;
+      if (!currentUser || !currentUser.email || !currentUser.emailVerified) {
+        toast("Please sign in with Google first.", "error");
+        return false;
+      }
+      const uid = currentUser.uid;
+      const cleanEmail = currentUser.email.toLowerCase();
+      const displayName = profile.displayName.trim().slice(0, LIMITS.displayNameMax);
+      const discipline = profile.discipline.trim().slice(0, LIMITS.disciplineMax);
+      const organization = profile.organization.trim().slice(0, LIMITS.organizationMax);
+      const city = profile.city.trim().slice(0, LIMITS.cityMax);
+      const updatesOptIn = Boolean(profile.updatesOptIn);
+      const partnerShareOptIn = Boolean(profile.partnerShareOptIn);
+
+      try {
+        const regRef = doc(db, "registrations", uid);
+        const existingSnap = await getDoc(regRef);
+        if (existingSnap.exists()) {
+          // Never downgrade an existing free_live or paid_* user!
+          await updateDoc(regRef, {
+            displayName,
+            discipline,
+            organization,
+            city,
+            updatesOptIn,
+            partnerShareOptIn,
+            updatedAt: serverTimestamp(),
+          });
+          toast("Your profile has been updated.", "success");
+          return true;
+        }
+
+        const myCode = makeReferralCode(cleanEmail, uid);
+        const refMatch = await resolveReferrerUid(uid);
+        const batch = writeBatch(db);
+
+        batch.set(regRef, {
+          uid,
+          email: cleanEmail,
+          displayName,
+          discipline,
+          organization,
+          city,
+          status: "waitlisted",
+          isWaitlisted: true,
+          amountPaidNgn: 0,
+          paymentReference: "",
+          referralCode: myCode,
+          referredByCode: refMatch ? refMatch.code : "",
+          refundStatus: "none",
+          updatesOptIn,
+          partnerShareOptIn,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, "referralCodes", myCode), {
+          code: myCode,
+          uid,
+          createdAt: serverTimestamp(),
+        });
+        if (refMatch) {
+          batch.set(doc(db, "referrals", uid), {
+            referredUid: uid,
+            referrerUid: refMatch.referrerUid,
+            code: refMatch.code,
+            createdAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        try {
+          window.sessionStorage.removeItem(PENDING_REF_KEY);
+          setPendingRefCode("");
+        } catch {
+          /* ignore */
+        }
+        toast("You're on the priority list. Topics unlock to you first.", "success");
+        return true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `registrations/${uid}`);
+      }
+    },
+    [resolveReferrerUid, toast],
+  );
+
+  const registerFree = useCallback(
+    async (profile: AttendeeProfileInput): Promise<"ok" | "sold_out" | "error"> => {
+      const currentUser = auth.currentUser;
+      if (!currentUser || !currentUser.email || !currentUser.emailVerified) {
+        toast("Please sign in with Google first.", "error");
+        return "error";
+      }
+      const uid = currentUser.uid;
+      const cleanEmail = currentUser.email.toLowerCase();
+      const displayName = profile.displayName.trim().slice(0, LIMITS.displayNameMax);
+      const discipline = profile.discipline.trim().slice(0, LIMITS.disciplineMax);
+      const organization = profile.organization.trim().slice(0, LIMITS.organizationMax);
+      const city = profile.city.trim().slice(0, LIMITS.cityMax);
+      const refMatch = await resolveReferrerUid(uid);
+
+      try {
+        const result = await runTransaction(db, async (tx) => {
+          const configRef = doc(db, "config", "summit");
+          const regRef = doc(db, "registrations", uid);
+          const [configSnap, regSnap] = await Promise.all([tx.get(configRef), tx.get(regRef)]);
+
+          const currentReg = regSnap.exists() ? (regSnap.data() as RegistrationDoc) : null;
+          if (currentReg && currentReg.status !== "waitlisted") {
+            return "already_registered" as const;
+          }
+
+          if (configSnap.exists()) {
+            const cfg = configSnap.data() as SummitConfigDoc;
+            if (cfg.freeSeatsRemaining <= 0) {
+              return "sold_out" as const;
+            }
+            tx.update(configRef, {
+              freeSeatsRemaining: cfg.freeSeatsRemaining - 1,
+              updatedAt: serverTimestamp(),
+            });
+          } else if (config.freeSeatsRemaining <= 0) {
+            return "sold_out" as const;
+          }
+
+          if (currentReg) {
+            tx.update(regRef, {
+              status: "free_live",
+              displayName,
+              discipline,
+              organization,
+              city,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            const myCode = makeReferralCode(cleanEmail, uid);
+            tx.set(regRef, {
+              uid,
+              email: cleanEmail,
+              displayName,
+              discipline,
+              organization,
+              city,
+              status: "free_live",
+              isWaitlisted: false,
+              amountPaidNgn: 0,
+              paymentReference: "",
+              referralCode: myCode,
+              referredByCode: refMatch ? refMatch.code : "",
+              refundStatus: "none",
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            tx.set(doc(db, "referralCodes", myCode), {
+              code: myCode,
+              uid,
+              createdAt: serverTimestamp(),
+            });
+            if (refMatch) {
+              tx.set(doc(db, "referrals", uid), {
+                referredUid: uid,
+                referrerUid: refMatch.referrerUid,
+                code: refMatch.code,
+                createdAt: serverTimestamp(),
+              });
+            }
+          }
+          return "ok" as const;
+        });
+
+        if (result === "sold_out") {
+          toast("All 100 free spots are taken. A Standard pass gets you into the room.", "error");
+          return "sold_out";
+        }
+        if (result === "already_registered") {
+          toast("You already hold an active seat or pass for this account.", "info");
+          return "ok";
+        }
+        toast("Free seat reserved. Open 'My pass' anytime for your stream access.", "success");
+        return "ok";
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `registrations/${uid}`);
+      }
+    },
+    [config.freeSeatsRemaining, resolveReferrerUid, toast],
+  );
+
+  const completeVerifiedPurchase = useCallback(
+    async ({
+      tier,
+      totalNgn,
+      paymentReference,
+      earlyBird,
+      profile,
+    }: {
+      tier: PaidTier;
+      totalNgn: number;
+      paymentReference: string;
+      earlyBird: boolean;
+      profile: AttendeeProfileInput;
+    }): Promise<boolean> => {
+      const currentUser = auth.currentUser;
+      if (!currentUser || !currentUser.email || !currentUser.emailVerified) {
+        toast("Please sign in with Google first.", "error");
+        return false;
+      }
+      const uid = currentUser.uid;
+      const cleanEmail = currentUser.email.toLowerCase();
+      const displayName = profile.displayName.trim().slice(0, LIMITS.displayNameMax);
+      const discipline = profile.discipline.trim().slice(0, LIMITS.disciplineMax);
+      const organization = profile.organization.trim().slice(0, LIMITS.organizationMax);
+      const city = profile.city.trim().slice(0, LIMITS.cityMax);
+      const updatesOptIn = Boolean(profile.updatesOptIn);
+      const partnerShareOptIn = Boolean(profile.partnerShareOptIn);
+      const refMatch = await resolveReferrerUid(uid);
+      const nextStatus = tier === "standard" ? "paid_standard" : "paid_pro";
+
+      try {
+        await runTransaction(db, async (tx) => {
+          const configRef = doc(db, "config", "summit");
+          const regRef = doc(db, "registrations", uid);
+          const [configSnap, regSnap] = await Promise.all([tx.get(configRef), tx.get(regRef)]);
+
+          if (configSnap.exists() && earlyBird) {
+            const cfg = configSnap.data() as SummitConfigDoc;
+            if (cfg.phase === "open") {
+              if (tier === "standard" && cfg.standardEbRemaining > 0) {
+                tx.update(configRef, {
+                  standardEbRemaining: cfg.standardEbRemaining - 1,
+                  updatedAt: serverTimestamp(),
+                });
+              } else if (tier === "pro" && cfg.proEbRemaining > 0) {
+                tx.update(configRef, {
+                  proEbRemaining: cfg.proEbRemaining - 1,
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            }
+          }
+
+          if (regSnap.exists()) {
+            tx.update(regRef, {
+              status: nextStatus,
+              isWaitlisted: true,
+              amountPaidNgn: totalNgn,
+              paymentReference,
+              displayName,
+              discipline,
+              organization,
+              city,
+              updatesOptIn,
+              partnerShareOptIn,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            const myCode = makeReferralCode(cleanEmail, uid);
+            tx.set(regRef, {
+              uid,
+              email: cleanEmail,
+              displayName,
+              discipline,
+              organization,
+              city,
+              status: nextStatus,
+              isWaitlisted: true,
+              amountPaidNgn: totalNgn,
+              paymentReference,
+              referralCode: myCode,
+              referredByCode: refMatch ? refMatch.code : "",
+              refundStatus: "none",
+              updatesOptIn,
+              partnerShareOptIn,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            tx.set(doc(db, "referralCodes", myCode), {
+              code: myCode,
+              uid,
+              createdAt: serverTimestamp(),
+            });
+            if (refMatch) {
+              tx.set(doc(db, "referrals", uid), {
+                referredUid: uid,
+                referrerUid: refMatch.referrerUid,
+                code: refMatch.code,
+                createdAt: serverTimestamp(),
+              });
+            }
+          }
+        });
+        return true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `registrations/${uid}`);
+      }
+    },
+    [resolveReferrerUid, toast],
+  );
+
+  const requestRefund = useCallback(async (): Promise<boolean> => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) return false;
+    try {
+      await updateDoc(doc(db, "registrations", currentUser.uid), {
+        refundStatus: "requested",
+        updatedAt: serverTimestamp(),
+      });
+      toast("Refund request logged. The organizer team will review and process it.", "success");
+      return true;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `registrations/${currentUser.uid}`);
+    }
+  }, [toast]);
+
+  const subscribeNextEdition = useCallback(
+    async (rawEmail: string): Promise<boolean> => {
+      const cleanEmail = rawEmail.trim().toLowerCase();
+      if (!LIMITS.emailPattern.test(cleanEmail)) {
+        toast("Enter a valid email address.", "error");
+        return false;
+      }
+      const docId = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      try {
+        await setDoc(doc(db, "nextEdition", docId), {
+          email: cleanEmail,
+          createdAt: serverTimestamp(),
+        });
+        toast("You're on the list for the next edition.", "success");
+        return true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `nextEdition/${docId}`);
+      }
+    },
+    [toast],
+  );
+
+  const submitInquiry = useCallback(
+    async (input: {
+      kind: InquiryKind;
+      name: string;
+      organization: string;
+      country: string;
+      seatCount: number;
+      message: string;
+    }): Promise<boolean> => {
+      const currentUser = auth.currentUser;
+      if (!currentUser || !currentUser.email || !currentUser.emailVerified) {
+        toast("Sign in with Google to submit your application.", "error");
+        return false;
+      }
+      const id = `inq_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      try {
+        await setDoc(doc(db, "inquiries", id), {
+          uid: currentUser.uid,
+          email: currentUser.email.toLowerCase(),
+          kind: input.kind,
+          name: input.name.trim().slice(0, LIMITS.displayNameMax),
+          organization: input.organization.trim().slice(0, LIMITS.inquiryOrgMax),
+          country: input.country.trim().slice(0, LIMITS.cityMax),
+          seatCount: Math.max(0, Math.min(500, Math.floor(input.seatCount))),
+          message: input.message.trim().slice(0, LIMITS.messageMax),
+          status: "new",
+          adminNote: "",
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        toast("Application received. Track its status anytime in 'My pass'.", "success");
+        return true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `inquiries/${id}`);
+      }
+    },
+    [toast],
+  );
+
+  // --- Admin CMS Operations ---
+  const seedCmsDefaults = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, "config", "summit"), {
+        ...DEFAULT_CONFIG,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, "vault", "free"), {
+        ...DEFAULT_VAULT_FREE,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, "vault", "standard"), {
+        ...DEFAULT_VAULT_STANDARD,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, "vault", "pro"), {
+        ...DEFAULT_VAULT_PRO,
+        updatedAt: serverTimestamp(),
+      });
+      for (const s of DEFAULT_SESSIONS) {
+        const { id, ...rest } = s;
+        batch.set(doc(db, "sessions", id), { ...rest, updatedAt: serverTimestamp() });
+      }
+      for (const sp of DEFAULT_SPEAKERS) {
+        const { id, ...rest } = sp;
+        batch.set(doc(db, "speakers", id), { ...rest, updatedAt: serverTimestamp() });
+      }
+      await batch.commit();
+      toast("CMS initialized in Firestore.", "success");
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, "config/summit");
+    }
+  }, [isAdmin, toast]);
+
+  const updateConfig = useCallback(
+    async (patch: Partial<SummitConfigDoc>) => {
+      if (!isAdmin) return;
+      try {
+        const next: SummitConfigDoc = { ...config, ...patch };
+        await setDoc(doc(db, "config", "summit"), {
+          ...next,
+          updatedAt: serverTimestamp(),
+        });
+        toast("Summit configuration saved.", "success");
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, "config/summit");
+      }
+    },
+    [config, isAdmin, toast],
+  );
+
+  const saveVaultFree = useCallback(
+    async (data: VaultFreeDoc) => {
+      if (!isAdmin) return;
+      try {
+        await setDoc(doc(db, "vault", "free"), { ...data, updatedAt: serverTimestamp() });
+        toast("Free stream link saved.", "success");
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, "vault/free");
+      }
+    },
+    [isAdmin, toast],
+  );
+
+  const saveVaultStandard = useCallback(
+    async (data: VaultStandardDoc) => {
+      if (!isAdmin) return;
+      try {
+        await setDoc(doc(db, "vault", "standard"), { ...data, updatedAt: serverTimestamp() });
+        toast("Standard vault links saved.", "success");
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, "vault/standard");
+      }
+    },
+    [isAdmin, toast],
+  );
+
+  const saveVaultPro = useCallback(
+    async (data: VaultProDoc) => {
+      if (!isAdmin) return;
+      try {
+        await setDoc(doc(db, "vault", "pro"), { ...data, updatedAt: serverTimestamp() });
+        toast("Pro vault links saved.", "success");
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, "vault/pro");
+      }
+    },
+    [isAdmin, toast],
+  );
+
+  const saveSession = useCallback(
+    async (session: SessionDoc) => {
+      if (!isAdmin) return;
+      const { id, ...rest } = session;
+      const payload: Record<string, unknown> = {
+        n: rest.n,
+        title: rest.title,
+        body: rest.body,
+        stack: rest.stack,
+        isPublished: rest.isPublished,
+        order: rest.order,
+        updatedAt: serverTimestamp(),
+      };
+      if (rest.partner && rest.partner.trim()) {
+        payload.partner = rest.partner.trim();
+      }
+      if (rest.day === "Day 1" || rest.day === "Day 2") {
+        payload.day = rest.day;
+      }
+      if (rest.startTimeWat && rest.startTimeWat.trim()) {
+        payload.startTimeWat = rest.startTimeWat.trim().slice(0, 16);
+      }
+      if (rest.endTimeWat && rest.endTimeWat.trim()) {
+        payload.endTimeWat = rest.endTimeWat.trim().slice(0, 16);
+      }
+      if (rest.africanAngle && rest.africanAngle.trim()) {
+        payload.africanAngle = rest.africanAngle.trim().slice(0, 600);
+      }
+      if (rest.walkthroughNote && rest.walkthroughNote.trim()) {
+        payload.walkthroughNote = rest.walkthroughNote.trim().slice(0, 200);
+      }
+      try {
+        await setDoc(doc(db, "sessions", id), payload);
+        toast(`Session ${rest.n} saved.`, "success");
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `sessions/${id}`);
+      }
+    },
+    [isAdmin, toast],
+  );
+
+  const deleteSession = useCallback(
+    async (id: string) => {
+      if (!isAdmin) return;
+      try {
+        await deleteDoc(doc(db, "sessions", id));
+        toast("Session deleted.", "info");
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `sessions/${id}`);
+      }
+    },
+    [isAdmin, toast],
+  );
+
+  const saveSpeaker = useCallback(
+    async (speaker: SpeakerDoc) => {
+      if (!isAdmin) return;
+      const { id, ...rest } = speaker;
+      try {
+        await setDoc(doc(db, "speakers", id), {
+          ...rest,
+          updatedAt: serverTimestamp(),
+        });
+        toast(`Speaker ${rest.name} saved.`, "success");
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `speakers/${id}`);
+      }
+    },
+    [isAdmin, toast],
+  );
+
+  const deleteSpeaker = useCallback(
+    async (id: string) => {
+      if (!isAdmin) return;
+      try {
+        await deleteDoc(doc(db, "speakers", id));
+        toast("Speaker deleted.", "info");
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `speakers/${id}`);
+      }
+    },
+    [isAdmin, toast],
+  );
+
+  const saveStudio = useCallback(
+    async (studio: StudioDoc) => {
+      if (!isAdmin) return;
+      const { id, ...rest } = studio;
+      try {
+        await setDoc(doc(db, "studios", id), {
+          ...rest,
+          updatedAt: serverTimestamp(),
+        });
+        toast(`Studio ${rest.name} saved.`, "success");
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `studios/${id}`);
+      }
+    },
+    [isAdmin, toast],
+  );
+
+  const deleteStudio = useCallback(
+    async (id: string) => {
+      if (!isAdmin) return;
+      try {
+        await deleteDoc(doc(db, "studios", id));
+        toast("Studio removed.", "info");
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `studios/${id}`);
+      }
+    },
+    [isAdmin, toast],
+  );
+
+  const updateRegistrationAdmin = useCallback(
+    async (
+      uid: string,
+      patch: Partial<Pick<RegistrationDoc, "status" | "refundStatus" | "isWaitlisted" | "amountPaidNgn">>,
+    ) => {
+      if (!isAdmin) return;
+      try {
+        await updateDoc(doc(db, "registrations", uid), {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        });
+        toast("Attendee record updated.", "success");
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `registrations/${uid}`);
+      }
+    },
+    [isAdmin, toast],
+  );
+
+  const updateInquiryAdmin = useCallback(
+    async (
+      id: string,
+      nextStatus: InquiryStatus,
+      adminNote: string,
+      alsoPublishStudio?: StudioDoc,
+    ) => {
+      if (!isAdmin) return;
+      try {
+        const batch = writeBatch(db);
+        batch.update(doc(db, "inquiries", id), {
+          status: nextStatus,
+          adminNote: adminNote.slice(0, 400),
+          updatedAt: serverTimestamp(),
+        });
+        if (alsoPublishStudio) {
+          const { id: studioId, ...rest } = alsoPublishStudio;
+          batch.set(doc(db, "studios", studioId), {
+            ...rest,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        toast("Application updated.", "success");
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `inquiries/${id}`);
+      }
+    },
+    [isAdmin, toast],
+  );
+
+  const addAdminRole = useCallback(
+    async (targetUid: string, targetEmail: string) => {
+      if (!isAdmin || !auth.currentUser) return;
+      const cleanUid = targetUid.trim();
+      const cleanEmail = targetEmail.trim().toLowerCase();
+      try {
+        await setDoc(doc(db, "admins", cleanUid), {
+          uid: cleanUid,
+          email: cleanEmail,
+          role: "admin",
+          addedBy: auth.currentUser.uid,
+          createdAt: serverTimestamp(),
+        });
+        toast(`Admin role granted to ${cleanEmail}.`, "success");
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `admins/${cleanUid}`);
+      }
+    },
+    [isAdmin, toast],
+  );
+
+  const removeAdminRole = useCallback(
+    async (targetUid: string) => {
+      if (!isAdmin) return;
+      try {
+        await deleteDoc(doc(db, "admins", targetUid));
+        toast("Admin role revoked.", "info");
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `admins/${targetUid}`);
+      }
+    },
+    [isAdmin, toast],
+  );
+
+  const value = useMemo<Store>(
+    () => ({
+      authReady,
+      user,
+      isAdmin,
+      isPrimaryAdmin,
+      configExists,
+      phase: config.phase,
+      topicsReleased: config.topicsReleased,
+      speakersReleased: config.speakersReleased,
+      freeSeatsRemaining: config.freeSeatsRemaining,
+      standardEbRemaining: config.standardEbRemaining,
+      proEbRemaining: config.proEbRemaining,
+      buildDayDate: config.buildDayDate,
+      summitDate: config.summitDate,
+      refundCutoff: config.refundCutoff,
+      contactEmail: config.contactEmail,
+      liveSessionN: config.liveSessionN || "01",
+      liveBreakTime: config.liveBreakTime || "13:30 WAT",
+      totalSeats:
+        config.freeSeatsRemaining + config.standardEbRemaining + config.proEbRemaining,
+      attendee,
+      sessions,
+      speakers,
+      studios,
+      vaultFree,
+      vaultStandard,
+      vaultPro,
+      myInquiries,
+      adminRegistrations,
+      adminInquiries,
+      adminRoles,
+      pendingRefCode,
+      priceFor,
+      earlySeatsLeft,
+      signInWithGoogle,
+      signOutUser,
+      getIdToken,
+      joinWaitlist,
+      registerFree,
+      completeVerifiedPurchase,
+      requestRefund,
+      subscribeNextEdition,
+      submitInquiry,
+      seedCmsDefaults,
+      updateConfig,
+      saveVaultFree,
+      saveVaultStandard,
+      saveVaultPro,
+      saveSession,
+      deleteSession,
+      saveSpeaker,
+      deleteSpeaker,
+      saveStudio,
+      deleteStudio,
+      updateRegistrationAdmin,
+      updateInquiryAdmin,
+      addAdminRole,
+      removeAdminRole,
+      toast,
+      toasts,
+      dismissToast,
+    }),
+    [
+      addAdminRole,
+      adminInquiries,
+      adminRegistrations,
+      adminRoles,
+      attendee,
+      authReady,
+      completeVerifiedPurchase,
+      config,
+      configExists,
+      deleteSession,
+      deleteSpeaker,
+      deleteStudio,
+      dismissToast,
+      earlySeatsLeft,
+      getIdToken,
+      isAdmin,
+      isPrimaryAdmin,
+      joinWaitlist,
+      myInquiries,
+      pendingRefCode,
+      priceFor,
+      registerFree,
+      removeAdminRole,
+      requestRefund,
+      saveSession,
+      saveSpeaker,
+      saveStudio,
+      saveVaultFree,
+      saveVaultPro,
+      saveVaultStandard,
+      seedCmsDefaults,
+      sessions,
+      signInWithGoogle,
+      signOutUser,
+      speakers,
+      studios,
+      submitInquiry,
+      toast,
+      toasts,
+      updateConfig,
+      updateInquiryAdmin,
+      updateRegistrationAdmin,
+      user,
+      vaultFree,
+      vaultPro,
+      vaultStandard,
+    ],
+  );
+
+  return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
+}
+
+export function useSummit(): Store {
+  const store = useContext(StoreContext);
+  if (!store) throw new Error("useSummit must be used inside SummitProvider");
+  return store;
+}
