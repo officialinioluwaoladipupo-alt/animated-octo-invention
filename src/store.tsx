@@ -31,7 +31,9 @@ import {
 import {
   DATES,
   CONTACT_EMAIL,
+  formatSummitDateLine,
   LIMITS,
+  parseSummitDateRange,
   PRICES,
   PRIMARY_ADMIN_EMAIL,
   SEAT_CAPS,
@@ -401,6 +403,10 @@ export interface Store {
   proEbRemaining: number;
   buildDayDate: string;
   summitDate: string;
+  dateLine: string;
+  day1DateLabel: string;
+  day2DateLabel: string;
+  summitYear: string;
   refundCutoff: string;
   contactEmail: string;
   liveSessionN: string;
@@ -1690,6 +1696,11 @@ export function SummitProvider({ children }: { children: ReactNode }) {
     [isAdmin, toast],
   );
 
+  const parsedDates = useMemo(
+    () => parseSummitDateRange(config.summitDate, config.buildDayDate),
+    [config.summitDate, config.buildDayDate],
+  );
+
   const value = useMemo<Store>(
     () => ({
       authReady,
@@ -1706,6 +1717,10 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       proEbRemaining: config.proEbRemaining,
       buildDayDate: config.buildDayDate,
       summitDate: config.summitDate,
+      dateLine: formatSummitDateLine(config.buildDayDate, config.summitDate),
+      day1DateLabel: parsedDates.day1Label,
+      day2DateLabel: parsedDates.day2Label,
+      summitYear: parsedDates.year,
       refundCutoff: config.refundCutoff,
       contactEmail: config.contactEmail,
       liveSessionN: config.liveSessionN || "01",

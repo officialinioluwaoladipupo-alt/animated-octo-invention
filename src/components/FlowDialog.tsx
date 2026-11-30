@@ -717,7 +717,10 @@ function CheckoutForm({ tier }: { tier: PaidTier }) {
           <Button
             type="button"
             onClick={() => {
-              downloadSummitIcs(tierName(tier), store.vaultStandard?.zoomJoinUrl);
+              downloadSummitIcs(tierName(tier), store.vaultStandard?.zoomJoinUrl, {
+                buildDayDate: store.buildDayDate,
+                summitDate: store.summitDate,
+              });
               store.toast("Calendar invite (.ics) downloaded.", "success");
             }}
           >
@@ -1057,6 +1060,10 @@ function PassPortal() {
                   downloadSummitIcs(
                     attendee.status === "paid_pro" ? "Pro" : "Standard",
                     store.vaultStandard?.zoomJoinUrl,
+                    {
+                      buildDayDate: store.buildDayDate,
+                      summitDate: store.summitDate,
+                    },
                   );
                   store.toast("Calendar invite (.ics) downloaded.", "success");
                 }}
@@ -1119,7 +1126,7 @@ function PassPortal() {
                 <VaultLinkRow label="Downloads" url={store.vaultStandard.resourcePackUrl} />
                 {store.vaultStandard.reportUrl ? (
                   <VaultLinkRow
-                    label="State of African AEC Tech (2027)"
+                    label={`State of African AEC Tech (${store.summitYear})`}
                     url={store.vaultStandard.reportUrl}
                     note={store.vaultStandard.certificateNote}
                   />
@@ -1482,7 +1489,7 @@ function SpeakerBioModal({ speakerId }: { speakerId: string }) {
 }
 
 function LegalModal({ doc }: { doc: "privacy" | "terms" }) {
-  const { contactEmail, refundCutoff } = useSummit();
+  const { contactEmail, refundCutoff, summitYear } = useSummit();
   const { close } = useFlow();
 
   return (
@@ -1490,9 +1497,9 @@ function LegalModal({ doc }: { doc: "privacy" | "terms" }) {
       {doc === "privacy" ? (
         <>
           <p>
-            <strong>The Thinking Architect LTD</strong> operates [CTRL] + BUILD 2027. We collect
-            your name, Google account email, role, country, and optional studio/organisation solely
-            to issue your summit pass, deliver session &amp; vault links, and process Paystack
+            <strong>The Thinking Architect LTD</strong> operates [CTRL] + BUILD {summitYear}. We
+            collect your name, Google account email, role, country, and optional studio/organisation
+            solely to issue your summit pass, deliver session &amp; vault links, and process Paystack
             transactions.
           </p>
           <p>
@@ -1516,10 +1523,11 @@ function LegalModal({ doc }: { doc: "privacy" | "terms" }) {
       ) : (
         <>
           <p>
-            Passes to <strong>[CTRL] + BUILD 2027</strong> (hosted by The Thinking Architect LTD)
-            grant personal access to the corresponding tier: Free Live (YouTube live broadcast),
-            Standard (interactive Zoom room, replays, workshop, downloads &amp; certificate), or Pro
-            (plus speaker roundtable, priority Q&amp;A &amp; Builder Directory).
+            Passes to <strong>[CTRL] + BUILD {summitYear}</strong> (hosted by The Thinking
+            Architect LTD) grant personal access to the corresponding tier: Free Live (YouTube live
+            broadcast), Standard (interactive Zoom room, replays, workshop, downloads &amp;
+            certificate), or Pro (plus speaker roundtable, priority Q&amp;A &amp; Builder
+            Directory).
           </p>
           <p>
             <strong>Refunds &amp; Transfers:</strong> Paid passes are refundable up to 14 days

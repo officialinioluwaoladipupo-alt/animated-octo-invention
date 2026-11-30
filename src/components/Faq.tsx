@@ -2,7 +2,15 @@ import { useSummit } from "../store";
 import { Display, SectionLabel } from "./ui";
 
 export function Faq() {
-  const { contactEmail, refundCutoff, phase, topicsReleased, speakersReleased } = useSummit();
+  const {
+    contactEmail,
+    refundCutoff,
+    buildDayDate,
+    summitDate,
+    phase,
+    topicsReleased,
+    speakersReleased,
+  } = useSummit();
 
   let num = 4;
   if (topicsReleased) num += 1;
@@ -16,7 +24,7 @@ export function Faq() {
     },
     {
       q: "Is it live or recorded?",
-      a: "Both Build Day (Sat 21 Aug 2027) and the Main Summit (Fri–Sat 17–18 Sep 2027) run live online. Standard and Pro pass holders keep full indexed replays afterwards.",
+      a: `Both Build Day (${buildDayDate}) and the Main Summit (${summitDate}) run live online. Standard and Pro pass holders keep full indexed replays afterwards.`,
     },
     {
       q: "What's the difference between Free Live, Standard and Pro?",

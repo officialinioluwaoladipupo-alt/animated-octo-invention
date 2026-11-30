@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   AEC_LOCATIONS,
   CANONICAL_SHARE_HOST,
-  DATES,
   DISCIPLINES,
   downloadSummitIcs,
   formatSessionTimes,
@@ -66,11 +65,11 @@ function AutoPlayVideo({
   );
 }
 
-function SummitLabel() {
+function SummitLabel({ year }: { year: string }) {
   return (
     <span className="relative inline-flex self-start">
       <span className="bg-[#f4ebff] px-3 py-1.5 font-space-grotesk text-[16px] leading-none font-bold tracking-[-0.02em] text-[#1a1a1a] md:text-[22px]">
-        PAN-AFRICAN AEC TECHNOLOGY SUMMIT · VIRTUAL · 2027
+        PAN-AFRICAN AEC TECHNOLOGY SUMMIT · VIRTUAL · {year}
       </span>
       <span aria-hidden="true" className="absolute inset-y-0 left-0 w-[2px] bg-[#b98ee8]">
         <span className="absolute bottom-full -left-[2px] size-[6px] rounded-full bg-[#6408cd]" />
@@ -472,7 +471,7 @@ export function Hero() {
       if (isPaid) {
         return {
           headline: `Your ${tierLabel} pass is confirmed ✓`,
-          sub: "Your room opens 17 September. We'll email your access link 24 hours before.",
+          sub: `Your room opens ${store.day1DateLabel}. We'll email your access link 24 hours before.`,
           primaryLabel: "Add to calendar",
         };
       }
@@ -539,11 +538,14 @@ export function Hero() {
       sub: "Unlock full replays of all six sessions, the workflow workshop, downloadable packs and your certificate.",
       primaryLabel: "Unlock replays",
     };
-  }, [phase, isPaid, isFree, isWaitlisted, tierLabel]);
+  }, [phase, isPaid, isFree, isWaitlisted, tierLabel, store.day1DateLabel]);
 
   function handlePrimaryClick() {
     if (phase === "open" && isPaid) {
-      downloadSummitIcs(tierLabel, store.vaultStandard?.zoomJoinUrl);
+      downloadSummitIcs(tierLabel, store.vaultStandard?.zoomJoinUrl, {
+        buildDayDate: store.buildDayDate,
+        summitDate: store.summitDate,
+      });
       store.toast("Calendar invite (.ics) downloaded.", "success");
       return;
     }
@@ -655,14 +657,16 @@ export function Hero() {
           className="pointer-events-none absolute right-[11%] bottom-[24%] hidden h-[52px] w-[74px] items-end justify-start border border-white/40 md:flex"
         >
           <span className="p-1.5 font-space-mono text-[12px] leading-none tracking-[0.02em] text-white/85">
-            c.b_2027
+            c.b_{store.summitYear}
           </span>
         </div>
 
         <div className="relative flex h-full flex-col justify-end p-4 md:p-10">
-          <SummitLabel />
+          <SummitLabel year={store.summitYear} />
           <h1 className="mt-4 w-[min(92vw,680px)] overflow-hidden md:mt-5 md:w-[min(76vw,1040px)]">
-            <span className="sr-only">[CTRL] + BUILD — Pan-African AEC Technology Summit 2027</span>
+            <span className="sr-only">
+              [CTRL] + BUILD — Pan-African AEC Technology Summit {store.summitYear}
+            </span>
             <img
               src={BRAND_LOGOS.wordmarkHorizontalBone}
               alt="[CTRL] + BUILD"
@@ -684,7 +688,7 @@ export function Hero() {
         <div className="grid grid-cols-1 gap-6 px-4 pt-7 pb-9 md:grid-cols-[minmax(0,1fr)_360px] md:gap-8 md:px-8 md:pt-10 md:pb-10 lg:grid-cols-[minmax(0,1fr)_400px] lg:gap-10 xl:grid-cols-[minmax(0,1fr)_430px]">
           <div className="flex flex-col gap-4 md:gap-5">
             <p className="font-space-mono text-[13px] font-medium uppercase tracking-[-0.01em] text-black/75 md:text-[14px]">
-              {DATES.dateLine}
+              {store.dateLine}
             </p>
             <h2 className="max-w-[24ch] font-jost text-[30px] leading-[1.15] font-medium tracking-[-0.03em] text-black md:text-[38px] lg:text-[44px]">
               {heroCopy.headline}

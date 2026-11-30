@@ -1,5 +1,4 @@
 import { useMemo, useState } from "react";
-import { DATES } from "../config";
 import { BRAND_LOGOS } from "../data/media";
 import { useFlow } from "../flow";
 import { useSummit } from "../store";
@@ -57,7 +56,8 @@ export function CookieNotice() {
 }
 
 export function Footer() {
-  const { contactEmail, configFlags, topicsReleased, speakersReleased } = useSummit();
+  const { contactEmail, configFlags, topicsReleased, speakersReleased, dateLine, summitYear } =
+    useSummit();
   const { open } = useFlow();
 
   const navLinks = useMemo(() => {
@@ -85,7 +85,7 @@ export function Footer() {
             </p>
           </div>
           <p className="font-space-mono text-[12px] uppercase tracking-[-0.18px] text-white/70">
-            {DATES.dateLine}
+            {dateLine}
           </p>
         </div>
 
@@ -163,7 +163,7 @@ export function Footer() {
             </button>
           </div>
           <p className="font-space-mono text-[12px] uppercase tracking-[-0.18px] text-white/65">
-            COPYRIGHT © 2027 THE THINKING ARCHITECT LTD. ALL RIGHTS RESERVED.
+            COPYRIGHT © {summitYear} THE THINKING ARCHITECT LTD. ALL RIGHTS RESERVED.
           </p>
         </div>
       </div>

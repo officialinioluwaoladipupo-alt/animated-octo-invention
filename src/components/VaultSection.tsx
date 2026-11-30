@@ -18,14 +18,18 @@ export function downloadCertificateHtml(
   displayName: string,
   discipline: string,
   organization: string,
+  summitDate = "Fri–Sat 17–18 Sep 2027",
+  summitYear = "2027",
 ) {
   const safeName = (displayName || "Summit Participant").replace(/[<>&"]/g, "");
   const safeRole = [discipline, organization].filter(Boolean).join(" · ").replace(/[<>&"]/g, "");
+  const safeSummitDate = summitDate.replace(/[<>&"]/g, "");
+  const safeYear = summitYear.replace(/[<>&"]/g, "");
   const html = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>Certificate of Attendance — [CTRL] + BUILD 2027</title>
+<title>Certificate of Attendance — [CTRL] + BUILD ${safeYear}</title>
 <style>
   body { margin: 0; padding: 48px; background: #f6f6f6; font-family: system-ui, -apple-system, sans-serif; color: #121212; }
   .cert { max-width: 820px; margin: 0 auto; background: #ffffff; border: 2px solid #121212; padding: 56px; position: relative; }
@@ -42,15 +46,15 @@ export function downloadCertificateHtml(
 <body>
   <div class="cert">
     <div class="bar"></div>
-    <p class="kicker">[CTRL] + BUILD 2027 · CERTIFICATE OF ATTENDANCE</p>
+    <p class="kicker">[CTRL] + BUILD ${safeYear} · CERTIFICATE OF ATTENDANCE</p>
     <h1>Pan-African AEC Technology Summit</h1>
     <p class="meta">Presented to</p>
     <p class="name">${safeName}</p>
     ${safeRole ? `<p class="meta">${safeRole}</p>` : ""}
-    <p class="body">For attending the 2027 [CTRL] + BUILD Virtual Summit (17–18 September 2027) covering AI, BIM, site capture, digital twins, industrialised building and construction fintech across Africa.</p>
+    <p class="body">For attending the ${safeYear} [CTRL] + BUILD Virtual Summit (${safeSummitDate}) covering AI, BIM, site capture, digital twins, industrialised building and construction fintech across Africa.</p>
     <div class="footer">
       <span>The Thinking Architect LTD</span>
-      <span>17–18 September 2027 · Virtual</span>
+      <span>${safeSummitDate} · Virtual</span>
     </div>
   </div>
   <p class="no-print" style="text-align:center;margin-top:24px;">
@@ -62,7 +66,7 @@ export function downloadCertificateHtml(
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = "ctrl-build-2027-certificate.html";
+  a.download = `ctrl-build-${safeYear}-certificate.html`;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -134,6 +138,8 @@ export function VaultSection() {
           store.attendee.displayName || store.user?.displayName || "",
           store.attendee.discipline,
           store.attendee.organization,
+          store.summitDate,
+          store.summitYear,
         );
         store.toast("Certificate downloaded — open it to print or save as PDF.", "success");
       },
@@ -143,7 +149,7 @@ export function VaultSection() {
       ? [
           {
             item: "Report",
-            detail: "State of African AEC Tech (2027)",
+            detail: `State of African AEC Tech (${store.summitYear})`,
             url: reportHref,
           },
         ]
@@ -232,7 +238,7 @@ export function VaultSection() {
       ) : (
         <div className="mt-8 border border-[#383838] bg-white p-6">
           <p className="font-jost text-[26px] leading-snug text-black">
-            Unlock the full 2027 Vault.
+            Unlock the full {store.summitYear} Vault.
           </p>
           <p className="mt-2 max-w-[56ch] font-switzer text-[16px] leading-[1.45] text-black/80">
             Get instant access to all six session replays, the Tear-Down slide pack, the
@@ -253,14 +259,14 @@ export function VaultSection() {
         </div>
       )}
 
-      {/* Conditional State of African AEC Tech (2027) report block — shown only when real URL exists */}
+      {/* Conditional State of African AEC Tech report block — shown only when real URL exists */}
       {reportHref ? (
         <div className="mt-8 border border-[#6408cd] bg-[#f4ebff] p-6">
           <p className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
-            2027 Report
+            {store.summitYear} Report
           </p>
           <h3 className="mt-2 font-jost text-[28px] leading-tight text-black">
-            State of African AEC Tech (2027)
+            State of African AEC Tech ({store.summitYear})
           </h3>
           <p className="mt-2 max-w-[54ch] font-switzer text-[15px] text-black/80">
             Findings across participating studios, tool adoption benchmarks, and summit session
@@ -272,7 +278,7 @@ export function VaultSection() {
             rel="noopener noreferrer"
             className="mt-4 inline-block bg-[#121212] px-4 py-2.5 font-space-grotesk text-[14px] font-bold uppercase text-[#e2ff51] hover:bg-black"
           >
-            Read the 2027 report →
+            Read the {store.summitYear} report →
           </a>
         </div>
       ) : null}

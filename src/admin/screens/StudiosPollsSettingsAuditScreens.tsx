@@ -1,4 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
+import {
+  formatCutoffFromIso,
+  formatIsoDateToDisplay,
+  formatSummitDateLine,
+  formatSummitRangeFromIsos,
+  isoDateFromUtc,
+  parseSummitDateRange,
+} from "../../config";
 import { POLL_QUESTION_BANK } from "../defaults";
 import {
   can,
@@ -1541,6 +1549,34 @@ export function SettingsScreen({
     allowlistNote: config.allowlistNote || "",
   });
 
+  useEffect(() => {
+    setPoliciesDraft({
+      buildDayDate: config.buildDayDate || "",
+      summitDate: config.summitDate || "",
+      refundCutoff: config.refundCutoff || "",
+      transferCutoff: config.transferCutoff || "10 September 2027",
+      reconciliationTime: config.reconciliationTime || "06:00 WAT",
+      retentionReviewDate: config.retentionReviewDate || "2028-09-30",
+      allowlistNote: config.allowlistNote || "",
+    });
+  }, [
+    config.buildDayDate,
+    config.summitDate,
+    config.refundCutoff,
+    config.transferCutoff,
+    config.reconciliationTime,
+    config.retentionReviewDate,
+    config.allowlistNote,
+  ]);
+
+  const parsedPoliciesPreview = useMemo(
+    () => parseSummitDateRange(policiesDraft.summitDate, policiesDraft.buildDayDate),
+    [policiesDraft.summitDate, policiesDraft.buildDayDate],
+  );
+  const buildDayIsoVal = isoDateFromUtc(parsedPoliciesPreview.buildDayUtc);
+  const day1IsoVal = isoDateFromUtc(parsedPoliciesPreview.day1Utc);
+  const day2IsoVal = isoDateFromUtc(parsedPoliciesPreview.day2Utc);
+
   // Legal form
   const [legalDraft, setLegalDraft] = useState({
     termsVersion: config.termsVersion || "v3.0 (2027)",
@@ -1797,11 +1833,81 @@ export function SettingsScreen({
       ) : null}
 
       {subTab === "policies" && isOwner ? (
-        <Card title="Summit Dates & Operational Policies" kicker="Updates config/summit">
+        <Card title="Summit Dates & Operational Policies" kicker="Updates config/summit & Public Site">
+          <div className="mb-4 border border-black/15 bg-[#f8f8f8] p-3">
+            <p className="font-space-mono text-[11px] font-bold uppercase text-[#6408cd]">
+              Quick Calendar Picker (Auto-Formats Labels &amp; .ics Invites)
+            </p>
+            <div className="mt-2 grid gap-3 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block font-space-mono text-[11px] uppercase text-black/75">
+                  Pick Build Day Date
+                </label>
+                <input
+                  type="date"
+                  value={buildDayIsoVal}
+                  onChange={(e) => {
+                    const formatted = formatIsoDateToDisplay(e.target.value);
+                    if (formatted) {
+                      setPoliciesDraft((prev) => ({ ...prev, buildDayDate: formatted }));
+                    }
+                  }}
+                  className={ADMIN_INPUT}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-space-mono text-[11px] uppercase text-black/75">
+                  Pick Summit Day 1
+                </label>
+                <input
+                  type="date"
+                  value={day1IsoVal}
+                  onChange={(e) => {
+                    const iso1 = e.target.value;
+                    if (!iso1) return;
+                    const base = new Date(`${iso1}T00:00:00Z`);
+                    const nextDay = new Date(base.getTime());
+                    nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+                    const iso2 = isoDateFromUtc(nextDay);
+                    const rangeLabel = formatSummitRangeFromIsos(iso1, iso2);
+                    const refundLabel = formatCutoffFromIso(iso1, 14);
+                    const transferLabel = formatCutoffFromIso(iso1, 7);
+                    setPoliciesDraft((prev) => ({
+                      ...prev,
+                      summitDate: rangeLabel || prev.summitDate,
+                      refundCutoff: refundLabel || prev.refundCutoff,
+                      transferCutoff: transferLabel || prev.transferCutoff,
+                    }));
+                  }}
+                  className={ADMIN_INPUT}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-space-mono text-[11px] uppercase text-black/75">
+                  Pick Summit Day 2
+                </label>
+                <input
+                  type="date"
+                  value={day2IsoVal}
+                  onChange={(e) => {
+                    const iso2 = e.target.value;
+                    if (!iso2) return;
+                    const rangeLabel = formatSummitRangeFromIsos(day1IsoVal, iso2);
+                    setPoliciesDraft((prev) => ({
+                      ...prev,
+                      summitDate: rangeLabel || prev.summitDate,
+                    }));
+                  }}
+                  className={ADMIN_INPUT}
+                />
+              </div>
+            </div>
+          </div>
+
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block font-space-mono text-[11px] font-bold uppercase">
-                Build Day Date
+                Build Day Date (Display Label)
               </label>
               <input
                 value={policiesDraft.buildDayDate}
@@ -1811,7 +1917,7 @@ export function SettingsScreen({
             </div>
             <div>
               <label className="mb-1 block font-space-mono text-[11px] font-bold uppercase">
-                Main Summit Dates
+                Main Summit Dates (Display Label)
               </label>
               <input
                 value={policiesDraft.summitDate}
@@ -1867,6 +1973,23 @@ export function SettingsScreen({
               />
             </div>
           </div>
+
+          <div className="mt-4 border border-[#6408cd]/30 bg-[#f4ebff] p-3 font-space-mono text-[12px] text-black">
+            <p className="font-bold uppercase text-[#6408cd]">Live Public Site Date Preview</p>
+            <p className="mt-1">
+              <strong>Hero &amp; Footer:</strong>{" "}
+              {formatSummitDateLine(policiesDraft.buildDayDate, policiesDraft.summitDate)}
+            </p>
+            <p className="mt-0.5">
+              <strong>Programme Headers:</strong> Warm-up ({policiesDraft.buildDayDate}) · Day 1 (
+              {parsedPoliciesPreview.day1Label}) · Day 2 ({parsedPoliciesPreview.day2Label})
+            </p>
+            <p className="mt-0.5">
+              <strong>Calendar (.ics) &amp; Edition Year:</strong> {buildDayIsoVal} ·{" "}
+              {day1IsoVal} / {day2IsoVal} · Edition {parsedPoliciesPreview.year}
+            </p>
+          </div>
+
           <div className="mt-3">
             <label className="mb-1 block font-space-mono text-[11px] font-bold uppercase">
               Security Allowlist &amp; 2SV Policy Note

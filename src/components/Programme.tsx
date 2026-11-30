@@ -1,4 +1,4 @@
-import { formatSessionTimes } from "../config";
+import { formatSessionTimes, parseSummitDateRange } from "../config";
 import { AFTER_SUMMIT, BUILD_DAY_ITEMS } from "../data/programme";
 import { useFlow } from "../flow";
 import { useSummit, type SessionDoc } from "../store";
@@ -6,9 +6,20 @@ import { ArrowUpRight } from "./Icon";
 import { Display, SectionLabel } from "./ui";
 
 export function Programme() {
-  const { topicsReleased, phase, sessions, liveSessionN, buildDayDate, isPrimaryAdmin } =
-    useSummit();
+  const {
+    topicsReleased,
+    phase,
+    sessions,
+    liveSessionN,
+    buildDayDate,
+    summitDate,
+    day1DateLabel,
+    day2DateLabel,
+    isPrimaryAdmin,
+  } = useSummit();
   const { open, run } = useFlow();
+
+  const parsedDates = parseSummitDateRange(summitDate, buildDayDate);
 
   // v3 rule: Programme shows only when topicsReleased is true
   if (!topicsReleased) return null;
@@ -81,7 +92,11 @@ export function Programme() {
                 </div>
 
                 <p className="mt-2 font-space-mono text-[12px] text-black/70">
-                  {formatSessionTimes(session.startTimeWat, session.endTimeWat)}
+                  {formatSessionTimes(
+                    session.startTimeWat,
+                    session.endTimeWat,
+                    dayLabel === "Day 2" ? parsedDates.day2Utc : parsedDates.day1Utc,
+                  )}
                 </p>
 
                 <button
@@ -150,7 +165,8 @@ export function Programme() {
             </h3>
           </div>
           <p className="font-space-mono text-[12px] uppercase tracking-[-0.2px] text-black/75 lg:text-[13px]">
-            {buildDayDate} · 2 hours · {formatSessionTimes("10:00", "12:00")}
+            {buildDayDate} · 2 hours ·{" "}
+            {formatSessionTimes("10:00", "12:00", parsedDates.buildDayUtc)}
           </p>
         </div>
         <ul>
@@ -175,8 +191,8 @@ export function Programme() {
         </ul>
       </div>
 
-      {renderSessionGroup("Day 1", "Fri 17 Sep 2027", day1)}
-      {renderSessionGroup("Day 2", "Sat 18 Sep 2027", day2)}
+      {renderSessionGroup("Day 1", day1DateLabel, day1)}
+      {renderSessionGroup("Day 2", day2DateLabel, day2)}
 
       {/* After the summit */}
       <div id="after-summit" className="mt-14 bg-[#f4ebff] px-4 py-6 lg:px-8 lg:py-8">
