@@ -10,8 +10,8 @@ type NavItem = {
 };
 
 function DesktopHeader() {
-  const { open, openAdmin, run } = useFlow();
-  const { user, isAdmin, attendee, phase, topicsReleased, speakersReleased } = useSummit();
+  const { open, run } = useFlow();
+  const { user, attendee, phase, topicsReleased, speakersReleased } = useSummit();
   const stateCta = stateButtonCta(phase, attendee.status);
 
   const navItems = useMemo<NavItem[]>(() => {
@@ -61,19 +61,6 @@ function DesktopHeader() {
       </nav>
 
       <div className="pointer-events-auto absolute top-[15px] right-[32px] flex h-[46px] items-center gap-3 rounded-full bg-white/95 px-3 font-space-grotesk text-[15px] tracking-[-0.25px] text-[#1e1e1e] shadow-sm backdrop-blur-sm">
-        {isAdmin ? (
-          <>
-            <button
-              type="button"
-              onClick={openAdmin}
-              className="cursor-pointer rounded-full bg-[#6408cd] px-3 py-1 font-space-mono text-[12px] font-bold uppercase tracking-[-0.2px] text-white transition-colors hover:bg-black"
-            >
-              Admin CMS
-            </button>
-            <span aria-hidden="true" className="h-5 w-px bg-black/25" />
-          </>
-        ) : null}
-
         <button
           type="button"
           onClick={() => open({ kind: "lookup" })}
@@ -95,8 +82,8 @@ function DesktopHeader() {
 }
 
 function MobileHeader() {
-  const { open, openAdmin, run } = useFlow();
-  const { phase, isAdmin, user, attendee, topicsReleased, speakersReleased } = useSummit();
+  const { open, run } = useFlow();
+  const { phase, user, attendee, topicsReleased, speakersReleased } = useSummit();
   const [menuOpen, setMenuOpen] = useState(false);
   const stateCta = stateButtonCta(phase, attendee.status);
 
@@ -145,15 +132,6 @@ function MobileHeader() {
         </a>
 
         <div className="flex items-center gap-2">
-          {isAdmin ? (
-            <button
-              type="button"
-              onClick={openAdmin}
-              className="rounded-full bg-[#6408cd] px-2.5 py-1 font-space-mono text-[12px] font-bold uppercase text-white"
-            >
-              CMS
-            </button>
-          ) : null}
           <button
             type="button"
             onClick={() => run(stateCta)}
@@ -206,18 +184,6 @@ function MobileHeader() {
             >
               {user ? "My pass & vault" : "Already registered or paid? Sign in"}
             </button>
-            {isAdmin ? (
-              <button
-                type="button"
-                onClick={() => {
-                  openAdmin();
-                  setMenuOpen(false);
-                }}
-                className="w-fit bg-[#6408cd] px-3.5 py-2 font-space-mono text-[13px] font-bold uppercase text-white"
-              >
-                Open Admin CMS
-              </button>
-            ) : null}
             <p className="font-space-mono text-[13px] text-black/70">
               PHASE {phase === "waitlist" ? "01" : phase === "open" ? "02" : phase === "live" ? "03" : "04"}
             </p>

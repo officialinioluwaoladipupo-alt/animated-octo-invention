@@ -36,14 +36,17 @@ service cloud.firestore {
         && request.auth.token.email == 'officialinioluwaoladipupo@gmail.com';
     }
 
-    function hasAdminDoc() {
-      return isEmailVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    function hasActiveAdminDoc() {
+      return isEmailVerified()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        && (!('active' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data)
+            || get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true);
     }
 
     function adminRole() {
       return isPrimaryAdminEmail()
         ? 'owner'
-        : hasAdminDoc()
+        : hasActiveAdminDoc()
           ? (
               get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin'
                 ? 'owner'
@@ -53,11 +56,11 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isEmailVerified() && (isPrimaryAdminEmail() || hasAdminDoc());
+      return isEmailVerified() && (isPrimaryAdminEmail() || hasActiveAdminDoc());
     }
 
     function isRole(roles) {
-      return isEmailVerified() && (isPrimaryAdminEmail() || (hasAdminDoc() && adminRole() in roles));
+      return isEmailVerified() && (isPrimaryAdminEmail() || (hasActiveAdminDoc() && adminRole() in roles));
     }
 
     function isValidEmail(val) {
@@ -76,9 +79,23 @@ service cloud.firestore {
         : 'unregistered';
     }
 
+    function minStandardPrice() {
+      return exists(/databases/$(database)/documents/config/summit)
+        && 'standardEarlyPrice' in get(/databases/$(database)/documents/config/summit).data
+        ? get(/databases/$(database)/documents/config/summit).data.standardEarlyPrice
+        : 2500;
+    }
+
+    function minProPrice() {
+      return exists(/databases/$(database)/documents/config/summit)
+        && 'proEarlyPrice' in get(/databases/$(database)/documents/config/summit).data
+        ? get(/databases/$(database)/documents/config/summit).data.proEarlyPrice
+        : 7500;
+    }
+
     function meetsTierMinAmount(status, amount) {
-      return (status == 'paid_standard' && amount >= 2500)
-        || (status == 'paid_pro' && amount >= 7500);
+      return (status == 'paid_standard' && amount >= minStandardPrice() && amount >= 100)
+        || (status == 'paid_pro' && amount >= minProPrice() && amount >= 100);
     }
 
     // --- Validation Helpers ---
@@ -98,6 +115,10 @@ service cloud.firestore {
         'scheduledPhase', 'scheduledPhaseAt', 'scheduledTopicsAt',
         'standardEarlyPrice', 'standardRegularPrice', 'proEarlyPrice', 'proRegularPrice',
         'freeCap', 'standardCap', 'proCap', 'earlyBirdHours', 'earlyBirdAudience',
+        'earlyBirdStartsAt', 'earlyBirdEndsAt', 'upgradeRule',
+        'publishedContentVersion', 'lastLinksTestAt', 'lastLinksTestSummary',
+        'reconciliationTime', 'retentionReviewDate', 'privacyEffectiveDate', 'termsEffectiveDate',
+        'reconsentRequired', 'emailQueuePaused', 'sessionSigningKeyVersion',
         'environment', 'termsVersion', 'privacyVersion', 'allowlistNote',
         'lastBackupAt', 'lastWebhookAt', 'lastCronRunAt',
         'version', 'lastEditedBy', 'updatedAt'
@@ -124,15 +145,31 @@ service cloud.firestore {
       && (!('scheduledPhase' in data) || (data.scheduledPhase is string && data.scheduledPhase.size() <= 16))
       && (!('scheduledPhaseAt' in data) || (data.scheduledPhaseAt is string && data.scheduledPhaseAt.size() <= 64))
       && (!('scheduledTopicsAt' in data) || (data.scheduledTopicsAt is string && data.scheduledTopicsAt.size() <= 64))
-      && (!('standardEarlyPrice' in data) || (data.standardEarlyPrice is int && data.standardEarlyPrice >= 0 && data.standardEarlyPrice <= 500000))
-      && (!('standardRegularPrice' in data) || (data.standardRegularPrice is int && data.standardRegularPrice >= 0 && data.standardRegularPrice <= 500000))
-      && (!('proEarlyPrice' in data) || (data.proEarlyPrice is int && data.proEarlyPrice >= 0 && data.proEarlyPrice <= 500000))
-      && (!('proRegularPrice' in data) || (data.proRegularPrice is int && data.proRegularPrice >= 0 && data.proRegularPrice <= 500000))
+      && (!('standardEarlyPrice' in data) || (data.standardEarlyPrice is int && data.standardEarlyPrice >= 100 && data.standardEarlyPrice <= 500000))
+      && (!('standardRegularPrice' in data) || (data.standardRegularPrice is int && data.standardRegularPrice >= 100 && data.standardRegularPrice <= 500000))
+      && (!('proEarlyPrice' in data) || (data.proEarlyPrice is int && data.proEarlyPrice >= 100 && data.proEarlyPrice <= 500000))
+      && (!('proRegularPrice' in data) || (data.proRegularPrice is int && data.proRegularPrice >= 100 && data.proRegularPrice <= 500000))
       && (!('freeCap' in data) || (data.freeCap is int && data.freeCap >= 0 && data.freeCap <= 50000))
       && (!('standardCap' in data) || (data.standardCap is int && data.standardCap >= 0 && data.standardCap <= 50000))
       && (!('proCap' in data) || (data.proCap is int && data.proCap >= 0 && data.proCap <= 50000))
       && (!('earlyBirdHours' in data) || (data.earlyBirdHours is int && data.earlyBirdHours >= 1 && data.earlyBirdHours <= 720))
       && (!('earlyBirdAudience' in data) || (data.earlyBirdAudience is string && data.earlyBirdAudience.size() <= 40))
+      && (!('earlyBirdStartsAt' in data) || (data.earlyBirdStartsAt is string && data.earlyBirdStartsAt.size() <= 64))
+      && (!('earlyBirdEndsAt' in data) || (data.earlyBirdEndsAt is string && data.earlyBirdEndsAt.size() <= 64))
+      && (!('upgradeRule' in data) || data.upgradeRule in ['pro_minus_paid', 'pro_minus_current_std', 'full_pro'])
+      && (!('manualGuards' in data) || (data.manualGuards is map && data.manualGuards.size() <= 20))
+      && (!('killSwitchChangedAt' in data) || (data.killSwitchChangedAt is map && data.killSwitchChangedAt.size() <= 12))
+      && (!('lastHealthCheckAt' in data) || (data.lastHealthCheckAt is string && data.lastHealthCheckAt.size() <= 64))
+      && (!('publishedContentVersion' in data) || (data.publishedContentVersion is int && data.publishedContentVersion >= 1 && data.publishedContentVersion <= 1000000))
+      && (!('lastLinksTestAt' in data) || (data.lastLinksTestAt is string && data.lastLinksTestAt.size() <= 64))
+      && (!('lastLinksTestSummary' in data) || (data.lastLinksTestSummary is string && data.lastLinksTestSummary.size() <= 300))
+      && (!('reconciliationTime' in data) || (data.reconciliationTime is string && data.reconciliationTime.size() <= 32))
+      && (!('retentionReviewDate' in data) || (data.retentionReviewDate is string && data.retentionReviewDate.size() <= 64))
+      && (!('privacyEffectiveDate' in data) || (data.privacyEffectiveDate is string && data.privacyEffectiveDate.size() <= 64))
+      && (!('termsEffectiveDate' in data) || (data.termsEffectiveDate is string && data.termsEffectiveDate.size() <= 64))
+      && (!('reconsentRequired' in data) || data.reconsentRequired is bool)
+      && (!('emailQueuePaused' in data) || data.emailQueuePaused is bool)
+      && (!('sessionSigningKeyVersion' in data) || (data.sessionSigningKeyVersion is int && data.sessionSigningKeyVersion >= 1 && data.sessionSigningKeyVersion <= 100000))
       && (!('environment' in data) || data.environment in ['production', 'staging'])
       && (!('termsVersion' in data) || (data.termsVersion is string && data.termsVersion.size() <= 32))
       && (!('privacyVersion' in data) || (data.privacyVersion is string && data.privacyVersion.size() <= 32))
@@ -194,24 +231,40 @@ service cloud.firestore {
     function isValidSession(data) {
       return data.keys().hasAll(['n', 'title', 'body', 'stack', 'isPublished', 'order', 'updatedAt'])
       && data.keys().hasOnly([
-        'n', 'title', 'body', 'stack', 'partner',
-        'day', 'startTimeWat', 'endTimeWat', 'africanAngle', 'walkthroughNote',
-        'backupTopic', 'moderatorName', 'version',
+        'n', 'title', 'body', 'shortDescription', 'longDescription', 'track',
+        'stack', 'partner', 'sponsorId', 'sponsorWalkthroughStart',
+        'day', 'startTimeWat', 'endTimeWat', 'durationMin',
+        'speakerIds', 'moderatorId', 'africanAngle', 'walkthroughNote',
+        'backupTopic', 'backupDescription', 'moderatorName', 'notes',
+        'segments', 'dayOfChecklist', 'topicHistory', 'version',
         'isPublished', 'order', 'updatedAt'
       ])
       && data.n is string && data.n.size() >= 1 && data.n.size() <= 8
       && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
       && data.body is string && data.body.size() >= 1 && data.body.size() <= 600
+      && (!('shortDescription' in data) || (data.shortDescription is string && data.shortDescription.size() <= 220))
+      && (!('longDescription' in data) || (data.longDescription is string && data.longDescription.size() <= 1000))
+      && (!('track' in data) || (data.track is string && data.track.size() <= 80))
       && data.stack is list && data.stack.size() <= 10
       && (data.stack.size() == 0 || (data.stack[0] is string && data.stack[0].size() <= 60))
       && (!('partner' in data) || (data.partner is string && data.partner.size() <= 120))
-      && (!('day' in data) || data.day in ['Day 1', 'Day 2'])
+      && (!('sponsorId' in data) || (data.sponsorId is string && data.sponsorId.size() <= 128))
+      && (!('sponsorWalkthroughStart' in data) || (data.sponsorWalkthroughStart is int && data.sponsorWalkthroughStart >= 0 && data.sponsorWalkthroughStart <= 180))
+      && (!('day' in data) || data.day in ['Build Day', 'Day 1', 'Day 2'])
       && (!('startTimeWat' in data) || (data.startTimeWat is string && data.startTimeWat.size() <= 16))
       && (!('endTimeWat' in data) || (data.endTimeWat is string && data.endTimeWat.size() <= 16))
+      && (!('durationMin' in data) || (data.durationMin is int && data.durationMin >= 5 && data.durationMin <= 300))
+      && (!('speakerIds' in data) || (data.speakerIds is list && data.speakerIds.size() <= 10))
+      && (!('moderatorId' in data) || (data.moderatorId is string && data.moderatorId.size() <= 128))
       && (!('africanAngle' in data) || (data.africanAngle is string && data.africanAngle.size() <= 600))
       && (!('walkthroughNote' in data) || (data.walkthroughNote is string && data.walkthroughNote.size() <= 200))
       && (!('backupTopic' in data) || (data.backupTopic is string && data.backupTopic.size() <= 200))
+      && (!('backupDescription' in data) || (data.backupDescription is string && data.backupDescription.size() <= 400))
       && (!('moderatorName' in data) || (data.moderatorName is string && data.moderatorName.size() <= 120))
+      && (!('notes' in data) || (data.notes is string && data.notes.size() <= 600))
+      && (!('segments' in data) || (data.segments is list && data.segments.size() <= 12))
+      && (!('dayOfChecklist' in data) || (data.dayOfChecklist is map && data.dayOfChecklist.size() <= 20))
+      && (!('topicHistory' in data) || (data.topicHistory is list && data.topicHistory.size() <= 25))
       && (!('version' in data) || (data.version is int && data.version >= 1 && data.version <= 1000000))
       && data.isPublished is bool
       && data.order is int && data.order >= 0 && data.order <= 100
@@ -225,8 +278,9 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'session', 'focus', 'name', 'role', 'firm',
-        'location', 'bio', 'photoUrl', 'status', 'isReserve', 'checklist', 'version',
-        'isPublished', 'order', 'updatedAt'
+        'location', 'bio', 'photoUrl', 'socials', 'roles',
+        'status', 'isReserve', 'checklist', 'intakeTokenRevoked',
+        'withdrawnReason', 'version', 'isPublished', 'order', 'updatedAt'
       ])
       && data.session is string && data.session.size() >= 1 && data.session.size() <= 8
       && data.focus is string && data.focus.size() >= 1 && data.focus.size() <= 100
@@ -234,11 +288,18 @@ service cloud.firestore {
       && data.role is string && data.role.size() <= 120
       && data.firm is string && data.firm.size() <= 120
       && data.location is string && data.location.size() <= 120
-      && data.bio is string && data.bio.size() <= 500
+      && data.bio is string && data.bio.size() <= 600
       && isValidHttpsOrEmpty(data.photoUrl)
-      && (!('status' in data) || data.status in ['invited', 'confirmed', 'slides_received', 'release_signed'])
+      && (!('socials' in data) || (data.socials is string && data.socials.size() <= 200))
+      && (!('roles' in data) || (data.roles is list && data.roles.size() <= 10))
+      && (!('status' in data) || data.status in [
+        'shortlisted', 'invited', 'confirmed', 'details_received', 'ready',
+        'declined', 'reserve', 'withdrawn', 'slides_received', 'release_signed'
+      ])
       && (!('isReserve' in data) || data.isReserve is bool)
-      && (!('checklist' in data) || (data.checklist is map && data.checklist.size() <= 10))
+      && (!('checklist' in data) || (data.checklist is map && data.checklist.size() <= 12))
+      && (!('intakeTokenRevoked' in data) || data.intakeTokenRevoked is bool)
+      && (!('withdrawnReason' in data) || (data.withdrawnReason is string && data.withdrawnReason.size() <= 200))
       && (!('version' in data) || (data.version is int && data.version >= 1 && data.version <= 1000000))
       && data.isPublished is bool
       && data.order is int && data.order >= 0 && data.order <= 100
@@ -251,30 +312,57 @@ service cloud.firestore {
         'bio', 'photoUrl', 'cueSheetUrl', 'isPublished', 'order', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'session', 'name', 'role', 'firm', 'location',
-        'bio', 'photoUrl', 'cueSheetUrl', 'isPublished', 'order', 'updatedAt'
+        'session', 'sessions', 'name', 'role', 'firm', 'location',
+        'bio', 'photoUrl', 'cueSheetUrl', 'checklist', 'status',
+        'isPublished', 'order', 'updatedAt'
       ])
       && data.session is string && data.session.size() >= 1 && data.session.size() <= 8
+      && (!('sessions' in data) || (data.sessions is list && data.sessions.size() <= 10))
       && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
       && data.role is string && data.role.size() <= 120
       && data.firm is string && data.firm.size() <= 120
       && data.location is string && data.location.size() <= 120
-      && data.bio is string && data.bio.size() <= 500
+      && data.bio is string && data.bio.size() <= 600
       && isValidHttpsOrEmpty(data.photoUrl)
       && isValidHttpsOrEmpty(data.cueSheetUrl)
+      && (!('checklist' in data) || (data.checklist is map && data.checklist.size() <= 12))
+      && (!('status' in data) || (data.status is string && data.status.size() <= 32))
       && data.isPublished is bool
       && data.order is int && data.order >= 0 && data.order <= 100
       && data.updatedAt == request.time;
     }
 
+    function isValidTalentContact(data) {
+      return data.keys().hasAll(['talentId', 'updatedAt'])
+      && data.keys().hasOnly(['talentId', 'email', 'phone', 'releaseFileUrl', 'notes', 'timeline', 'updatedAt'])
+      && isValidId(data.talentId)
+      && (!('email' in data) || data.email == '' || isValidEmail(data.email))
+      && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+      && (!('releaseFileUrl' in data) || isValidHttpsOrEmpty(data.releaseFileUrl))
+      && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1200))
+      && (!('timeline' in data) || (data.timeline is list && data.timeline.size() <= 30))
+      && data.updatedAt == request.time;
+    }
+
     function isValidStudio(data) {
       return data.keys().hasAll(['name', 'city', 'country', 'seatCount', 'approved', 'updatedAt'])
-      && data.keys().hasOnly(['name', 'city', 'country', 'seatCount', 'approved', 'updatedAt'])
+      && data.keys().hasOnly([
+        'name', 'canonicalKey', 'city', 'country', 'seatCount', 'approved',
+        'status', 'rejectionReason', 'logoUrl', 'wallOrder', 'variantNames', 'fraudWarnings', 'updatedAt'
+      ])
       && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && (!('canonicalKey' in data) || (data.canonicalKey is string && data.canonicalKey.size() <= 120))
       && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
       && data.country is string && data.country.size() >= 1 && data.country.size() <= 80
-      && data.seatCount is int && data.seatCount >= 3 && data.seatCount <= 500
+      && data.seatCount is int && data.seatCount >= 0 && data.seatCount <= 500
       && data.approved is bool
+      && (!data.approved || data.seatCount >= 3)
+      && (!('status' in data) || data.status in ['pending', 'approved', 'rejected'])
+      && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 300))
+      && (!('logoUrl' in data) || isValidHttpsOrEmpty(data.logoUrl))
+      && (!('wallOrder' in data) || (data.wallOrder is int && data.wallOrder >= 0 && data.wallOrder <= 1000))
+      && (!('variantNames' in data) || (data.variantNames is list && data.variantNames.size() <= 20))
+      && (!('fraudWarnings' in data) || (data.fraudWarnings is list && data.fraudWarnings.size() <= 10))
       && data.updatedAt == request.time;
     }
 
@@ -289,7 +377,10 @@ service cloud.firestore {
         'status', 'isWaitlisted', 'amountPaidNgn', 'paymentReference',
         'referralCode', 'referredByCode', 'refundStatus',
         'updatesOptIn', 'partnerShareOptIn',
-        'compType', 'compReason', 'adminNote', 'anonymised', 'version',
+        'compType', 'compTier', 'compLinkedId', 'compLinkedLabel', 'compReason',
+        'emailAliases', 'marketingConsentAt', 'partnerConsentAt', 'mergedIntoUid',
+        'lastOtpAt', 'otpFailedCount', 'otpLockedUntil', 'timeline',
+        'adminNote', 'anonymised', 'version',
         'createdAt', 'updatedAt'
       ])
       && isValidId(data.uid)
@@ -308,7 +399,18 @@ service cloud.firestore {
       && (!('updatesOptIn' in data) || data.updatesOptIn is bool)
       && (!('partnerShareOptIn' in data) || data.partnerShareOptIn is bool)
       && (!('compType' in data) || (data.compType is string && data.compType.size() <= 32))
+      && (!('compTier' in data) || (data.compTier is string && data.compTier.size() <= 24))
+      && (!('compLinkedId' in data) || (data.compLinkedId is string && data.compLinkedId.size() <= 128))
+      && (!('compLinkedLabel' in data) || (data.compLinkedLabel is string && data.compLinkedLabel.size() <= 120))
       && (!('compReason' in data) || (data.compReason is string && data.compReason.size() <= 300))
+      && (!('emailAliases' in data) || (data.emailAliases is list && data.emailAliases.size() <= 10))
+      && (!('marketingConsentAt' in data) || (data.marketingConsentAt is string && data.marketingConsentAt.size() <= 64))
+      && (!('partnerConsentAt' in data) || (data.partnerConsentAt is string && data.partnerConsentAt.size() <= 64))
+      && (!('mergedIntoUid' in data) || (data.mergedIntoUid is string && data.mergedIntoUid.size() <= 128))
+      && (!('lastOtpAt' in data) || (data.lastOtpAt is string && data.lastOtpAt.size() <= 64))
+      && (!('otpFailedCount' in data) || (data.otpFailedCount is int && data.otpFailedCount >= 0 && data.otpFailedCount <= 1000))
+      && (!('otpLockedUntil' in data) || (data.otpLockedUntil is string && data.otpLockedUntil.size() <= 64))
+      && (!('timeline' in data) || (data.timeline is list && data.timeline.size() <= 50))
       && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 500))
       && (!('anonymised' in data) || data.anonymised is bool)
       && (!('version' in data) || (data.version is int && data.version >= 1 && data.version <= 1000000))
@@ -321,7 +423,10 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'reference', 'uid', 'email', 'tier', 'priceType', 'amountNgn', 'status',
-        'reviewReason', 'refundReference', 'adminNote', 'paystackRaw', 'version',
+        'reviewReason', 'refundReference', 'refundAmountNgn', 'goodwillRefund',
+        'confirmationSource', 'channel', 'paidAt', 'webhookSignatureValid',
+        'disputeStatus', 'events', 'adminNote', 'paystackRaw',
+        'feeKobo', 'holdExpiresAt', 'smokeTest', 'mode', 'version',
         'createdAt', 'updatedAt'
       ])
       && data.reference is string && data.reference.size() >= 6 && data.reference.size() <= 128
@@ -333,8 +438,20 @@ service cloud.firestore {
       && data.status in ['pending', 'paid', 'verified', 'needs_review', 'abandoned', 'refunded']
       && (!('reviewReason' in data) || (data.reviewReason is string && data.reviewReason.size() <= 300))
       && (!('refundReference' in data) || (data.refundReference is string && data.refundReference.size() <= 128))
+      && (!('refundAmountNgn' in data) || (data.refundAmountNgn is int && data.refundAmountNgn >= 0 && data.refundAmountNgn <= 1000000))
+      && (!('goodwillRefund' in data) || data.goodwillRefund is bool)
+      && (!('confirmationSource' in data) || data.confirmationSource in ['webhook', 'return_page', 'reconciliation', 'manual'])
+      && (!('channel' in data) || (data.channel is string && data.channel.size() <= 40))
+      && (!('paidAt' in data) || (data.paidAt is string && data.paidAt.size() <= 64))
+      && (!('webhookSignatureValid' in data) || data.webhookSignatureValid is bool)
+      && (!('disputeStatus' in data) || data.disputeStatus in ['none', 'pending', 'won', 'lost'])
+      && (!('events' in data) || (data.events is list && data.events.size() <= 40))
       && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 400))
       && (!('paystackRaw' in data) || (data.paystackRaw is string && data.paystackRaw.size() <= 4000))
+      && (!('feeKobo' in data) || (data.feeKobo is int && data.feeKobo >= 0 && data.feeKobo <= 10000000))
+      && (!('holdExpiresAt' in data) || (data.holdExpiresAt is string && data.holdExpiresAt.size() <= 64))
+      && (!('smokeTest' in data) || data.smokeTest is bool)
+      && (!('mode' in data) || data.mode in ['live', 'sandbox'])
       && (!('version' in data) || (data.version is int && data.version >= 1 && data.version <= 1000000))
       && data.updatedAt == request.time;
     }
@@ -344,22 +461,41 @@ service cloud.firestore {
         'company', 'contactName', 'email', 'country', 'stage', 'showPublic', 'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'company', 'contactName', 'email', 'phone', 'country', 'notes', 'stage',
-        'sessionN', 'agreementStatus', 'paymentStatus', 'assetsChecklist',
+        'company', 'legalName', 'website', 'category', 'contactName', 'email', 'phone', 'country', 'source',
+        'presenterName', 'presenterRole', 'notes', 'stage', 'declineReason',
+        'sessionN', 'bundleSessionN', 'reservedUntil', 'reservedBy',
+        'agreementStatus', 'agreementFileUrl', 'paymentStatus', 'assetsChecklist', 'assets',
+        'contacts', 'activities', 'compGrantedCount', 'uploadTokenRevoked',
         'publicName', 'publicLogoUrl', 'publicTagline', 'showPublic',
         'nextAction', 'nextDueDate', 'version', 'createdAt', 'updatedAt'
       ])
       && data.company is string && data.company.size() >= 1 && data.company.size() <= 140
+      && (!('legalName' in data) || (data.legalName is string && data.legalName.size() <= 160))
+      && (!('website' in data) || isValidHttpsOrEmpty(data.website))
+      && (!('category' in data) || (data.category is string && data.category.size() <= 40))
       && data.contactName is string && data.contactName.size() >= 1 && data.contactName.size() <= 120
       && isValidEmail(data.email)
       && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
       && data.country is string && data.country.size() >= 1 && data.country.size() <= 80
+      && (!('source' in data) || (data.source is string && data.source.size() <= 64))
+      && (!('presenterName' in data) || (data.presenterName is string && data.presenterName.size() <= 120))
+      && (!('presenterRole' in data) || (data.presenterRole is string && data.presenterRole.size() <= 120))
       && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1200))
-      && data.stage in ['prospect', 'contacted', 'call_booked', 'proposal_sent', 'signed', 'paid']
+      && data.stage in ['prospect', 'contacted', 'call_booked', 'proposal_sent', 'signed', 'paid', 'declined', 'on_hold']
+      && (!('declineReason' in data) || (data.declineReason is string && data.declineReason.size() <= 240))
       && (!('sessionN' in data) || (data.sessionN is string && data.sessionN.size() <= 8))
+      && (!('bundleSessionN' in data) || (data.bundleSessionN is string && data.bundleSessionN.size() <= 8))
+      && (!('reservedUntil' in data) || (data.reservedUntil is string && data.reservedUntil.size() <= 64))
+      && (!('reservedBy' in data) || (data.reservedBy is string && data.reservedBy.size() <= 160))
       && (!('agreementStatus' in data) || (data.agreementStatus is string && data.agreementStatus.size() <= 32))
+      && (!('agreementFileUrl' in data) || isValidHttpsOrEmpty(data.agreementFileUrl))
       && (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus.size() <= 32))
       && (!('assetsChecklist' in data) || (data.assetsChecklist is map && data.assetsChecklist.size() <= 12))
+      && (!('assets' in data) || (data.assets is map && data.assets.size() <= 20))
+      && (!('contacts' in data) || (data.contacts is list && data.contacts.size() <= 15))
+      && (!('activities' in data) || (data.activities is list && data.activities.size() <= 50))
+      && (!('compGrantedCount' in data) || (data.compGrantedCount is int && data.compGrantedCount >= 0 && data.compGrantedCount <= 20))
+      && (!('uploadTokenRevoked' in data) || data.uploadTokenRevoked is bool)
       && (!('publicName' in data) || (data.publicName is string && data.publicName.size() <= 140))
       && (!('publicLogoUrl' in data) || isValidHttpsOrEmpty(data.publicLogoUrl))
       && (!('publicTagline' in data) || (data.publicTagline is string && data.publicTagline.size() <= 220))
@@ -373,15 +509,63 @@ service cloud.firestore {
     function isValidSponsorFinance(data) {
       return data.keys().hasAll(['sponsorId', 'amountNgn', 'depositNgn', 'invoiceNumber', 'updatedAt'])
       && data.keys().hasOnly([
-        'sponsorId', 'amountNgn', 'depositNgn', 'balanceDueDate', 'invoiceNumber', 'paymentRef', 'updatedAt'
+        'sponsorId', 'currency', 'amountNgn', 'agreedAmountUsd', 'fxRate',
+        'discountNgn', 'discountReason', 'depositNgn', 'depositRequiredPct',
+        'depositDueDate', 'balanceDueDate', 'invoiceNumber', 'invoiceStatus',
+        'paymentRef', 'payments', 'updatedAt'
       ])
       && isValidId(data.sponsorId)
+      && (!('currency' in data) || data.currency in ['NGN', 'USD'])
       && data.amountNgn is int && data.amountNgn >= 0 && data.amountNgn <= 100000000
+      && (!('agreedAmountUsd' in data) || (data.agreedAmountUsd is number && data.agreedAmountUsd >= 0 && data.agreedAmountUsd <= 1000000))
+      && (!('fxRate' in data) || (data.fxRate is number && data.fxRate >= 0 && data.fxRate <= 50000))
+      && (!('discountNgn' in data) || (data.discountNgn is int && data.discountNgn >= 0 && data.discountNgn <= 100000000))
+      && (!('discountReason' in data) || (data.discountReason is string && data.discountReason.size() <= 200))
       && data.depositNgn is int && data.depositNgn >= 0 && data.depositNgn <= 100000000
+      && (!('depositRequiredPct' in data) || (data.depositRequiredPct is int && data.depositRequiredPct >= 0 && data.depositRequiredPct <= 100))
+      && (!('depositDueDate' in data) || (data.depositDueDate is string && data.depositDueDate.size() <= 32))
       && (!('balanceDueDate' in data) || (data.balanceDueDate is string && data.balanceDueDate.size() <= 32))
       && data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 40
+      && (!('invoiceStatus' in data) || data.invoiceStatus in ['draft', 'sent', 'part_paid', 'paid', 'overdue', 'cancelled'])
       && (!('paymentRef' in data) || (data.paymentRef is string && data.paymentRef.size() <= 128))
+      && (!('payments' in data) || (data.payments is list && data.payments.size() <= 25))
       && data.updatedAt == request.time;
+    }
+
+    function isValidReconciliationRun(data) {
+      return data.keys().hasAll([
+        'fromDate', 'toDate', 'paystackGrossNgn', 'ordersGrossNgn',
+        'matchedCount', 'discrepancyCount', 'createdBy', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'fromDate', 'toDate', 'paystackGrossNgn', 'paystackFeesNgn', 'paystackNetNgn',
+        'ordersGrossNgn', 'matchedCount', 'discrepancyCount', 'rowsJson',
+        'signedOffBy', 'signedOffAt', 'createdBy', 'createdAt'
+      ])
+      && data.fromDate is string && data.fromDate.size() >= 4 && data.fromDate.size() <= 32
+      && data.toDate is string && data.toDate.size() >= 4 && data.toDate.size() <= 32
+      && data.paystackGrossNgn is int && data.paystackGrossNgn >= 0
+      && (!('paystackFeesNgn' in data) || (data.paystackFeesNgn is int && data.paystackFeesNgn >= 0))
+      && (!('paystackNetNgn' in data) || (data.paystackNetNgn is int && data.paystackNetNgn >= 0))
+      && data.ordersGrossNgn is int && data.ordersGrossNgn >= 0
+      && data.matchedCount is int && data.matchedCount >= 0
+      && data.discrepancyCount is int && data.discrepancyCount >= 0
+      && (!('rowsJson' in data) || (data.rowsJson is string && data.rowsJson.size() <= 8000))
+      && (!('signedOffBy' in data) || (data.signedOffBy is string && data.signedOffBy.size() <= 160))
+      && (!('signedOffAt' in data) || (data.signedOffAt is string && data.signedOffAt.size() <= 64))
+      && data.createdBy is string && data.createdBy.size() <= 160
+      && data.createdAt is timestamp;
+    }
+
+    function isValidSettlement(data) {
+      return data.keys().hasAll(['settledDate', 'amountNgn', 'bankReference', 'recordedBy', 'createdAt'])
+      && data.keys().hasOnly(['settledDate', 'amountNgn', 'bankReference', 'notes', 'recordedBy', 'createdAt'])
+      && data.settledDate is string && data.settledDate.size() >= 4 && data.settledDate.size() <= 32
+      && data.amountNgn is int && data.amountNgn >= 0 && data.amountNgn <= 500000000
+      && data.bankReference is string && data.bankReference.size() >= 1 && data.bankReference.size() <= 128
+      && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+      && data.recordedBy is string && data.recordedBy.size() <= 160
+      && data.createdAt is timestamp;
     }
 
     function isValidContentBlock(data) {
@@ -389,20 +573,29 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'key', 'section', 'label', 'draftValue', 'publishedValue',
         'draftVariants', 'publishedVariants', 'charLimit',
-        'allowedPlaceholders', 'version', 'lastChangeNote', 'updatedBy', 'updatedAt'
+        'allowedPlaceholders', 'version', 'lastChangeNote', 'updatedBy',
+        'lockedBy', 'lockedAt', 'scheduledAt', 'scheduledBy',
+        'scheduledValue', 'scheduledVariants', 'variantMode', 'updatedAt'
       ])
       && data.key is string && data.key.size() >= 1 && data.key.size() <= 80
       && data.section is string && data.section.size() >= 1 && data.section.size() <= 40
       && data.label is string && data.label.size() >= 1 && data.label.size() <= 120
       && data.draftValue is string && data.draftValue.size() <= 2000
       && data.publishedValue is string && data.publishedValue.size() <= 2000
-      && (!('draftVariants' in data) || (data.draftVariants is map && data.draftVariants.size() <= 20))
-      && (!('publishedVariants' in data) || (data.publishedVariants is map && data.publishedVariants.size() <= 20))
+      && (!('draftVariants' in data) || (data.draftVariants is map && data.draftVariants.size() <= 40))
+      && (!('publishedVariants' in data) || (data.publishedVariants is map && data.publishedVariants.size() <= 40))
       && (!('charLimit' in data) || (data.charLimit is int && data.charLimit >= 10 && data.charLimit <= 5000))
       && (!('allowedPlaceholders' in data) || (data.allowedPlaceholders is list && data.allowedPlaceholders.size() <= 20))
       && data.version is int && data.version >= 1 && data.version <= 1000000
       && (!('lastChangeNote' in data) || (data.lastChangeNote is string && data.lastChangeNote.size() <= 200))
       && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 160))
+      && (!('lockedBy' in data) || (data.lockedBy is string && data.lockedBy.size() <= 160))
+      && (!('lockedAt' in data) || (data.lockedAt is string && data.lockedAt.size() <= 64))
+      && (!('scheduledAt' in data) || (data.scheduledAt is string && data.scheduledAt.size() <= 64))
+      && (!('scheduledBy' in data) || (data.scheduledBy is string && data.scheduledBy.size() <= 160))
+      && (!('scheduledValue' in data) || (data.scheduledValue is string && data.scheduledValue.size() <= 2000))
+      && (!('scheduledVariants' in data) || (data.scheduledVariants is map && data.scheduledVariants.size() <= 40))
+      && (!('variantMode' in data) || (data.variantMode is string && data.variantMode.size() <= 32))
       && data.updatedAt == request.time;
     }
 
@@ -412,7 +605,7 @@ service cloud.firestore {
       && data.blockKey is string && data.blockKey.size() >= 1 && data.blockKey.size() <= 80
       && data.version is int && data.version >= 1 && data.version <= 1000000
       && data.snapshot is string && data.snapshot.size() <= 2000
-      && (!('variantsSnapshot' in data) || (data.variantsSnapshot is map && data.variantsSnapshot.size() <= 20))
+      && (!('variantsSnapshot' in data) || (data.variantsSnapshot is map && data.variantsSnapshot.size() <= 40))
       && data.changeNote is string && data.changeNote.size() >= 1 && data.changeNote.size() <= 200
       && data.publishedBy is string && data.publishedBy.size() <= 160
       && data.createdAt == request.time;
@@ -420,11 +613,19 @@ service cloud.firestore {
 
     function isValidEmailTemplate(data) {
       return data.keys().hasAll(['key', 'name', 'subject', 'body', 'paused', 'updatedAt'])
-      && data.keys().hasOnly(['key', 'name', 'subject', 'body', 'paused', 'updatedBy', 'updatedAt'])
+      && data.keys().hasOnly([
+        'key', 'name', 'category', 'subject', 'preheader', 'body',
+        'version', 'lastChangeNote', 'versionsJson', 'paused', 'updatedBy', 'updatedAt'
+      ])
       && data.key is string && data.key.size() >= 1 && data.key.size() <= 80
       && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && (!('category' in data) || data.category in ['transactional', 'marketing'])
       && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 200
+      && (!('preheader' in data) || (data.preheader is string && data.preheader.size() <= 120))
       && data.body is string && data.body.size() >= 1 && data.body.size() <= 5000
+      && (!('version' in data) || (data.version is int && data.version >= 1 && data.version <= 100000))
+      && (!('lastChangeNote' in data) || (data.lastChangeNote is string && data.lastChangeNote.size() <= 200))
+      && (!('versionsJson' in data) || (data.versionsJson is string && data.versionsJson.size() <= 4000))
       && data.paused is bool
       && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 160))
       && data.updatedAt == request.time;
@@ -444,11 +645,141 @@ service cloud.firestore {
 
     function isValidEmailSuppression(data) {
       return data.keys().hasAll(['email', 'reason', 'addedBy', 'createdAt'])
-      && data.keys().hasOnly(['email', 'reason', 'addedBy', 'createdAt'])
+      && data.keys().hasOnly(['email', 'reason', 'note', 'addedBy', 'createdAt'])
       && isValidEmail(data.email)
-      && data.reason in ['bounce', 'unsubscribe', 'gdpr_erase', 'manual']
+      && data.reason in ['bounce', 'unsubscribe', 'unsubscribed', 'bounced', 'complaint', 'deleted', 'gdpr_erase', 'manual']
+      && (!('note' in data) || (data.note is string && data.note.size() <= 300))
       && data.addedBy is string && data.addedBy.size() <= 160
       && data.createdAt == request.time;
+    }
+
+    function isValidVaultLinkMeta(data) {
+      return data.keys().hasAll(['key', 'label', 'tierMin', 'visibleFrom', 'updatedAt'])
+      && data.keys().hasOnly([
+        'key', 'label', 'tierMin', 'url', 'visibleFrom', 'visibleFromAt', 'visibleTo',
+        'lastChangedBy', 'lastChangedAt', 'lastCheckedOk', 'lastCheckedStatus', 'lastCheckedAt', 'updatedAt'
+      ])
+      && data.key is string && data.key.size() >= 1 && data.key.size() <= 64
+      && data.label is string && data.label.size() >= 1 && data.label.size() <= 120
+      && data.tierMin in ['free', 'standard', 'pro']
+      && (!('url' in data) || isValidHttpsOrEmpty(data.url))
+      && data.visibleFrom in ['open', 'live', 'after']
+      && (!('visibleFromAt' in data) || (data.visibleFromAt is string && data.visibleFromAt.size() <= 64))
+      && (!('visibleTo' in data) || (data.visibleTo is string && data.visibleTo.size() <= 120))
+      && (!('lastChangedBy' in data) || (data.lastChangedBy is string && data.lastChangedBy.size() <= 160))
+      && (!('lastChangedAt' in data) || (data.lastChangedAt is string && data.lastChangedAt.size() <= 64))
+      && (!('lastCheckedOk' in data) || data.lastCheckedOk is bool)
+      && (!('lastCheckedStatus' in data) || (data.lastCheckedStatus is string && data.lastCheckedStatus.size() <= 80))
+      && (!('lastCheckedAt' in data) || (data.lastCheckedAt is string && data.lastCheckedAt.size() <= 64))
+      && data.updatedAt == request.time;
+    }
+
+    function isValidEmailQueueItem(data) {
+      return data.keys().hasAll([
+        'templateKey', 'category', 'subject', 'maskedEmail', 'status',
+        'idempotencyKey', 'attempts', 'createdBy', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'templateKey', 'category', 'subject', 'body', 'recipientUid', 'recipientEmail',
+        'maskedEmail', 'status', 'idempotencyKey', 'campaignId', 'attempts',
+        'lastError', 'scheduledFor', 'createdBy', 'createdAt', 'updatedAt'
+      ])
+      && data.templateKey is string && data.templateKey.size() >= 1 && data.templateKey.size() <= 80
+      && data.category in ['transactional', 'marketing']
+      && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 200
+      && (!('body' in data) || (data.body is string && data.body.size() <= 5000))
+      && (!('recipientUid' in data) || (data.recipientUid is string && data.recipientUid.size() <= 128))
+      && (!('recipientEmail' in data) || data.recipientEmail == '' || isValidEmail(data.recipientEmail))
+      && data.maskedEmail is string && data.maskedEmail.size() >= 3 && data.maskedEmail.size() <= 160
+      && data.status in ['queued', 'sending', 'sent', 'failed', 'suppressed', 'skipped_no_consent']
+      && data.idempotencyKey is string && data.idempotencyKey.size() >= 3 && data.idempotencyKey.size() <= 160
+      && (!('campaignId' in data) || (data.campaignId is string && data.campaignId.size() <= 80))
+      && data.attempts is int && data.attempts >= 0 && data.attempts <= 50
+      && (!('lastError' in data) || (data.lastError is string && data.lastError.size() <= 300))
+      && (!('scheduledFor' in data) || (data.scheduledFor is string && data.scheduledFor.size() <= 64))
+      && data.createdBy is string && data.createdBy.size() <= 160
+      && data.updatedAt == request.time;
+    }
+
+    function isValidEmailReminder(data) {
+      return data.keys().hasAll([
+        'eventKey', 'offsetHours', 'label', 'templateKey',
+        'sendAtIso', 'sendAtWat', 'paused', 'status', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'eventKey', 'offsetHours', 'label', 'templateKey',
+        'sendAtIso', 'sendAtWat', 'paused', 'status', 'updatedBy', 'updatedAt'
+      ])
+      && data.eventKey in ['build_day', 'day1', 'day2']
+      && data.offsetHours in [48, 24, 1]
+      && data.label is string && data.label.size() >= 1 && data.label.size() <= 120
+      && data.templateKey is string && data.templateKey.size() >= 1 && data.templateKey.size() <= 80
+      && data.sendAtIso is string && data.sendAtIso.size() >= 8 && data.sendAtIso.size() <= 64
+      && data.sendAtWat is string && data.sendAtWat.size() >= 4 && data.sendAtWat.size() <= 64
+      && data.paused is bool
+      && data.status in ['scheduled', 'paused', 'sent']
+      && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 160))
+      && data.updatedAt == request.time;
+    }
+
+    function isValidCountryLead(data) {
+      return data.keys().hasAll([
+        'uid', 'name', 'email', 'country', 'refCode',
+        'status', 'agreementStatus', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'name', 'email', 'country', 'city', 'refCode',
+        'status', 'agreementStatus', 'compAttendeeUid', 'compGranted',
+        'nominations', 'checkInNotes', 'certificateId', 'certificateIssuedAt',
+        'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && isValidEmail(data.email)
+      && data.country is string && data.country.size() >= 1 && data.country.size() <= 80
+      && (!('city' in data) || (data.city is string && data.city.size() <= 80))
+      && data.refCode is string && data.refCode.size() >= 4 && data.refCode.size() <= 16 && data.refCode.matches('^[A-Z0-9_]+$')
+      && data.status in ['applied', 'active', 'inactive']
+      && data.agreementStatus in ['pending', 'sent', 'accepted']
+      && (!('compAttendeeUid' in data) || (data.compAttendeeUid is string && data.compAttendeeUid.size() <= 128))
+      && (!('compGranted' in data) || data.compGranted is bool)
+      && (!('nominations' in data) || (data.nominations is list && data.nominations.size() <= 30))
+      && (!('checkInNotes' in data) || (data.checkInNotes is string && data.checkInNotes.size() <= 1200))
+      && (!('certificateId' in data) || (data.certificateId is string && data.certificateId.size() <= 64))
+      && (!('certificateIssuedAt' in data) || (data.certificateIssuedAt is string && data.certificateIssuedAt.size() <= 64))
+      && data.updatedAt == request.time;
+    }
+
+    function isValidPayoutSettings(data) {
+      return data.keys().hasAll(['bankName', 'accountName', 'accountNumber', 'updatedAt'])
+      && data.keys().hasOnly([
+        'bankName', 'accountName', 'accountNumber', 'sortCode',
+        'swiftCode', 'invoiceNotes', 'updatedBy', 'updatedAt'
+      ])
+      && data.bankName is string && data.bankName.size() >= 1 && data.bankName.size() <= 120
+      && data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 120
+      && data.accountNumber is string && data.accountNumber.size() >= 4 && data.accountNumber.size() <= 40
+      && (!('sortCode' in data) || (data.sortCode is string && data.sortCode.size() <= 40))
+      && (!('swiftCode' in data) || (data.swiftCode is string && data.swiftCode.size() <= 40))
+      && (!('invoiceNotes' in data) || (data.invoiceNotes is string && data.invoiceNotes.size() <= 400))
+      && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 160))
+      && data.updatedAt == request.time;
+    }
+
+    function isValidDataRequest(data) {
+      return data.keys().hasAll(['email', 'type', 'status', 'dueDate', 'createdAt', 'updatedAt'])
+      && data.keys().hasOnly([
+        'email', 'attendeeUid', 'type', 'status', 'dueDate',
+        'assignedTo', 'notes', 'createdAt', 'updatedAt'
+      ])
+      && isValidEmail(data.email)
+      && (!('attendeeUid' in data) || (data.attendeeUid is string && data.attendeeUid.size() <= 128))
+      && data.type in ['access', 'correction', 'deletion']
+      && data.status in ['open', 'in_progress', 'completed']
+      && data.dueDate is string && data.dueDate.size() >= 4 && data.dueDate.size() <= 32
+      && (!('assignedTo' in data) || (data.assignedTo is string && data.assignedTo.size() <= 160))
+      && (!('notes' in data) || (data.notes is string && data.notes.size() <= 600))
+      && data.updatedAt == request.time;
     }
 
     function isValidPoll(data) {
@@ -456,14 +787,21 @@ service cloud.firestore {
         'title', 'sessionN', 'responsesCount', 'options', 'counts', 'headlineFindings', 'uploadedBy', 'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'title', 'sessionN', 'questionBankKey', 'responsesCount', 'options', 'counts', 'headlineFindings', 'uploadedBy', 'createdAt', 'updatedAt'
+        'title', 'sessionN', 'questionBankKey', 'responsesCount', 'peakAttendance',
+        'options', 'counts', 'tierBreakdownJson', 'isDuplicate', 'duplicateOfId', 'rawSourceName',
+        'headlineFindings', 'uploadedBy', 'createdAt', 'updatedAt'
       ])
       && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
       && data.sessionN is string && data.sessionN.size() >= 1 && data.sessionN.size() <= 16
       && (!('questionBankKey' in data) || (data.questionBankKey is string && data.questionBankKey.size() <= 80))
       && data.responsesCount is int && data.responsesCount >= 0 && data.responsesCount <= 100000
+      && (!('peakAttendance' in data) || (data.peakAttendance is int && data.peakAttendance >= 0 && data.peakAttendance <= 100000))
       && data.options is list && data.options.size() <= 20
       && data.counts is map && data.counts.size() <= 20
+      && (!('tierBreakdownJson' in data) || (data.tierBreakdownJson is string && data.tierBreakdownJson.size() <= 4000))
+      && (!('isDuplicate' in data) || data.isDuplicate is bool)
+      && (!('duplicateOfId' in data) || (data.duplicateOfId is string && data.duplicateOfId.size() <= 128))
+      && (!('rawSourceName' in data) || (data.rawSourceName is string && data.rawSourceName.size() <= 120))
       && data.headlineFindings is string && data.headlineFindings.size() <= 1500
       && data.uploadedBy is string && data.uploadedBy.size() <= 160
       && data.updatedAt == request.time;
@@ -502,7 +840,10 @@ service cloud.firestore {
 
     function isValidAuditLog(data) {
       return data.keys().hasAll(['actorUid', 'actorEmail', 'actorRole', 'action', 'targetCollection', 'targetId', 'reason', 'createdAt'])
-      && data.keys().hasOnly(['actorUid', 'actorEmail', 'actorRole', 'action', 'targetCollection', 'targetId', 'reason', 'beforeJson', 'afterJson', 'createdAt'])
+      && data.keys().hasOnly([
+        'actorUid', 'actorEmail', 'actorRole', 'action', 'targetCollection', 'targetId',
+        'reason', 'beforeJson', 'afterJson', 'severity', 'ip', 'userAgent', 'requestId', 'createdAt'
+      ])
       && data.actorUid == request.auth.uid
       && isValidEmail(data.actorEmail)
       && data.actorRole is string && data.actorRole.size() >= 1 && data.actorRole.size() <= 32
@@ -512,6 +853,10 @@ service cloud.firestore {
       && data.reason is string && data.reason.size() <= 400
       && (!('beforeJson' in data) || (data.beforeJson is string && data.beforeJson.size() <= 4000))
       && (!('afterJson' in data) || (data.afterJson is string && data.afterJson.size() <= 4000))
+      && (!('severity' in data) || data.severity in ['info', 'warning', 'high_risk'])
+      && (!('ip' in data) || (data.ip is string && data.ip.size() <= 64))
+      && (!('userAgent' in data) || (data.userAgent is string && data.userAgent.size() <= 240))
+      && (!('requestId' in data) || (data.requestId is string && data.requestId.size() <= 64))
       && data.createdAt == request.time;
     }
 
@@ -534,8 +879,8 @@ service cloud.firestore {
     function isValidReferralCode(data) {
       return data.keys().hasAll(['code', 'uid', 'createdAt'])
       && data.keys().hasOnly(['code', 'uid', 'createdAt'])
-      && data.code is string && data.code.size() >= 4 && data.code.size() <= 16 && data.code.matches('^[A-Z0-9]+$')
-      && data.uid == request.auth.uid
+      && data.code is string && data.code.size() >= 4 && data.code.size() <= 16 && data.code.matches('^[A-Z0-9_]+$')
+      && isValidId(data.uid)
       && data.createdAt == request.time;
     }
 
@@ -545,7 +890,7 @@ service cloud.firestore {
       && data.referredUid == request.auth.uid
       && isValidId(data.referrerUid)
       && data.referrerUid != request.auth.uid
-      && data.code is string && data.code.size() >= 4 && data.code.size() <= 16 && data.code.matches('^[A-Z0-9]+$')
+      && data.code is string && data.code.size() >= 4 && data.code.size() <= 16 && data.code.matches('^[A-Z0-9_]+$')
       && data.createdAt == request.time;
     }
 
@@ -573,13 +918,33 @@ service cloud.firestore {
 
     function isValidAdminRole(data) {
       return data.keys().hasAll(['uid', 'email', 'role', 'addedBy', 'createdAt'])
-      && data.keys().hasOnly(['uid', 'email', 'name', 'role', 'twoFaRequired', 'addedBy', 'createdAt', 'updatedAt'])
+      && data.keys().hasOnly([
+        'uid', 'email', 'name', 'role', 'twoFaRequired',
+        'active', 'lastLoginAt', 'addedBy', 'createdAt', 'updatedAt'
+      ])
       && isValidId(data.uid)
       && isValidEmail(data.email)
       && (!('name' in data) || (data.name is string && data.name.size() <= 120))
       && data.role in ['owner', 'editor', 'ops', 'finance', 'support', 'admin']
       && (!('twoFaRequired' in data) || data.twoFaRequired is bool)
+      && (!('active' in data) || data.active is bool)
+      && (!('lastLoginAt' in data) || (data.lastLoginAt is string && data.lastLoginAt.size() <= 64))
       && isValidId(data.addedBy)
+      && data.createdAt is timestamp;
+    }
+
+    function isValidAdminNotification(data) {
+      return data.keys().hasAll(['title', 'body', 'severity', 'createdAt'])
+      && data.keys().hasOnly([
+        'title', 'body', 'severity', 'targetScreen',
+        'acknowledgedBy', 'acknowledgedAt', 'createdAt'
+      ])
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+      && data.body is string && data.body.size() >= 1 && data.body.size() <= 400
+      && data.severity in ['info', 'warning', 'critical']
+      && (!('targetScreen' in data) || (data.targetScreen is string && data.targetScreen.size() <= 40))
+      && (!('acknowledgedBy' in data) || (data.acknowledgedBy is list && data.acknowledgedBy.size() <= 20))
+      && (!('acknowledgedAt' in data) || (data.acknowledgedAt is string && data.acknowledgedAt.size() <= 64))
       && data.createdAt is timestamp;
     }
 
@@ -599,7 +964,8 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'maintenance', 'maintenanceKeepAccess', 'paymentsEnabled',
             'freeRegistrationEnabled', 'waitlistEnabled', 'showSponsorForm',
-            'liveSessionN', 'liveBreakTime', 'lastEditedBy', 'version', 'updatedAt'
+            'killSwitchChangedAt', 'liveSessionN', 'liveBreakTime',
+            'lastEditedBy', 'version', 'updatedAt'
           ])
         ) ||
         (
@@ -658,6 +1024,11 @@ service cloud.firestore {
       );
     }
 
+    match /vaultLinkMeta/{linkKey} {
+      allow get, list: if isRole(['owner', 'ops']);
+      allow create, update: if isValidId(linkKey) && isRole(['owner', 'ops']) && isValidVaultLinkMeta(incoming());
+    }
+
     match /sessions/{sessionId} {
       allow get: if isValidId(sessionId) && (existing().isPublished == true || isRole(['owner', 'editor', 'ops']));
       allow list: if resource.data.isPublished == true || isRole(['owner', 'editor', 'ops']);
@@ -679,11 +1050,34 @@ service cloud.firestore {
       allow delete: if isValidId(moderatorId) && isRole(['owner', 'editor']);
     }
 
+    match /talentContacts/{talentId} {
+      allow get, list: if isRole(['owner', 'ops']);
+      allow create, update: if isValidId(talentId) && isRole(['owner', 'ops']) && isValidTalentContact(incoming());
+      allow delete: if isValidId(talentId) && isRole(['owner']);
+    }
+
     match /studios/{studioId} {
       allow get: if isValidId(studioId) && (existing().approved == true || isRole(['owner', 'ops', 'editor']));
       allow list: if resource.data.approved == true || isRole(['owner', 'ops', 'editor']);
       allow create, update: if isValidId(studioId) && isRole(['owner', 'ops']) && isValidStudio(incoming());
       allow delete: if isValidId(studioId) && isRole(['owner', 'ops']);
+    }
+
+    match /countryLeads/{leadId} {
+      allow get, list: if isRole(['owner', 'ops']);
+      allow create: if isValidId(leadId) && isRole(['owner', 'ops']) && isValidCountryLead(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(leadId) && isRole(['owner', 'ops']) && isValidCountryLead(incoming()) && incoming().createdAt == existing().createdAt;
+    }
+
+    match /settings/{docId} {
+      allow get: if isValidId(docId) && docId == 'payout' && isRole(['owner', 'finance']);
+      allow create, update: if isValidId(docId) && docId == 'payout' && isRole(['owner']) && isValidPayoutSettings(incoming());
+    }
+
+    match /dataRequests/{reqId} {
+      allow get, list: if isRole(['owner', 'ops']);
+      allow create: if isValidId(reqId) && isRole(['owner', 'ops']) && isValidDataRequest(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(reqId) && isRole(['owner', 'ops']) && isValidDataRequest(incoming()) && incoming().createdAt == existing().createdAt;
     }
 
     match /registrations/{uid} {
@@ -722,17 +1116,24 @@ service cloud.firestore {
           isRole(['owner']) ||
           (
             isRole(['ops'])
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'email', 'emailAliases', 'displayName', 'discipline', 'organization', 'city',
+              'status', 'isWaitlisted', 'compType', 'compTier', 'compLinkedId', 'compLinkedLabel', 'compReason',
+              'updatesOptIn', 'partnerShareOptIn', 'marketingConsentAt', 'partnerConsentAt',
+              'otpFailedCount', 'otpLockedUntil', 'timeline', 'adminNote', 'version', 'updatedAt'
+            ])
+          ) ||
+          (
+            isRole(['support'])
             && incoming().email == existing().email
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'discipline', 'organization', 'city',
-              'status', 'isWaitlisted', 'compType', 'compReason', 'adminNote',
-              'version', 'updatedAt'
+              'otpFailedCount', 'otpLockedUntil', 'timeline', 'version', 'updatedAt'
             ])
           ) ||
           (
             isRole(['finance'])
             && incoming().email == existing().email
-            && incoming().diff(existing()).affectedKeys().hasOnly(['refundStatus', 'version', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['refundStatus', 'timeline', 'version', 'updatedAt'])
           ) ||
           (
             isOwner(uid)
@@ -803,6 +1204,17 @@ service cloud.firestore {
       allow delete: if isValidId(sponsorId) && isRole(['owner']);
     }
 
+    match /reconciliationRuns/{runId} {
+      allow get, list: if isRole(['owner', 'finance']);
+      allow create, update: if isValidId(runId) && isRole(['owner', 'finance']) && isValidReconciliationRun(incoming());
+    }
+
+    match /settlements/{settlementId} {
+      allow get, list: if isRole(['owner', 'finance']);
+      allow create, update: if isValidId(settlementId) && isRole(['owner', 'finance']) && isValidSettlement(incoming());
+      allow delete: if isValidId(settlementId) && isRole(['owner']);
+    }
+
     match /contentBlocks/{key} {
       allow get, list: if true;
       allow create, update: if isValidId(key) && isRole(['owner', 'editor']) && isValidContentBlock(incoming());
@@ -816,6 +1228,18 @@ service cloud.firestore {
     match /emailTemplates/{key} {
       allow get, list: if isRole(['owner', 'editor', 'ops']);
       allow create, update: if isValidId(key) && isRole(['owner', 'editor', 'ops']) && isValidEmailTemplate(incoming());
+    }
+
+    match /emailQueue/{itemId} {
+      allow get, list: if isRole(['owner', 'ops', 'support']);
+      allow create: if isValidId(itemId) && isRole(['owner', 'ops']) && isValidEmailQueueItem(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(itemId) && isRole(['owner', 'ops']) && isValidEmailQueueItem(incoming()) && incoming().createdAt == existing().createdAt;
+    }
+
+    match /emailReminders/{remId} {
+      allow get, list: if isRole(['owner', 'ops', 'editor']);
+      allow create, update: if isValidId(remId) && isRole(['owner', 'ops']) && isValidEmailReminder(incoming());
+      allow delete: if isValidId(remId) && isRole(['owner', 'ops']);
     }
 
     match /emailCampaigns/{campaignId} {
@@ -863,12 +1287,23 @@ service cloud.firestore {
       allow create: if isValidId(eventId) && isEmailVerified() && isValidSecurityEvent(incoming());
     }
 
+    match /notifications/{notificationId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(notificationId) && isAdmin() && isValidAdminNotification(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(notificationId)
+        && isAdmin()
+        && isValidAdminNotification(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['acknowledgedBy', 'acknowledgedAt']);
+    }
+
     match /referralCodes/{code} {
       allow get: if isValidId(code);
       allow create: if isValidId(code)
         && isEmailVerified()
         && isValidReferralCode(incoming())
-        && incoming().code == code;
+        && incoming().code == code
+        && (incoming().uid == request.auth.uid || isRole(['owner', 'ops']));
     }
 
     match /referrals/{referredUid} {
@@ -919,11 +1354,25 @@ service cloud.firestore {
     match /admins/{uid} {
       allow get: if isValidId(uid) && (isOwner(uid) || isRole(['owner']));
       allow list: if isRole(['owner']);
-      allow create, update: if isValidId(uid)
+      allow create: if isValidId(uid)
         && isRole(['owner'])
         && isValidAdminRole(incoming())
         && incoming().uid == uid
         && incoming().addedBy == request.auth.uid;
+      allow update: if isValidId(uid) && isValidAdminRole(incoming()) && (
+        (isRole(['owner']) && incoming().uid == uid && incoming().addedBy == request.auth.uid) ||
+        (
+          isOwner(uid)
+          && isEmailVerified()
+          && existing().active != false
+          && incoming().uid == existing().uid
+          && incoming().email == existing().email
+          && incoming().role == existing().role
+          && incoming().addedBy == existing().addedBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['lastLoginAt', 'updatedAt'])
+        )
+      );
       allow delete: if isValidId(uid) && isRole(['owner']) && uid != request.auth.uid;
     }
 

@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { naira, PRICES, SEAT_CAPS } from "../../config";
-import { can, formatWatTimestamp } from "../rbac";
+import { can, formatMultiTzTimestamp, formatWatTimestamp } from "../rbac";
 import { useAdminConsole } from "../store";
+import type { ReconcileRow, UpgradeRule } from "../types";
 import {
   ADMIN_BTN_OUTLINE,
   ADMIN_BTN_PRIMARY,
@@ -9,8 +10,17 @@ import {
   Card,
   SectionHeader,
   StatusPill,
+  UndoToast,
   type ConfirmSpec,
 } from "../components/AdminUi";
+
+function toLocalInputValue(rawIso?: string): string {
+  if (!rawIso) return "";
+  const d = new Date(rawIso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 export function PricingSeatsScreen({
   onRequestConfirm,
@@ -18,7 +28,7 @@ export function PricingSeatsScreen({
   onRequestConfirm: (spec: ConfirmSpec) => void;
 }) {
   const admin = useAdminConsole();
-  const { config, attendees, orders, counterAdjustments, role } = admin;
+  const { config, attendees, orders, counterAdjustments, auditLogs, role } = admin;
   const canEdit = can(role, "pricing_edit");
   const canAdjust = can(role, "counter_adjust");
 
@@ -31,13 +41,28 @@ export function PricingSeatsScreen({
   const [proReg, setProReg] = useState(config.proRegularPrice ?? PRICES.pro.regular);
   const [ebHours, setEbHours] = useState(config.earlyBirdHours ?? 72);
   const [ebAudience, setEbAudience] = useState(config.earlyBirdAudience ?? "waitlist_only");
+  const [ebStartsAt, setEbStartsAt] = useState(toLocalInputValue(config.earlyBirdStartsAt));
+  const [ebEndsAt, setEbEndsAt] = useState(toLocalInputValue(config.earlyBirdEndsAt));
+  const [upgradeRule, setUpgradeRule] = useState<UpgradeRule>(
+    config.upgradeRule || "pro_minus_paid",
+  );
 
   // Counter Adjuster state
-  const [adjKey, setAdjKey] = useState<"freeSeatsRemaining" | "standardEbRemaining" | "proEbRemaining">(
-    "freeSeatsRemaining",
-  );
+  const [adjKey, setAdjKey] = useState<
+    "freeSeatsRemaining" | "standardEbRemaining" | "proEbRemaining"
+  >("freeSeatsRemaining");
   const [adjDelta, setAdjDelta] = useState(0);
   const [adjReason, setAdjReason] = useState("");
+  const [undoBanner, setUndoBanner] = useState<{
+    counterKey: "freeSeatsRemaining" | "standardEbRemaining" | "proEbRemaining";
+    revertDelta: number;
+    message: string;
+    expiresAt: number;
+  } | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  // Reconcile state
+  const [reconcileReport, setReconcileReport] = useState<ReconcileRow[] | null>(null);
 
   useEffect(() => {
     setFreeCap(config.freeCap ?? SEAT_CAPS.free);
@@ -49,74 +74,255 @@ export function PricingSeatsScreen({
     setProReg(config.proRegularPrice ?? PRICES.pro.regular);
     setEbHours(config.earlyBirdHours ?? 72);
     setEbAudience(config.earlyBirdAudience ?? "waitlist_only");
+    setEbStartsAt(toLocalInputValue(config.earlyBirdStartsAt));
+    setEbEndsAt(toLocalInputValue(config.earlyBirdEndsAt));
+    setUpgradeRule(config.upgradeRule || "pro_minus_paid");
   }, [config]);
 
-  const freeUsed = attendees.filter((a) => a.status === "free_live").length;
-  const stdUsed = attendees.filter((a) => a.status === "paid_standard" || a.status === "paid_pro").length;
-  const proUsed = attendees.filter((a) => a.status === "paid_pro").length;
-  const heldOrders = orders.filter((o) => o.status === "pending").length;
+  // 1-second tick for active hold countdowns and 60s Undo toast
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
-  const expectedFreeRemaining = Math.max(0, freeCap - freeUsed);
-  const expectedStdRemaining = Math.max(0, stdCap - stdUsed);
-  const expectedProRemaining = Math.max(0, proCap - proUsed);
+  useEffect(() => {
+    if (undoBanner && nowMs >= undoBanner.expiresAt) {
+      setUndoBanner(null);
+    }
+  }, [nowMs, undoBanner]);
+
+  const freeSold = attendees.filter((a) => a.status === "free_live").length;
+  const stdSold = attendees.filter(
+    (a) => a.status === "paid_standard" || a.status === "paid_pro",
+  ).length;
+  const proSold = attendees.filter((a) => a.status === "paid_pro").length;
+
+  const activeHoldOrders = useMemo(
+    () => orders.filter((o) => o.status === "pending"),
+    [orders],
+  );
+  const stdHeld = activeHoldOrders.filter((o) => o.tier === "standard").length;
+  const proHeld = activeHoldOrders.filter((o) => o.tier === "pro").length;
+
+  const expectedFreeRemaining = Math.max(0, freeCap - freeSold);
+  const expectedStdRemaining = Math.max(0, stdCap - stdSold - stdHeld);
+  const expectedProRemaining = Math.max(0, proCap - proSold - proHeld);
 
   const hasDrift =
     config.freeSeatsRemaining !== expectedFreeRemaining ||
     config.standardEbRemaining !== expectedStdRemaining ||
     config.proEbRemaining !== expectedProRemaining;
 
-  const validationError =
-    stdEarly >= stdReg
+  const validationError = [stdEarly, stdReg, proEarly, proReg].some(
+    (p) => !Number.isFinite(p) || p < 100,
+  )
+    ? "All paid pass prices must be at least ₦100 (Paystack minimum)."
+    : stdEarly >= stdReg
       ? "Standard early-bird price must be strictly lower than Standard regular price."
       : proEarly >= proReg
         ? "Pro early-bird price must be strictly lower than Pro regular price."
-        : freeCap < freeUsed
-          ? `Free cap cannot be lower than already-claimed seats (${freeUsed}).`
-          : stdCap < stdUsed
-            ? `Standard cap cannot be lower than sold seats (${stdUsed}).`
-            : proCap < proUsed
-              ? `Pro cap cannot be lower than sold seats (${proUsed}).`
-              : "";
+        : proEarly <= stdEarly || proReg <= stdReg
+          ? "Pro prices must be strictly higher than Standard prices."
+          : freeCap < freeSold
+            ? `Free cap cannot be lower than claimed seats (${freeSold}).`
+            : stdCap < stdSold + stdHeld
+              ? `Standard cap cannot be lower than sold + held (${stdSold + stdHeld}).`
+              : proCap < proSold + proHeld
+                ? `Pro cap cannot be lower than sold + held (${proSold + proHeld}).`
+                : "";
 
-  function savePricing() {
+  const hasLowFeeNote = [stdEarly, stdReg, proEarly, proReg].some((p) => p < 2500);
+
+  // Price diff preview lines
+  const priceDiffs = [
+    {
+      label: "Standard Early Bird",
+      before: config.standardEarlyPrice ?? PRICES.standard.early,
+      after: stdEarly,
+    },
+    {
+      label: "Standard Regular",
+      before: config.standardRegularPrice ?? PRICES.standard.regular,
+      after: stdReg,
+    },
+    {
+      label: "Pro Early Bird",
+      before: config.proEarlyPrice ?? PRICES.pro.early,
+      after: proEarly,
+    },
+    {
+      label: "Pro Regular",
+      before: config.proRegularPrice ?? PRICES.pro.regular,
+      after: proReg,
+    },
+    { label: "Free Cap", before: config.freeCap ?? SEAT_CAPS.free, after: freeCap, isCount: true },
+    { label: "Standard Cap", before: config.standardCap ?? SEAT_CAPS.standard, after: stdCap, isCount: true },
+    { label: "Pro Cap", before: config.proCap ?? SEAT_CAPS.pro, after: proCap, isCount: true },
+  ].filter((d) => d.before !== d.after);
+
+  async function commitPricingSave(reason: string) {
+    await admin.savePricingServer({
+      standardEarlyPrice: stdEarly,
+      standardRegularPrice: stdReg,
+      proEarlyPrice: proEarly,
+      proRegularPrice: proReg,
+      freeCap,
+      standardCap: stdCap,
+      proCap: proCap,
+      earlyBirdHours: ebHours,
+      earlyBirdAudience: ebAudience,
+      earlyBirdStartsAt: ebStartsAt ? new Date(ebStartsAt).toISOString() : "",
+      earlyBirdEndsAt: ebEndsAt ? new Date(ebEndsAt).toISOString() : "",
+      upgradeRule,
+      reason,
+    });
+  }
+
+  function handleSavePricingClick() {
     if (!canEdit || validationError) return;
+    const isLiveMoneyPhase = config.phase === "open" || config.phase === "live";
+
+    if (isLiveMoneyPhase) {
+      onRequestConfirm({
+        level: 2,
+        title: "Update Live Ticket Pricing & Caps",
+        summary: `Ticket sales are live (${config.phase.toUpperCase()}). Saving updates Paystack checkout calculations immediately.`,
+        details:
+          priceDiffs.length > 0 ? (
+            <div className="space-y-1 font-space-mono text-[12px]">
+              {priceDiffs.map((d) => (
+                <div key={d.label} className="flex justify-between">
+                  <span>{d.label}</span>
+                  <strong>
+                    {d.isCount ? d.before : naira(d.before)} → {d.isCount ? d.after : naira(d.after)}
+                  </strong>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <span className="font-space-mono text-[12px]">
+              Updates early-bird window / upgrade rule configuration.
+            </span>
+          ),
+        requireReason: true,
+        minReasonLength: 5,
+        defaultReason: "Updated live pricing / early-bird / upgrade rules",
+        onConfirm: async (reason) => {
+          await commitPricingSave(reason);
+        },
+      });
+    } else {
+      void commitPricingSave("Updated pricing & seat configuration during waitlist");
+    }
+  }
+
+  function extendEarlyBird24h() {
+    const base = ebEndsAt ? new Date(ebEndsAt).getTime() : Date.now();
+    const next = new Date(Math.max(Date.now(), base) + 24 * 3600_000);
+    setEbEndsAt(toLocalInputValue(next.toISOString()));
+    setEbHours((h) => h + 24);
+  }
+
+  function endEarlyBirdNow() {
+    setEbEndsAt(toLocalInputValue(new Date().toISOString()));
+  }
+
+  async function applyCounterAdjustment() {
+    if (!canAdjust || adjDelta === 0 || adjReason.trim().length < 20) return;
+    const res = await admin.adjustCounterServer(adjKey, adjDelta, adjReason.trim());
+    if (res.ok) {
+      setUndoBanner({
+        counterKey: adjKey,
+        revertDelta: -adjDelta,
+        message: `Adjusted ${adjKey} (${adjDelta > 0 ? `+${adjDelta}` : adjDelta})`,
+        expiresAt: Date.now() + 60_000,
+      });
+      setAdjDelta(0);
+      setAdjReason("");
+    }
+  }
+
+  async function runReconcileCheck() {
+    const r = await admin.reconcileCountersServer(false);
+    if (r.ok && r.report) {
+      setReconcileReport(r.report);
+    }
+  }
+
+  function confirmApplyReconcile() {
     onRequestConfirm({
-      level: 2,
-      title: "Update Ticket Pricing & Caps",
-      summary: `Standard: ${naira(stdEarly)} EB / ${naira(stdReg)} Reg (Cap ${stdCap}). Pro: ${naira(proEarly)} EB / ${naira(proReg)} Reg (Cap ${proCap}). Free cap: ${freeCap}.`,
-      requireReason: true,
-      defaultReason: "Updated ticket pricing & early-bird configuration",
-      onConfirm: async (reason) => {
-        await admin.updateSummitConfigAudited(
-          {
-            freeCap,
-            standardCap: stdCap,
-            proCap,
-            standardEarlyPrice: stdEarly,
-            standardRegularPrice: stdReg,
-            proEarlyPrice: proEarly,
-            proRegularPrice: proReg,
-            earlyBirdHours: ebHours,
-            earlyBirdAudience: ebAudience,
-          },
-          "update_pricing_caps",
-          reason,
-          config.version,
-        );
+      level: 3,
+      title: "Apply Counter Reconciliation",
+      summary:
+        "Overwrites stored remaining counters to match active registrations minus active pending checkout holds.",
+      typedWord: "APPLY",
+      requireReason: false,
+      confirmLabel: "Apply Reconciliation",
+      onConfirm: async () => {
+        const res = await admin.reconcileCountersServer(true, "APPLY");
+        if (res.ok && res.report) setReconcileReport(res.report);
       },
     });
   }
+
+  // Worked Upgrade Example
+  const workedUpgradeCharge =
+    upgradeRule === "full_pro"
+      ? proReg
+      : upgradeRule === "pro_minus_current_std"
+        ? Math.max(100, proReg - stdReg)
+        : Math.max(100, proReg - stdEarly);
+
+  const pricingHistory = useMemo(
+    () =>
+      auditLogs.filter(
+        (l) =>
+          l.action.includes("pricing") ||
+          l.action.includes("counter") ||
+          l.action.includes("reconcile") ||
+          l.action.includes("hold"),
+      ),
+    [auditLogs],
+  );
 
   return (
     <div className="space-y-6">
       <SectionHeader
         kicker="Console // Commercial"
-        title="Pricing, Early Bird & Seat Inventory"
-        subtitle="Changes affect server-side Paystack checkout calculations immediately. Audited per change."
+        title="Pricing, Early Bird, Holds & Seat Counters"
+        subtitle="Server Paystack calculations read these values live. Counter adjustment & reconciliation require Owner + 30m auth."
       />
 
-      {/* Pricing & Caps Table */}
-      <Card title="Ticket Tiers & Inventory" kicker={canEdit ? "Owner Editable" : "Finance View-Only"}>
+      {/* Top Summary Strip */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="border border-[#383838] bg-white p-3">
+          <p className="font-space-mono text-[12px] uppercase text-black/60">Standard EB Rem</p>
+          <p className="mt-1 font-jost text-[26px] font-medium text-[#6408cd]">
+            {config.standardEbRemaining}
+          </p>
+        </div>
+        <div className="border border-[#383838] bg-white p-3">
+          <p className="font-space-mono text-[12px] uppercase text-black/60">Pro EB Rem</p>
+          <p className="mt-1 font-jost text-[26px] font-medium text-[#6408cd]">
+            {config.proEbRemaining}
+          </p>
+        </div>
+        <div className="border border-[#383838] bg-white p-3">
+          <p className="font-space-mono text-[12px] uppercase text-black/60">Free Live Rem</p>
+          <p className="mt-1 font-jost text-[26px] font-medium text-black">
+            {config.freeSeatsRemaining}
+          </p>
+        </div>
+        <div className="border border-[#383838] bg-white p-3">
+          <p className="font-space-mono text-[12px] uppercase text-black/60">Active Holds</p>
+          <p className="mt-1 font-jost text-[26px] font-medium text-black">
+            {activeHoldOrders.length}
+          </p>
+        </div>
+      </div>
+
+      {/* Section A: Prices & Caps */}
+      <Card title="Section A // Ticket Prices & Seat Caps" kicker={canEdit ? "Owner Editable" : "Finance View-Only"}>
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left font-space-mono text-[12px]">
             <thead>
@@ -125,8 +331,9 @@ export function PricingSeatsScreen({
                 <th className="py-2 pr-3">Early Bird (₦)</th>
                 <th className="py-2 pr-3">Regular (₦)</th>
                 <th className="py-2 pr-3">Total Cap</th>
-                <th className="py-2 pr-3">Claimed</th>
-                <th className="py-2 pr-3">Remaining Counter</th>
+                <th className="py-2 pr-3">Sold</th>
+                <th className="py-2 pr-3">Held</th>
+                <th className="py-2">Remaining</th>
               </tr>
             </thead>
             <tbody>
@@ -137,150 +344,343 @@ export function PricingSeatsScreen({
                 <td className="py-2.5 pr-3">
                   <input
                     type="number"
-                    min={freeUsed}
+                    min={freeSold}
                     disabled={!canEdit}
                     value={freeCap}
                     onChange={(e) => setFreeCap(Number(e.target.value))}
                     className={`${ADMIN_INPUT} max-w-[110px]`}
                   />
                 </td>
-                <td className="py-2.5 pr-3">{freeUsed}</td>
-                <td className="py-2.5 pr-3 font-bold text-[#6408cd]">
-                  {config.freeSeatsRemaining}
-                </td>
+                <td className="py-2.5 pr-3">{freeSold}</td>
+                <td className="py-2.5 pr-3">0</td>
+                <td className="py-2.5 font-bold text-[#6408cd]">{config.freeSeatsRemaining}</td>
               </tr>
               <tr className="border-b border-black/10">
                 <td className="py-2.5 pr-3 font-bold">Standard</td>
                 <td className="py-2.5 pr-3">
                   <input
                     type="number"
-                    min={500}
+                    min={100}
                     disabled={!canEdit}
                     value={stdEarly}
                     onChange={(e) => setStdEarly(Number(e.target.value))}
                     className={`${ADMIN_INPUT} max-w-[120px]`}
                   />
+                  <span className="mt-0.5 block text-[11px] text-black/50">
+                    {(stdEarly * 100).toLocaleString()} kobo
+                  </span>
                 </td>
                 <td className="py-2.5 pr-3">
                   <input
                     type="number"
-                    min={500}
+                    min={100}
                     disabled={!canEdit}
                     value={stdReg}
                     onChange={(e) => setStdReg(Number(e.target.value))}
                     className={`${ADMIN_INPUT} max-w-[120px]`}
                   />
+                  <span className="mt-0.5 block text-[11px] text-black/50">
+                    {(stdReg * 100).toLocaleString()} kobo
+                  </span>
                 </td>
                 <td className="py-2.5 pr-3">
                   <input
                     type="number"
-                    min={stdUsed}
+                    min={stdSold + stdHeld}
                     disabled={!canEdit}
                     value={stdCap}
                     onChange={(e) => setStdCap(Number(e.target.value))}
                     className={`${ADMIN_INPUT} max-w-[110px]`}
                   />
                 </td>
-                <td className="py-2.5 pr-3">{stdUsed}</td>
-                <td className="py-2.5 pr-3 font-bold text-[#6408cd]">
-                  {config.standardEbRemaining}
-                </td>
+                <td className="py-2.5 pr-3">{stdSold}</td>
+                <td className="py-2.5 pr-3">{stdHeld}</td>
+                <td className="py-2.5 font-bold text-[#6408cd]">{config.standardEbRemaining}</td>
               </tr>
               <tr>
                 <td className="py-2.5 pr-3 font-bold">Pro</td>
                 <td className="py-2.5 pr-3">
                   <input
                     type="number"
-                    min={1000}
+                    min={100}
                     disabled={!canEdit}
                     value={proEarly}
                     onChange={(e) => setProEarly(Number(e.target.value))}
                     className={`${ADMIN_INPUT} max-w-[120px]`}
                   />
+                  <span className="mt-0.5 block text-[11px] text-black/50">
+                    {(proEarly * 100).toLocaleString()} kobo
+                  </span>
                 </td>
                 <td className="py-2.5 pr-3">
                   <input
                     type="number"
-                    min={1000}
+                    min={100}
                     disabled={!canEdit}
                     value={proReg}
                     onChange={(e) => setProReg(Number(e.target.value))}
                     className={`${ADMIN_INPUT} max-w-[120px]`}
                   />
+                  <span className="mt-0.5 block text-[11px] text-black/50">
+                    {(proReg * 100).toLocaleString()} kobo
+                  </span>
                 </td>
                 <td className="py-2.5 pr-3">
                   <input
                     type="number"
-                    min={proUsed}
+                    min={proSold + proHeld}
                     disabled={!canEdit}
                     value={proCap}
                     onChange={(e) => setProCap(Number(e.target.value))}
                     className={`${ADMIN_INPUT} max-w-[110px]`}
                   />
                 </td>
-                <td className="py-2.5 pr-3">{proUsed}</td>
-                <td className="py-2.5 pr-3 font-bold text-[#6408cd]">
-                  {config.proEbRemaining}
-                </td>
+                <td className="py-2.5 pr-3">{proSold}</td>
+                <td className="py-2.5 pr-3">{proHeld}</td>
+                <td className="py-2.5 font-bold text-[#6408cd]">{config.proEbRemaining}</td>
               </tr>
             </tbody>
           </table>
         </div>
 
-        <div className="mt-4 grid gap-3 border-t border-black/15 pt-4 sm:grid-cols-2">
-          <label className="block">
-            <span className="font-space-mono text-[12px] uppercase text-black/70">
-              Early-bird window (hours)
-            </span>
-            <input
-              type="number"
-              min={1}
-              max={720}
-              disabled={!canEdit}
-              value={ebHours}
-              onChange={(e) => setEbHours(Number(e.target.value))}
-              className={`${ADMIN_INPUT} mt-1`}
-            />
-          </label>
-          <label className="block">
-            <span className="font-space-mono text-[12px] uppercase text-black/70">
-              Early-bird audience
-            </span>
-            <select
-              disabled={!canEdit}
-              value={ebAudience}
-              onChange={(e) => setEbAudience(e.target.value)}
-              className={`${ADMIN_INPUT} mt-1`}
-            >
-              <option value="waitlist_only">Waitlist members only</option>
-              <option value="all_visitors">All visitors</option>
-            </select>
-          </label>
-        </div>
+        {hasLowFeeNote ? (
+          <p className="mt-3 border border-[#6408cd]/30 bg-[#f4ebff] px-3 py-2 font-space-mono text-[12px] text-[#6408cd]">
+            Note: Paystack waives the ₦100 flat settlement fee on transactions below ₦2,500.
+          </p>
+        ) : null}
 
         {validationError ? (
           <p className="mt-3 border border-red-600 bg-red-50 px-3 py-2 font-space-mono text-[12px] text-red-800">
             {validationError}
           </p>
         ) : null}
-
-        {canEdit ? (
-          <div className="mt-4 flex justify-end">
-            <button
-              type="button"
-              disabled={Boolean(validationError)}
-              onClick={savePricing}
-              className={ADMIN_BTN_PRIMARY}
-            >
-              Preview & Save Pricing Changes
-            </button>
-          </div>
-        ) : null}
       </Card>
 
-      {/* Owner Counter Adjuster + Reconciliation */}
+      {/* Section B & Section C side-by-side */}
       <div className="grid gap-4 lg:grid-cols-2">
-        <Card title="Counter Adjustment Tool" kicker="Owner Only">
+        {/* Section B: Early Bird Window */}
+        <Card title="Section B // Early-Bird Window" kicker="Schedule & Audience">
+          <div className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block">
+                <span className="font-space-mono text-[12px] uppercase text-black/70">
+                  Window Starts
+                </span>
+                <input
+                  type="datetime-local"
+                  disabled={!canEdit}
+                  value={ebStartsAt}
+                  onChange={(e) => setEbStartsAt(e.target.value)}
+                  className={`${ADMIN_INPUT} mt-1`}
+                />
+              </label>
+              <label className="block">
+                <span className="font-space-mono text-[12px] uppercase text-black/70">
+                  Window Ends
+                </span>
+                <input
+                  type="datetime-local"
+                  disabled={!canEdit}
+                  value={ebEndsAt}
+                  onChange={(e) => setEbEndsAt(e.target.value)}
+                  className={`${ADMIN_INPUT} mt-1`}
+                />
+              </label>
+            </div>
+            <p className="font-space-mono text-[12px] text-black/65">
+              Ends: {formatMultiTzTimestamp(ebEndsAt)}
+            </p>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block">
+                <span className="font-space-mono text-[12px] uppercase text-black/70">
+                  Duration (hours)
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  max={720}
+                  disabled={!canEdit}
+                  value={ebHours}
+                  onChange={(e) => setEbHours(Number(e.target.value))}
+                  className={`${ADMIN_INPUT} mt-1`}
+                />
+              </label>
+              <label className="block">
+                <span className="font-space-mono text-[12px] uppercase text-black/70">
+                  Audience
+                </span>
+                <select
+                  disabled={!canEdit}
+                  value={ebAudience}
+                  onChange={(e) => setEbAudience(e.target.value)}
+                  className={`${ADMIN_INPUT} mt-1`}
+                >
+                  <option value="waitlist_only">Waitlist members only</option>
+                  <option value="all_visitors">All visitors</option>
+                </select>
+              </label>
+            </div>
+
+            {canEdit ? (
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={extendEarlyBird24h} className={ADMIN_BTN_OUTLINE}>
+                  Extend +24h
+                </button>
+                <button type="button" onClick={endEarlyBirdNow} className={ADMIN_BTN_OUTLINE}>
+                  End early bird now
+                </button>
+              </div>
+            ) : null}
+
+            <div className="border-t border-black/10 pt-3 font-space-mono text-[12px] text-black/80">
+              <p>
+                Waitlisted visitor sees:{" "}
+                <strong>
+                  {naira(stdEarly)} / {naira(proEarly)}
+                </strong>
+              </p>
+              <p>
+                Public visitor sees:{" "}
+                <strong>
+                  {ebAudience === "all_visitors"
+                    ? `${naira(stdEarly)} / ${naira(proEarly)}`
+                    : `${naira(stdReg)} / ${naira(proReg)}`}
+                </strong>
+              </p>
+            </div>
+          </div>
+        </Card>
+
+        {/* Section C: Upgrade Rule */}
+        <Card title="Section C // Standard -> Pro Upgrade Rule" kicker="Server Checkout Calculation">
+          <div className="space-y-2.5">
+            {(
+              [
+                {
+                  id: "pro_minus_paid" as const,
+                  title: "Pro price minus amount already paid",
+                  desc: "Waitlisted Standard early-bird holder pays the exact difference to current Pro.",
+                },
+                {
+                  id: "pro_minus_current_std" as const,
+                  title: "Pro price minus current Standard price",
+                  desc: "Credits the current Standard tier price rather than the historical paid amount.",
+                },
+                {
+                  id: "full_pro" as const,
+                  title: "Full Pro price",
+                  desc: "Charges full current Pro price with no prior-payment credit.",
+                },
+              ]
+            ).map((opt) => (
+              <label
+                key={opt.id}
+                className={`flex cursor-pointer items-start gap-2.5 border p-3 ${
+                  upgradeRule === opt.id ? "border-[#6408cd] bg-[#f4ebff]" : "border-black/15"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="upgradeRule"
+                  disabled={!canEdit}
+                  checked={upgradeRule === opt.id}
+                  onChange={() => setUpgradeRule(opt.id)}
+                  className="mt-0.5 size-4 accent-[#6408cd]"
+                />
+                <div>
+                  <p className="font-space-grotesk text-[14px] font-bold">{opt.title}</p>
+                  <p className="font-switzer text-[13px] text-black/70">{opt.desc}</p>
+                </div>
+              </label>
+            ))}
+
+            <div className="border border-black/15 bg-[#f8f8f8] p-3 font-space-mono text-[12px]">
+              <span className="text-black/65">Worked example: </span>
+              Attendee paid {naira(stdEarly)} (Standard EB) and upgrades to Pro ({naira(proReg)}) →
+              charged <strong>{naira(workedUpgradeCharge)}</strong>.
+            </div>
+          </div>
+
+          {canEdit ? (
+            <div className="mt-4 flex justify-end border-t border-black/15 pt-4">
+              <button
+                type="button"
+                disabled={Boolean(validationError)}
+                onClick={handleSavePricingClick}
+                className={ADMIN_BTN_PRIMARY}
+              >
+                {config.phase === "open" || config.phase === "live"
+                  ? "Preview & Confirm Pricing Changes"
+                  : "Save Pricing & Rules"}
+              </button>
+            </div>
+          ) : null}
+        </Card>
+      </div>
+
+      {/* Section D: Active Holds, Counter Adjuster & Reconcile */}
+      <Card
+        title="Section D // Active Checkout Holds"
+        kicker={`${activeHoldOrders.length} Pending Hold(s)`}
+      >
+        {activeHoldOrders.length === 0 ? (
+          <p className="font-switzer text-[14px] text-black/65">No active seat holds right now.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left font-space-mono text-[12px]">
+              <thead>
+                <tr className="border-b border-black/20 text-black/65">
+                  <th className="py-2 pr-3">Reference</th>
+                  <th className="py-2 pr-3">Email</th>
+                  <th className="py-2 pr-3">Tier</th>
+                  <th className="py-2 pr-3">Expires In</th>
+                  <th className="py-2">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {activeHoldOrders.map((o) => {
+                  const expMs = o.holdExpiresAt
+                    ? Date.parse(o.holdExpiresAt)
+                    : Date.now() + 15 * 60_000;
+                  const remSec = Math.max(0, Math.floor((expMs - nowMs) / 1000));
+                  const mm = String(Math.floor(remSec / 60)).padStart(2, "0");
+                  const ss = String(remSec % 60).padStart(2, "0");
+                  return (
+                    <tr key={o.id} className="border-b border-black/10">
+                      <td className="py-2 pr-3 font-bold">{o.reference}</td>
+                      <td className="py-2 pr-3">{o.email}</td>
+                      <td className="py-2 pr-3 uppercase">{o.tier}</td>
+                      <td className="py-2 pr-3">
+                        <StatusPill tone={remSec < 120 ? "red" : "amber"}>
+                          {mm}:{ss}
+                        </StatusPill>
+                      </td>
+                      <td className="py-2">
+                        {canAdjust ? (
+                          <button
+                            type="button"
+                            onClick={() => void admin.releaseHoldServer(o.id)}
+                            className="cursor-pointer font-space-mono text-[12px] text-[#6408cd] underline"
+                          >
+                            Release hold
+                          </button>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        {/* Owner Counter Adjuster */}
+        <Card title="Counter Adjustment Tool" kicker="Owner Only · Min 20-char Reason">
           <div className="space-y-3">
             <label className="block">
               <span className="font-space-mono text-[12px] uppercase text-black/70">Counter</span>
@@ -323,29 +723,28 @@ export function PricingSeatsScreen({
             </label>
 
             <label className="block">
-              <span className="font-space-mono text-[12px] uppercase text-black/70">
-                Required Audit Reason
-              </span>
+              <div className="flex justify-between">
+                <span className="font-space-mono text-[12px] uppercase text-black/70">
+                  Audit Reason (min 20 chars)
+                </span>
+                <span className="font-space-mono text-[12px] text-black/60">
+                  {adjReason.trim().length} / 20+
+                </span>
+              </div>
               <input
                 type="text"
                 disabled={!canAdjust}
                 value={adjReason}
                 onChange={(e) => setAdjReason(e.target.value)}
-                placeholder="e.g., Released 10 held sponsor free seats"
+                placeholder="e.g., Released 10 held sponsor seats back to general early bird"
                 className={`${ADMIN_INPUT} mt-1`}
               />
             </label>
 
             <button
               type="button"
-              disabled={!canAdjust || adjDelta === 0 || adjReason.trim().length < 3}
-              onClick={async () => {
-                const ok = await admin.adjustCounterOwner(adjKey, adjDelta, adjReason);
-                if (ok) {
-                  setAdjDelta(0);
-                  setAdjReason("");
-                }
-              }}
+              disabled={!canAdjust || adjDelta === 0 || adjReason.trim().length < 20}
+              onClick={() => void applyCounterAdjustment()}
               className={ADMIN_BTN_PRIMARY}
             >
               Apply Counter Adjustment
@@ -353,87 +752,153 @@ export function PricingSeatsScreen({
           </div>
         </Card>
 
+        {/* Reconciliation */}
         <Card
           title="Counter Reconciliation"
-          kicker="Orders vs Atomic Counters"
+          kicker="Expected vs Stored vs Drift"
           right={
             <StatusPill tone={hasDrift ? "amber" : "green"}>
               {hasDrift ? "Drift detected" : "Balanced"}
             </StatusPill>
           }
         >
-          <p className="font-switzer text-[13px] text-black/75">
-            Compares active registrations against remaining counter totals ({heldOrders} pending checkout(s)).
-          </p>
-          <dl className="mt-3 space-y-2 border-t border-black/10 pt-3 font-space-mono text-[12px]">
-            <div className="flex justify-between">
-              <dt>Free Live (Stored / Expected)</dt>
-              <dd className="font-bold">
-                {config.freeSeatsRemaining} / {expectedFreeRemaining}
-              </dd>
-            </div>
-            <div className="flex justify-between">
-              <dt>Standard EB (Stored / Expected)</dt>
-              <dd className="font-bold">
-                {config.standardEbRemaining} / {expectedStdRemaining}
-              </dd>
-            </div>
-            <div className="flex justify-between">
-              <dt>Pro EB (Stored / Expected)</dt>
-              <dd className="font-bold">
-                {config.proEbRemaining} / {expectedProRemaining}
-              </dd>
-            </div>
-          </dl>
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left font-space-mono text-[12px]">
+              <thead>
+                <tr className="border-b border-black/15 text-black/60">
+                  <th className="py-1.5 pr-2">Tier</th>
+                  <th className="py-1.5 pr-2">Expected</th>
+                  <th className="py-1.5 pr-2">Stored</th>
+                  <th className="py-1.5">Drift</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(
+                  reconcileReport || [
+                    {
+                      key: "freeSeatsRemaining",
+                      label: "Free Live",
+                      expected: expectedFreeRemaining,
+                      stored: config.freeSeatsRemaining,
+                      drift: config.freeSeatsRemaining - expectedFreeRemaining,
+                    },
+                    {
+                      key: "standardEbRemaining",
+                      label: "Standard EB",
+                      expected: expectedStdRemaining,
+                      stored: config.standardEbRemaining,
+                      drift: config.standardEbRemaining - expectedStdRemaining,
+                    },
+                    {
+                      key: "proEbRemaining",
+                      label: "Pro EB",
+                      expected: expectedProRemaining,
+                      stored: config.proEbRemaining,
+                      drift: config.proEbRemaining - expectedProRemaining,
+                    },
+                  ]
+                ).map((row) => (
+                  <tr key={row.key} className="border-b border-black/10">
+                    <td className="py-2 pr-2 font-bold">{row.label}</td>
+                    <td className="py-2 pr-2">{row.expected}</td>
+                    <td className="py-2 pr-2">{row.stored}</td>
+                    <td
+                      className={`py-2 font-bold ${
+                        row.drift !== 0 ? "text-red-700" : "text-emerald-800"
+                      }`}
+                    >
+                      {row.drift > 0 ? `+${row.drift}` : row.drift}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
           {canAdjust ? (
-            <button
-              type="button"
-              onClick={() => admin.reconcileCounters()}
-              className={`${ADMIN_BTN_OUTLINE} mt-4 w-full`}
-            >
-              One-Click Reconcile Counters
-            </button>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void runReconcileCheck()}
+                className={ADMIN_BTN_OUTLINE}
+              >
+                Check Server Drift
+              </button>
+              <button
+                type="button"
+                onClick={confirmApplyReconcile}
+                className={ADMIN_BTN_PRIMARY}
+              >
+                Apply Reconciliation Fix
+              </button>
+            </div>
           ) : null}
         </Card>
       </div>
 
-      {/* Adjustment History */}
-      <Card title="Counter Adjustment History" kicker="Immutable Ledger">
-        {counterAdjustments.length === 0 ? (
-          <p className="font-switzer text-[14px] text-black/65">No manual counter adjustments logged.</p>
+      {/* Section E: Pricing & Counter Change History */}
+      <Card title="Section E // Pricing & Counter Change History" kicker="Immutable Ledger">
+        {counterAdjustments.length === 0 && pricingHistory.length === 0 ? (
+          <p className="font-switzer text-[14px] text-black/65">
+            No pricing or counter adjustments logged yet.
+          </p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left font-space-mono text-[12px]">
               <thead>
                 <tr className="border-b border-black/20 text-black/65">
                   <th className="py-2 pr-3">When</th>
-                  <th className="py-2 pr-3">Counter</th>
-                  <th className="py-2 pr-3">Delta</th>
-                  <th className="py-2 pr-3">Prev → Next</th>
+                  <th className="py-2 pr-3">Action / Counter</th>
+                  <th className="py-2 pr-3">Change</th>
                   <th className="py-2 pr-3">Actor</th>
-                  <th className="py-2 pr-3">Reason</th>
+                  <th className="py-2">Reason</th>
                 </tr>
               </thead>
               <tbody>
                 {counterAdjustments.map((adj) => (
                   <tr key={adj.id} className="border-b border-black/10">
                     <td className="py-2 pr-3">{formatWatTimestamp(adj.createdAt)}</td>
-                    <td className="py-2 pr-3">{adj.counterKey}</td>
-                    <td className="py-2 pr-3 font-bold">
-                      {adj.delta > 0 ? `+${adj.delta}` : adj.delta}
-                    </td>
+                    <td className="py-2 pr-3 font-bold">{adj.counterKey}</td>
                     <td className="py-2 pr-3">
-                      {adj.previousValue} → {adj.nextValue}
+                      {adj.previousValue} → {adj.nextValue} ({adj.delta > 0 ? `+${adj.delta}` : adj.delta})
                     </td>
                     <td className="py-2 pr-3">{adj.actorEmail}</td>
-                    <td className="py-2 pr-3 font-switzer text-[13px]">{adj.reason}</td>
+                    <td className="py-2 font-switzer text-[13px]">{adj.reason}</td>
                   </tr>
                 ))}
+                {pricingHistory
+                  .filter((l) => !l.action.startsWith("adjust_counter"))
+                  .slice(0, 15)
+                  .map((log) => (
+                    <tr key={log.id} className="border-b border-black/10">
+                      <td className="py-2 pr-3">{formatWatTimestamp(log.createdAt)}</td>
+                      <td className="py-2 pr-3 font-bold text-[#6408cd]">{log.action}</td>
+                      <td className="py-2 pr-3">Config updated</td>
+                      <td className="py-2 pr-3">{log.actorEmail}</td>
+                      <td className="py-2 font-switzer text-[13px]">{log.reason}</td>
+                    </tr>
+                  ))}
               </tbody>
             </table>
           </div>
         )}
       </Card>
+
+      {undoBanner ? (
+        <UndoToast
+          message={undoBanner.message}
+          secondsLeft={Math.max(1, Math.ceil((undoBanner.expiresAt - nowMs) / 1000))}
+          onDismiss={() => setUndoBanner(null)}
+          onUndo={async () => {
+            await admin.adjustCounterServer(
+              undoBanner.counterKey,
+              undoBanner.revertDelta,
+              "Undo recent counter adjustment within 60s window",
+            );
+            setUndoBanner(null);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

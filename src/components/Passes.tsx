@@ -70,14 +70,14 @@ const TIERS: {
 export function Passes() {
   const store = useSummit();
   const { run, open } = useFlow();
-  const { phase, freeSeatsRemaining, attendee, studios, refundCutoff, topicsReleased } = store;
+  const { phase, freeSeatsRemaining, attendee, studios, refundCutoff, topicsReleased, seatCaps, configFlags } = store;
 
   const freeSoldOut = freeSeatsRemaining === 0;
-  const standardFrom = store.priceFor("standard")?.amount ?? PRICES.standard.regular;
+  const standardFrom = store.priceFor("standard")?.amount ?? store.regularPriceFor("standard");
   const approvedStudios = studios.filter((s) => s.approved);
   const sectionNum = topicsReleased ? "03" : "02";
 
-  // In Phase 4 (after), show post-summit vault passes (Standard ₦3,500, Pro ₦10,000) cleanly
+  // In Phase 4 (after), show post-summit vault passes (Standard, Pro) cleanly
   const displayedTiers = phase === "after" ? TIERS.filter((t) => t.id !== "free") : TIERS;
 
   return (
@@ -109,7 +109,7 @@ export function Passes() {
           const paidTier = tier.id === "free" ? null : (tier.id as PaidTier);
           const price = paidTier ? store.priceFor(paidTier) : null;
           const seatsLeft = paidTier ? store.earlySeatsLeft(paidTier) : 0;
-          const seatsCap = paidTier ? SEAT_CAPS[paidTier] : SEAT_CAPS.free;
+          const seatsCap = paidTier ? seatCaps[paidTier] : seatCaps.free;
           const owned =
             paidTier === "standard"
               ? attendee.status === "paid_standard" || attendee.status === "paid_pro"
@@ -149,8 +149,8 @@ export function Passes() {
                       </div>
                       <p className="mt-1.5 font-space-mono text-[12px] uppercase tracking-[-0.18px] text-black/70">
                         {freeSoldOut
-                          ? "All 100 free spots claimed"
-                          : `${nat(freeSeatsRemaining)} of ${SEAT_CAPS.free} spots left`}
+                          ? `All ${seatCaps.free} free spots claimed`
+                          : `${nat(freeSeatsRemaining)} of ${seatCaps.free} spots left`}
                       </p>
                     </>
                   ) : price ? (
@@ -165,7 +165,7 @@ export function Passes() {
                           </span>
                         ) : price.earlyBird ? (
                           <span className="font-space-mono text-[13px] text-black/55 line-through">
-                            {naira(PRICES[paidTier!].regular)}
+                            {naira(store.regularPriceFor(paidTier!))}
                           </span>
                         ) : null}
                       </div>
@@ -312,7 +312,7 @@ function PassCta({
   onCheckout: (tier: PaidTier) => void;
   onPortal: () => void;
 }) {
-  const { phase } = useSummit();
+  const { phase, configFlags, seatCaps } = useSummit();
 
   if (owned) {
     return (
@@ -324,22 +324,33 @@ function PassCta({
 
   if (phase === "waitlist") {
     return (
-      <Button onClick={onWaitlist} className="w-full">
-        Join the waitlist
+      <Button onClick={onWaitlist} disabled={!configFlags.waitlistEnabled} className="w-full">
+        {configFlags.waitlistEnabled ? "Join the waitlist" : "Waitlist paused"}
       </Button>
     );
   }
 
   if (tier === "free") {
+    if (!configFlags.freeRegistrationEnabled) {
+      return (
+        <Button disabled variant="outline" className="w-full">
+          Free registration paused
+        </Button>
+      );
+    }
     if (freeSoldOut) {
       return (
         <div>
           <p className="mb-3 font-switzer text-[14px] leading-[1.4] tracking-[-0.28px] text-black/75">
-            All 100 free spots are taken. A Standard pass gets you into the interactive room, with
+            All {seatCaps.free} free spots are taken. A Standard pass gets you into the interactive room, with
             replays and a certificate, from {priceLabel}.
           </p>
-          <Button onClick={() => onCheckout("standard")} className="w-full">
-            Get Standard — {priceLabel}
+          <Button
+            onClick={() => onCheckout("standard")}
+            disabled={!configFlags.paymentsEnabled}
+            className="w-full"
+          >
+            {configFlags.paymentsEnabled ? `Get Standard — ${priceLabel}` : "Ticket sales paused"}
           </Button>
         </div>
       );
@@ -352,6 +363,14 @@ function PassCta({
   }
 
   const paidTier = tier as PaidTier;
+  if (!configFlags.paymentsEnabled) {
+    return (
+      <Button disabled variant="outline" className="w-full">
+        Ticket sales paused
+      </Button>
+    );
+  }
+
   return (
     <Button
       onClick={() => onCheckout(paidTier)}

@@ -106,7 +106,7 @@ export const ADMIN_NAV: NavItemDef[] = [
   { key: "content", label: "Content", shortLabel: "CMS", requiredCap: "content_edit" },
   { key: "programme", label: "Programme", shortLabel: "Prog", requiredCap: "programme_view" },
   { key: "sponsors", label: "Sponsors", shortLabel: "Spon", requiredCap: "sponsors_public" },
-  { key: "attendees", label: "Attendees", shortLabel: "Peeps", requiredCap: "attendees_view" },
+  { key: "attendees", label: "Attendees", shortLabel: "Attend", requiredCap: "attendees_view" },
   { key: "orders", label: "Orders", shortLabel: "Orders", requiredCap: "orders_view" },
   { key: "links", label: "Links", shortLabel: "Links", requiredCap: "links_vault" },
   { key: "email", label: "Email", shortLabel: "Email", requiredCap: "email_resend_access" },
@@ -119,19 +119,32 @@ export const ADMIN_NAV: NavItemDef[] = [
 export function canAccessNav(role: AdminRoleName | null, key: AdminNavKey): boolean {
   if (!role) return false;
   if (key === "email") {
-    return can(role, "email_templates") || can(role, "email_resend_access") || can(role, "email_send_segment");
+    return (
+      can(role, "email_templates") ||
+      can(role, "email_resend_access") ||
+      can(role, "email_send_segment")
+    );
   }
   if (key === "phase") {
     return can(role, "phase_control") || can(role, "kill_switches");
+  }
+  if (key === "settings") {
+    return can(role, "roles_settings") || role === "finance";
   }
   const item = ADMIN_NAV.find((i) => i.key === key);
   return item ? can(role, item.requiredCap) : false;
 }
 
-/** Lint helpers mandated by Document 7B Section 4.4 */
+export interface ContentLintIssue {
+  severity: "blocker" | "warning" | "info";
+  scope: string;
+  rule: string;
+  message: string;
+}
+
+/** Lint helpers mandated by Document 7B Section 4.4 & Part 2 Screen 4 */
 export function findBracketPlaceholders(text: string): string[] {
   const matches = text.match(/\[[A-Z0-9_\s-]{2,}\]/g) || [];
-  // Allow literal brand "[CTRL]" only
   return matches.filter((m) => m !== "[CTRL]");
 }
 
@@ -143,9 +156,187 @@ export function findUnknownPlaceholders(text: string, allowed: string[]): string
 
 export function hasWaitlistPriceLeak(section: string, variantKey: string, text: string): boolean {
   const isWaitlistScope =
-    variantKey.includes("waitlist") || section === "waitlist_hero" || section === "statusBar_waitlist";
+    variantKey.startsWith("waitlist") ||
+    variantKey.includes("_waitlist") ||
+    section === "waitlist_hero" ||
+    section === "statusBar_waitlist";
   if (!isWaitlistScope) return false;
   return /₦|\bNGN\b|\b2,?500\b|\b3,?500\b|\b7,?500\b|\b10,?000\b/i.test(text);
+}
+
+export function runContentLint(params: {
+  key: string;
+  section: string;
+  draftValue: string;
+  draftVariants?: Record<string, string>;
+  allowedPlaceholders?: string[];
+  charLimit?: number;
+  allBlocks?: { key: string; draftValue: string; draftVariants?: Record<string, string> }[];
+}): ContentLintIssue[] {
+  const {
+    key,
+    section,
+    draftValue,
+    draftVariants = {},
+    allowedPlaceholders = [],
+    charLimit = 200,
+    allBlocks = [],
+  } = params;
+  const issues: ContentLintIssue[] = [];
+  const entries: [string, string][] = [["default", draftValue || ""], ...Object.entries(draftVariants)];
+
+  for (const [vKey, raw] of entries) {
+    const text = String(raw || "");
+    const scope = vKey === "default" ? "Main / global.default" : vKey;
+
+    // 1. Waitlist price leak
+    if (hasWaitlistPriceLeak(section, vKey === "default" ? key : `${key}_${vKey}`, text)) {
+      issues.push({
+        severity: "blocker",
+        scope,
+        rule: "waitlist_price_leak",
+        message: "Waitlist copy cannot contain currency symbols or ticket prices (₦ / NGN / amounts).",
+      });
+    }
+
+    // 2. Unreplaced [BRACKETS]
+    const brackets = findBracketPlaceholders(text);
+    if (brackets.length > 0) {
+      issues.push({
+        severity: "blocker",
+        scope,
+        rule: "unreplaced_brackets",
+        message: `Unreplaced [BRACKET] placeholders found: ${brackets.join(", ")}`,
+      });
+    }
+
+    // 3. Unclosed '{' or '}'
+    const openCount = (text.match(/\{/g) || []).length;
+    const closeCount = (text.match(/\}/g) || []).length;
+    if (openCount !== closeCount) {
+      issues.push({
+        severity: "blocker",
+        scope,
+        rule: "unclosed_brace",
+        message: "Unclosed placeholder brace '{' or '}'.",
+      });
+    }
+
+    // 4. Unknown {placeholder}
+    const unknown = findUnknownPlaceholders(text, allowedPlaceholders);
+    if (unknown.length > 0) {
+      issues.push({
+        severity: "blocker",
+        scope,
+        rule: "unknown_placeholder",
+        message: `Unknown placeholders: ${unknown.join(", ")} (Allowed: ${allowedPlaceholders.join(", ") || "none"})`,
+      });
+    }
+
+    // 5. Disallowed / non-HTTPS links in markdown
+    const linkMatches = [...text.matchAll(/\]\(([^)]+)\)/g)];
+    for (const m of linkMatches) {
+      const href = m[1].trim();
+      if (href.startsWith("/admin") || /^http:\/\//i.test(href) || /^javascript:/i.test(href)) {
+        issues.push({
+          severity: "blocker",
+          scope,
+          rule: "unsafe_link",
+          message: `Links must use HTTPS or mailto/public hash (found: ${href}).`,
+        });
+      }
+    }
+
+    // 6. Hard character limit on headlines / buttons
+    const isHeadlineOrCta = vKey === "default" || vKey.includes("headline") || vKey === "cta";
+    if (isHeadlineOrCta && charLimit && text.length > charLimit) {
+      issues.push({
+        severity: "blocker",
+        scope,
+        rule: "hard_char_limit",
+        message: `Exceeds hard character limit (${text.length} / ${charLimit} chars).`,
+      });
+    } else if (text.length > Math.max(charLimit, 420)) {
+      issues.push({
+        severity: "warning",
+        scope,
+        rule: "long_mobile_wrap",
+        message: `Copy is ${text.length} chars and may wrap heavily on 375px screens.`,
+      });
+    }
+
+    // 7. Avoid-list hype words
+    if (/\b(cutting-edge|world-class|disruptive|synergy|unlock your potential|revolutionary)\b/i.test(text)) {
+      issues.push({
+        severity: "warning",
+        scope,
+        rule: "avoid_list_words",
+        message: "Avoid-list marketing jargon found; keep copy direct and practical.",
+      });
+    }
+
+    // 8. Exclamation marks
+    if (text.includes("!")) {
+      issues.push({
+        severity: "warning",
+        scope,
+        rule: "exclamation_tone",
+        message: "Contains '!' — [CTRL] + BUILD tone avoids exclamation marks on landing copy.",
+      });
+    }
+
+    // 9. Founding session partner naming check
+    if (section === "partners" && /\b(exclusive\s+sponsor|main\s+sponsor|headline\s+sponsor)\b/i.test(text)) {
+      issues.push({
+        severity: "warning",
+        scope,
+        rule: "partner_terminology",
+        message: "Use 'Founding session partner' instead of sponsor exclusivity wording.",
+      });
+    }
+
+    // 10. Double spaces / trailing whitespace
+    if (/ {2,}/.test(text) || /[ \t]+$/m.test(text)) {
+      issues.push({
+        severity: "warning",
+        scope,
+        rule: "whitespace",
+        message: "Double spaces or trailing whitespace detected (click Clean spaces).",
+      });
+    }
+  }
+
+  // 11. Duplicate across blocks/variants info note
+  if (allBlocks.length > 0 && draftValue.trim().length > 15) {
+    const dup = allBlocks.find(
+      (b) => b.key !== key && b.draftValue.trim().toLowerCase() === draftValue.trim().toLowerCase(),
+    );
+    if (dup) {
+      issues.push({
+        severity: "info",
+        scope: "Main / global.default",
+        rule: "duplicate_copy",
+        message: `Identical headline copy also used in '${dup.key}'.`,
+      });
+    }
+  }
+
+  return issues;
+}
+
+export function cleanCopySpaces(text: string): string {
+  return text
+    .replace(/[ \t]+$/gm, "")
+    .replace(/ {2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export function stripRichTextPaste(raw: string): string {
+  return raw
+    .replace(/<[^>]*>/g, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\u00a0/g, " ");
 }
 
 export function maskEmail(email: string): string {
@@ -173,3 +364,135 @@ export function formatWatTimestamp(ts: unknown): string {
     hour12: false,
   }).format(date)} WAT`;
 }
+
+export function formatMultiTzTimestamp(rawIso?: string): string {
+  if (!rawIso) return "Not scheduled";
+  const d = new Date(rawIso);
+  if (Number.isNaN(d.getTime())) return "Invalid date";
+  const fmt = (tz: string) =>
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: tz,
+      day: "2-digit",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(d);
+  return `${fmt("Africa/Lagos")} WAT · ${fmt("Africa/Nairobi")} EAT · ${fmt("UTC")} GMT`;
+}
+
+export const EMAIL_ALLOWED_PLACEHOLDERS = [
+  "{displayName}",
+  "{email}",
+  "{tier}",
+  "{reference}",
+  "{refCode}",
+  "{referralCount}",
+  "{accessUrl}",
+  "{zoomPasscode}",
+  "{unsubscribeUrl}",
+];
+
+export function runEmailLint(params: {
+  key: string;
+  category: "transactional" | "marketing";
+  subject: string;
+  preheader?: string;
+  body: string;
+  phase: string;
+}): ContentLintIssue[] {
+  const { key, category, subject, preheader = "", body, phase } = params;
+  const issues: ContentLintIssue[] = [];
+
+  if (!subject.trim()) {
+    issues.push({
+      severity: "blocker",
+      scope: "Subject",
+      rule: "empty_subject",
+      message: "Email subject cannot be blank.",
+    });
+  } else if (subject.length > 70) {
+    issues.push({
+      severity: "blocker",
+      scope: "Subject",
+      rule: "subject_length",
+      message: `Subject exceeds 70 characters (${subject.length}/70).`,
+    });
+  }
+
+  if (preheader.length > 110) {
+    issues.push({
+      severity: "blocker",
+      scope: "Preheader",
+      rule: "preheader_length",
+      message: `Preheader exceeds 110 characters (${preheader.length}/110).`,
+    });
+  }
+
+  if (!body.trim()) {
+    issues.push({
+      severity: "blocker",
+      scope: "Body",
+      rule: "empty_body",
+      message: "Email body cannot be blank.",
+    });
+  }
+
+  const combined = `${subject}\n${preheader}\n${body}`;
+  const brackets = findBracketPlaceholders(combined);
+  if (brackets.length > 0) {
+    issues.push({
+      severity: "blocker",
+      scope: "Template",
+      rule: "unreplaced_brackets",
+      message: `Unreplaced [BRACKET] placeholders found: ${brackets.join(", ")}`,
+    });
+  }
+
+  const unknown = findUnknownPlaceholders(combined, EMAIL_ALLOWED_PLACEHOLDERS);
+  if (unknown.length > 0) {
+    issues.push({
+      severity: "blocker",
+      scope: "Template",
+      rule: "unknown_placeholder",
+      message: `Unknown placeholders found: ${unknown.join(", ")}`,
+    });
+  }
+
+  if (
+    phase === "waitlist" &&
+    (key === "waitlist_confirm" || key === "topics_released" || category === "marketing") &&
+    /₦|\bNGN\b|\b2,?500\b|\b3,?500\b|\b7,?500\b|\b10,?000\b/i.test(combined)
+  ) {
+    issues.push({
+      severity: "blocker",
+      scope: "Phase Guard",
+      rule: "waitlist_price_leak",
+      message: "Emails cannot include Naira prices before the registration Open phase.",
+    });
+  }
+
+  if (
+    category === "marketing" &&
+    !/unsubscribe|opt.?out/i.test(body)
+  ) {
+    issues.push({
+      severity: "warning",
+      scope: "Compliance",
+      rule: "marketing_unsubscribe_note",
+      message: "Marketing template has no unsubscribe line — server will auto-append unsubscribe footer on send.",
+    });
+  }
+
+  return issues;
+}
+
+export function normalizeStudioName(raw: string): string {
+  return String(raw || "")
+    .toLowerCase()
+    .replace(/[^\w\s]/g, " ")
+    .replace(/\b(ltd|limited|llc|inc|plc|studio|studios|architects|architect|associates|consult|consulting|group|partners|nigeria|kenya|ghana)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+

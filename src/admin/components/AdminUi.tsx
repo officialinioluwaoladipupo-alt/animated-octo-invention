@@ -1,6 +1,9 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 export const ADMIN_INPUT =
+  "w-full border border-[#383838] bg-white px-3 py-2 font-space-mono text-[13px] text-black outline-none transition-colors focus:border-[#6408cd]";
+
+export const ADMIN_TEXTAREA =
   "w-full border border-[#383838] bg-white px-3 py-2 font-space-mono text-[13px] text-black outline-none transition-colors focus:border-[#6408cd]";
 
 export const ADMIN_BTN_PRIMARY =
@@ -125,9 +128,11 @@ export interface ConfirmSpec {
   level: 2 | 3;
   title: string;
   summary: string;
+  details?: ReactNode;
   confirmLabel?: string;
   typedWord?: string;
   requireReason?: boolean;
+  minReasonLength?: number;
   defaultReason?: string;
   onConfirm: (reason: string) => Promise<void> | void;
 }
@@ -143,11 +148,17 @@ export function ConfirmModal({
   const [reason, setReason] = useState(spec?.defaultReason || "");
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    setTyped("");
+    setReason(spec?.defaultReason || "");
+  }, [spec]);
+
   if (!spec) return null;
 
   const needsWord = spec.level === 3 && Boolean(spec.typedWord);
   const wordOk = !needsWord || typed.trim() === spec.typedWord;
-  const reasonOk = !spec.requireReason || reason.trim().length >= 3;
+  const minLen = spec.minReasonLength ?? 3;
+  const reasonOk = !spec.requireReason || reason.trim().length >= minLen;
 
   async function submit() {
     if (!spec || !wordOk || !reasonOk) return;
@@ -164,7 +175,7 @@ export function ConfirmModal({
 
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]">
-      <div className="w-full max-w-[480px] border-2 border-black bg-white shadow-xl">
+      <div className="w-full max-w-[520px] border-2 border-black bg-white shadow-xl">
         <div
           className={`flex items-center justify-between border-b border-black px-5 py-3 ${
             spec.level === 3 ? "bg-red-50" : "bg-[#f4ebff]"
@@ -180,7 +191,8 @@ export function ConfirmModal({
           <button
             type="button"
             onClick={onClose}
-            className="font-space-mono text-[14px] text-black/70 hover:text-black"
+            aria-label="Close confirmation"
+            className="cursor-pointer font-space-mono text-[14px] text-black/70 hover:text-black"
           >
             ✕
           </button>
@@ -190,16 +202,29 @@ export function ConfirmModal({
           <h3 className="font-jost text-[22px] font-medium leading-snug text-black">{spec.title}</h3>
           <p className="font-switzer text-[14px] leading-relaxed text-black/80">{spec.summary}</p>
 
+          {spec.details ? (
+            <div className="border border-black/15 bg-[#f8f8f8] p-3 text-[13px]">{spec.details}</div>
+          ) : null}
+
           {spec.requireReason ? (
             <label className="block">
-              <span className="font-space-mono text-[12px] uppercase text-black/75">
-                Audit reason (logged permanently)
-              </span>
+              <div className="flex items-center justify-between">
+                <span className="font-space-mono text-[12px] uppercase text-black/75">
+                  Audit reason (min {minLen} chars)
+                </span>
+                <span
+                  className={`font-space-mono text-[12px] ${
+                    reasonOk ? "text-emerald-800" : "text-black/60"
+                  }`}
+                >
+                  {reason.trim().length} / {minLen}+
+                </span>
+              </div>
               <input
                 type="text"
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
-                placeholder="Briefly state why this change is happening..."
+                placeholder="State clearly why this change is happening..."
                 className={`${ADMIN_INPUT} mt-1`}
               />
             </label>
@@ -234,6 +259,50 @@ export function ConfirmModal({
             </button>
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+export function UndoToast({
+  message,
+  secondsLeft,
+  onUndo,
+  onDismiss,
+}: {
+  message: string;
+  secondsLeft: number;
+  onUndo: () => Promise<void> | void;
+  onDismiss: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="fixed right-4 bottom-20 z-[65] flex max-w-[420px] items-center justify-between gap-3 border-2 border-black bg-[#121212] px-4 py-3 text-white shadow-xl lg:bottom-5">
+      <div>
+        <p className="font-space-grotesk text-[13px] font-bold text-[#e2ff51]">{message}</p>
+        <p className="font-space-mono text-[12px] text-white/70">Undo window: {secondsLeft}s</p>
+      </div>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            await onUndo();
+            setBusy(false);
+          }}
+          className="cursor-pointer bg-[#e2ff51] px-3 py-1.5 font-space-mono text-[12px] font-bold uppercase text-black hover:bg-white"
+        >
+          {busy ? "Undoing…" : "Undo"}
+        </button>
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="Dismiss undo"
+          className="cursor-pointer font-space-mono text-[13px] text-white/60 hover:text-white"
+        >
+          ✕
+        </button>
       </div>
     </div>
   );

@@ -33,7 +33,10 @@ export function Faq() {
     },
     {
       q: "How do I pay and in what currency?",
-      a: "Tickets are priced in Nigerian Naira (₦2,500–₦10,000) and processed via Paystack using African or international cards, bank transfer or USSD.",
+      a:
+        phase === "waitlist"
+          ? "Prices are shared with the waitlist first when registration opens. Checkout runs in Nigerian Naira via Paystack using African or international cards, bank transfer or USSD."
+          : "Tickets are priced in Nigerian Naira (₦2,500–₦10,000) and processed via Paystack using African or international cards, bank transfer or USSD.",
     },
     {
       q: "Can I get a refund?",

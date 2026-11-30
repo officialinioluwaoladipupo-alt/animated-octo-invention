@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { AEC_LOCATIONS, DISCIPLINES, naira } from "../../config";
 import { useSummit } from "../../store";
-import { can } from "../rbac";
+import { can, maskEmail } from "../rbac";
 import { useAdminConsole } from "../store";
 import type { AdminRegistrationExtended, OrderRecord } from "../types";
 import {
@@ -10,12 +10,53 @@ import {
   ADMIN_BTN_PRIMARY,
   ADMIN_INPUT,
   Card,
+  EmptyState,
   SectionHeader,
   StatusPill,
   type ConfirmSpec,
 } from "../components/AdminUi";
 
 const PAGE_SIZE = 50;
+
+const ORDER_REASON_CODES = [
+  "AMOUNT_MISMATCH",
+  "DUPLICATE_PAYMENT",
+  "LATE_AFTER_HOLD",
+  "UNKNOWN_REFERENCE",
+  "EMAIL_MISMATCH",
+  "CURRENCY_MISMATCH",
+  "SIGNATURE_INVALID",
+] as const;
+
+function describeAccessSummary(att: AdminRegistrationExtended): string[] {
+  if (att.anonymised) {
+    return ["Account erased / merged — zero site or vault access."];
+  }
+  if (att.refundStatus === "refunded") {
+    return ["Refunded order — paid privileges revoked; waitlist announcements only."];
+  }
+  if (att.status === "paid_pro") {
+    return [
+      "Build Day (21 Aug) + Summit Days 1–2 (17–18 Sep) Zoom rooms",
+      "Pro Executive Roundtables + Private Practitioner Directory",
+      "Full Benchmark Report PDF + Lifetime Replays Vault + Certificate",
+    ];
+  }
+  if (att.status === "paid_standard") {
+    return [
+      "Build Day (21 Aug) + Summit Days 1–2 (17–18 Sep) Zoom rooms",
+      "All Replays Vault + Resource Templates + Completion Certificate",
+    ];
+  }
+  if (att.status === "free_live") {
+    return [
+      "Summit Days 1–2 live YouTube stream only (no Build Day workshop, no replays).",
+    ];
+  }
+  return [
+    "Waitlist status — release updates & 72-hour Early Bird priority window when open.",
+  ];
+}
 
 export function AttendeesScreen({
   onRequestConfirm,
@@ -24,16 +65,46 @@ export function AttendeesScreen({
 }) {
   const admin = useAdminConsole();
   const summit = useSummit();
-  const { attendees, savedViews, referralsList, role } = admin;
+  const { attendees, sponsors, speakers, savedViews, referralsList, role } = admin;
+  const isSupport = role === "support";
+  const isOwner = role === "owner";
+  const canEdit = can(role, "attendees_edit");
 
   const [search, setSearch] = useState(admin.globalSearch);
-  const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [segmentTab, setSegmentTab] = useState<
+    "all" | "waitlisted" | "free_live" | "paid_standard" | "paid_pro" | "comp"
+  >("all");
   const [countryFilter, setCountryFilter] = useState<string>("all");
+  const [consentFilter, setConsentFilter] = useState<"all" | "updates_only" | "partners_only">("all");
   const [page, setPage] = useState(1);
   const [selectedUids, setSelectedUids] = useState<Set<string>>(new Set());
   const [drawerReg, setDrawerReg] = useState<AdminRegistrationExtended | null>(null);
+  const [revealedEmails, setRevealedEmails] = useState<Record<string, string>>({});
+
+  // Column toggles
+  const [showCols, setShowCols] = useState({
+    country: true,
+    paid: true,
+    refs: true,
+    consent: true,
+  });
+
+  // Comp pass dialog state
   const [compType, setCompType] = useState("partner");
+  const [compTier, setCompTier] = useState<"paid_pro" | "paid_standard">("paid_pro");
+  const [compLinkedId, setCompLinkedId] = useState("");
   const [compReason, setCompReason] = useState("");
+  const [overrideCap, setOverrideCap] = useState(false);
+
+  // Change email / manual tier / merge / preview state inside drawer
+  const [newEmailInput, setNewEmailInput] = useState("");
+  const [newEmailReason, setNewEmailReason] = useState("");
+  const [manualTierTarget, setManualTierTarget] = useState<
+    "waitlisted" | "free_live" | "paid_standard" | "paid_pro"
+  >("paid_standard");
+  const [mergeTargetUid, setMergeTargetUid] = useState("");
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+
   const [viewName, setViewName] = useState("");
 
   const refCountMap = useMemo(() => {
@@ -42,21 +113,53 @@ export function AttendeesScreen({
     return m;
   }, [referralsList]);
 
+  const countsBySeg = useMemo(() => {
+    const c = {
+      all: attendees.length,
+      waitlisted: 0,
+      free_live: 0,
+      paid_standard: 0,
+      paid_pro: 0,
+      comp: 0,
+    };
+    attendees.forEach((a) => {
+      if (a.status === "waitlisted") c.waitlisted += 1;
+      if (a.status === "free_live") c.free_live += 1;
+      if (a.status === "paid_standard") c.paid_standard += 1;
+      if (a.status === "paid_pro") c.paid_pro += 1;
+      if (a.compType) c.comp += 1;
+    });
+    return c;
+  }, [attendees]);
+
   const filtered = useMemo(() => {
     const q = (search || admin.globalSearch).trim().toLowerCase();
     return attendees.filter((a) => {
-      if (statusFilter !== "all" && a.status !== statusFilter) return false;
+      if (segmentTab === "comp") {
+        if (!a.compType) return false;
+      } else if (segmentTab !== "all" && a.status !== segmentTab) {
+        return false;
+      }
       if (countryFilter !== "all" && a.city !== countryFilter) return false;
+      if (consentFilter === "updates_only" && !a.updatesOptIn) return false;
+      if (consentFilter === "partners_only" && !a.partnerShareOptIn) return false;
       if (q) {
-        const hay = `${a.email} ${a.displayName} ${a.organization} ${a.paymentReference} ${a.referralCode}`.toLowerCase();
+        const aliases = Array.isArray(a.emailAliases) ? a.emailAliases.join(" ") : "";
+        const hay = `${a.email} ${aliases} ${a.displayName} ${a.organization} ${a.paymentReference} ${a.referralCode}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [admin.globalSearch, attendees, countryFilter, search, statusFilter]);
+  }, [admin.globalSearch, attendees, consentFilter, countryFilter, search, segmentTab]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const paged = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
+  function displayEmail(att: AdminRegistrationExtended): string {
+    if (revealedEmails[att.uid]) return revealedEmails[att.uid];
+    if (isSupport) return maskEmail(att.email || "");
+    return att.email;
+  }
 
   function toggleSelect(uid: string) {
     setSelectedUids((prev) => {
@@ -67,37 +170,47 @@ export function AttendeesScreen({
     });
   }
 
-  async function exportCsv() {
-    const ok = await admin.requireRecentAuth();
-    if (!ok) return;
-    const token = await summit.getIdToken();
-    if (!token) return;
+  function requestExportCsv() {
     const targetRows =
       selectedUids.size > 0
         ? filtered.filter((r) => selectedUids.has(r.uid))
         : filtered;
-    const res = await fetch("/api/admin/export-csv", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ dataset: "attendees", rows: targetRows }),
-    });
-    if (!res.ok) {
-      const err = (await res.json()) as { error?: string };
-      summit.toast(err.error || "Export failed.", "error");
-      return;
-    }
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "ctrlbuild-attendees.csv";
-    a.click();
-    URL.revokeObjectURL(url);
-    await admin.writeAudit({
-      action: "export_attendees_csv",
-      targetCollection: "registrations",
-      targetId: "bulk",
-      reason: `Exported ${targetRows.length} attendee rows`,
+
+    onRequestConfirm({
+      level: 2,
+      title: `Export ${targetRows.length} Attendees CSV`,
+      summary: `Exports filtered attendee records (Consent filter: ${consentFilter}). Requires step-up auth and a written export justification.`,
+      requireReason: true,
+      confirmLabel: "Download CSV",
+      onConfirm: async (reason) => {
+        const ok = await admin.requireRecentAuth();
+        if (!ok) return;
+        const token = await summit.getIdToken();
+        if (!token) return;
+        const res = await fetch("/api/admin/export-csv", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            dataset: "attendees",
+            rows: targetRows,
+            reason,
+            consentFilter,
+          }),
+        });
+        if (!res.ok) {
+          const err = (await res.json().catch(() => ({}))) as { error?: string };
+          summit.toast(err.error || "Export failed.", "error");
+          return;
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "ctrlbuild-attendees.csv";
+        a.click();
+        URL.revokeObjectURL(url);
+        summit.toast(`Exported ${targetRows.length} attendee rows.`, "success");
+      },
     });
   }
 
@@ -138,21 +251,44 @@ export function AttendeesScreen({
     });
   }
 
+  async function openDrawer(att: AdminRegistrationExtended) {
+    setDrawerReg({ ...att });
+    setNewEmailInput("");
+    setNewEmailReason("");
+    setManualTierTarget(att.status);
+    setMergeTargetUid("");
+    setPreviewUrl(null);
+  }
+
+  async function handlePreviewAsAttendee(att: AdminRegistrationExtended) {
+    const tok = await admin.createPreviewTokenServer({
+      phase: admin.config.phase,
+      status: att.status,
+      simEarlyRemaining: admin.config.standardEbRemaining,
+      includeDrafts: false,
+    });
+    if (tok) {
+      setPreviewUrl(`${window.location.origin}/?preview=${encodeURIComponent(tok)}`);
+    } else {
+      setPreviewUrl(`${window.location.origin}/?previewStatus=${encodeURIComponent(att.status)}`);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <SectionHeader
         kicker="Console // Directory"
         title={`Attendees (${filtered.length})`}
-        subtitle="Paginated 50/page. Filter, inspect individual profiles, grant comp passes, or run GDPR exports."
+        subtitle="Paginated 50/page. Inspect profiles, grant comp passes with zero Early Bird impact, manage aliases & GDPR erasure."
         actions={
           <div className="flex flex-wrap gap-2">
             {can(role, "exports_csv") ? (
-              <button type="button" onClick={exportCsv} className={ADMIN_BTN_PRIMARY}>
+              <button type="button" onClick={requestExportCsv} className={ADMIN_BTN_PRIMARY}>
                 Export CSV ({selectedUids.size || filtered.length})
               </button>
             ) : null}
             {selectedUids.size > 0 && can(role, "email_resend_access") ? (
-              <button type="button" onClick={bulkResendAccess} className={ADMIN_BTN_OUTLINE}>
+              <button type="button" onClick={() => void bulkResendAccess()} className={ADMIN_BTN_OUTLINE}>
                 Resend Access (max 50: {Math.min(50, selectedUids.size)})
               </button>
             ) : null}
@@ -160,7 +296,33 @@ export function AttendeesScreen({
         }
       />
 
-      {/* Filter & Saved Views */}
+      {/* Segment Tabs */}
+      <div className="flex flex-wrap gap-2">
+        {(
+          [
+            ["all", `All (${countsBySeg.all})`],
+            ["waitlisted", `Waitlist (${countsBySeg.waitlisted})`],
+            ["free_live", `Free (${countsBySeg.free_live})`],
+            ["paid_standard", `Standard (${countsBySeg.paid_standard})`],
+            ["paid_pro", `Pro (${countsBySeg.paid_pro})`],
+            ["comp", `Comp (${countsBySeg.comp})`],
+          ] as const
+        ).map(([k, lbl]) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => {
+              setSegmentTab(k);
+              setPage(1);
+            }}
+            className={segmentTab === k ? ADMIN_BTN_PRIMARY : ADMIN_BTN_OUTLINE}
+          >
+            {lbl}
+          </button>
+        ))}
+      </div>
+
+      {/* Filters, Column Toggles & Saved Views */}
       <Card>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <input
@@ -170,23 +332,9 @@ export function AttendeesScreen({
               setSearch(e.target.value);
               setPage(1);
             }}
-            placeholder="Search email, name, studio, ref..."
+            placeholder="Search name, email, aliases, studio, ref..."
             className={ADMIN_INPUT}
           />
-          <select
-            value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value);
-              setPage(1);
-            }}
-            className={ADMIN_INPUT}
-          >
-            <option value="all">All Statuses</option>
-            <option value="waitlisted">Waitlisted</option>
-            <option value="free_live">Free Live</option>
-            <option value="paid_standard">Standard Pass</option>
-            <option value="paid_pro">Pro Pass</option>
-          </select>
           <select
             value={countryFilter}
             onChange={(e) => {
@@ -201,6 +349,18 @@ export function AttendeesScreen({
                 {c}
               </option>
             ))}
+          </select>
+          <select
+            value={consentFilter}
+            onChange={(e) => {
+              setConsentFilter(e.target.value as "all" | "updates_only" | "partners_only");
+              setPage(1);
+            }}
+            className={ADMIN_INPUT}
+          >
+            <option value="all">All Consent States</option>
+            <option value="updates_only">Updates Opt-In Only</option>
+            <option value="partners_only">Partner Share Opt-In Only</option>
           </select>
           <div className="flex gap-1.5">
             <input
@@ -217,7 +377,12 @@ export function AttendeesScreen({
                 await admin.saveView({
                   name: viewName.trim(),
                   scope: "attendees",
-                  filters: { status: statusFilter, country: countryFilter, search },
+                  filters: {
+                    segment: segmentTab,
+                    country: countryFilter,
+                    consent: consentFilter,
+                    search,
+                  },
                 });
                 setViewName("");
               }}
@@ -228,297 +393,746 @@ export function AttendeesScreen({
           </div>
         </div>
 
-        {savedViews.filter((v) => v.scope === "attendees").length > 0 ? (
-          <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-black/10 pt-2.5">
-            <span className="font-space-mono text-[11px] uppercase text-black/60">Saved views:</span>
-            {savedViews
-              .filter((v) => v.scope === "attendees")
-              .map((v) => (
-                <div key={v.id} className="inline-flex items-center border border-black/25 bg-[#f8f8f8]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStatusFilter(v.filters.status || "all");
-                      setCountryFilter(v.filters.country || "all");
-                      setSearch(v.filters.search || "");
-                      setPage(1);
-                    }}
-                    className="px-2.5 py-1 font-space-mono text-[12px] text-[#6408cd] hover:bg-[#f4ebff]"
-                  >
-                    {v.name}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => admin.deleteView(v.id)}
-                    className="border-l border-black/20 px-1.5 py-1 font-space-mono text-[11px] text-black/60 hover:text-red-700"
-                  >
-                    ✕
-                  </button>
-                </div>
-              ))}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-black/10 pt-2.5">
+          <div className="flex flex-wrap items-center gap-3 font-space-mono text-[11px]">
+            <span className="uppercase text-black/60">Columns:</span>
+            {(
+              [
+                ["country", "Country"],
+                ["paid", "Paid"],
+                ["refs", "Referrals"],
+                ["consent", "Consent"],
+              ] as const
+            ).map(([k, lbl]) => (
+              <label key={k} className="flex items-center gap-1">
+                <input
+                  type="checkbox"
+                  checked={showCols[k]}
+                  onChange={(e) => setShowCols({ ...showCols, [k]: e.target.checked })}
+                  className="size-3.5 accent-[#6408cd]"
+                />
+                {lbl}
+              </label>
+            ))}
           </div>
-        ) : null}
+
+          {savedViews.filter((v) => v.scope === "attendees").length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-space-mono text-[11px] uppercase text-black/60">Saved views:</span>
+              {savedViews
+                .filter((v) => v.scope === "attendees")
+                .map((v) => (
+                  <div key={v.id} className="inline-flex items-center border border-black/25 bg-[#f8f8f8]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSegmentTab(
+                          (v.filters.segment as typeof segmentTab) ||
+                            (v.filters.status as typeof segmentTab) ||
+                            "all",
+                        );
+                        setCountryFilter(v.filters.country || "all");
+                        setConsentFilter(
+                          (v.filters.consent as typeof consentFilter) || "all",
+                        );
+                        setSearch(v.filters.search || "");
+                        setPage(1);
+                      }}
+                      className="px-2.5 py-1 font-space-mono text-[11px] text-[#6408cd] hover:bg-[#f4ebff]"
+                    >
+                      {v.name}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => admin.deleteView(v.id)}
+                      className="border-l border-black/20 px-1.5 py-1 font-space-mono text-[11px] text-black/60 hover:text-red-700"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+            </div>
+          ) : null}
+        </div>
       </Card>
 
-      {/* Detail Drawer */}
+      {/* Responsive Inspect Drawer (full-screen mobile / card desktop) */}
       {drawerReg ? (
-        <Card
-          title={drawerReg.email}
-          kicker={`Attendee Detail · UID ${drawerReg.uid.slice(0, 8)}`}
-          right={
-            <button
-              type="button"
-              onClick={() => setDrawerReg(null)}
-              className={ADMIN_BTN_OUTLINE}
-            >
-              Close Drawer
-            </button>
-          }
-        >
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <label className="block">
-              <span className="font-space-mono text-[12px] uppercase">Display Name</span>
-              <input
-                type="text"
-                value={drawerReg.displayName}
-                onChange={(e) => setDrawerReg({ ...drawerReg, displayName: e.target.value })}
-                className={`${ADMIN_INPUT} mt-1`}
-              />
-            </label>
-            <label className="block">
-              <span className="font-space-mono text-[12px] uppercase">Discipline</span>
-              <select
-                value={drawerReg.discipline}
-                onChange={(e) => setDrawerReg({ ...drawerReg, discipline: e.target.value })}
-                className={`${ADMIN_INPUT} mt-1`}
-              >
-                {DISCIPLINES.map((d) => (
-                  <option key={d} value={d}>
-                    {d}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block">
-              <span className="font-space-mono text-[12px] uppercase">Organization</span>
-              <input
-                type="text"
-                value={drawerReg.organization}
-                onChange={(e) => setDrawerReg({ ...drawerReg, organization: e.target.value })}
-                className={`${ADMIN_INPUT} mt-1`}
-              />
-            </label>
-            <label className="block">
-              <span className="font-space-mono text-[12px] uppercase">Pass Tier</span>
-              <select
-                value={drawerReg.status}
-                onChange={(e) =>
-                  setDrawerReg({
-                    ...drawerReg,
-                    status: e.target.value as AdminRegistrationExtended["status"],
-                  })
-                }
-                className={`${ADMIN_INPUT} mt-1`}
-              >
-                <option value="waitlisted">Waitlisted</option>
-                <option value="free_live">Free Live</option>
-                <option value="paid_standard">Standard Pass</option>
-                <option value="paid_pro">Pro Pass</option>
-              </select>
-            </label>
-          </div>
-
-          <label className="mt-3 block">
-            <span className="font-space-mono text-[12px] uppercase">Admin Notes</span>
-            <input
-              type="text"
-              value={drawerReg.adminNote || ""}
-              onChange={(e) => setDrawerReg({ ...drawerReg, adminNote: e.target.value })}
-              className={`${ADMIN_INPUT} mt-1`}
-            />
-          </label>
-
-          {/* Comp Pass Grant */}
-          {can(role, "attendees_edit") ? (
-            <div className="mt-4 border-t border-black/15 pt-3">
-              <p className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
-                Grant / Update Comp Pass
-              </p>
-              <div className="mt-2 grid gap-2 sm:grid-cols-3">
-                <select
-                  value={compType}
-                  onChange={(e) => setCompType(e.target.value)}
-                  className={ADMIN_INPUT}
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/50 p-0 sm:static sm:inset-auto sm:z-auto sm:bg-transparent sm:p-0">
+          <div className="min-h-full bg-[#f4f1ea] p-4 sm:min-h-0 sm:bg-transparent sm:p-0">
+            <Card
+              title={displayEmail(drawerReg)}
+              kicker={`Attendee Drawer · UID ${drawerReg.uid.slice(0, 8)} · ${drawerReg.status}`}
+              right={
+                <button
+                  type="button"
+                  onClick={() => setDrawerReg(null)}
+                  className={ADMIN_BTN_OUTLINE}
                 >
-                  <option value="speaker">Speaker Comp</option>
-                  <option value="partner">Partner / Sponsor Comp</option>
-                  <option value="media">Media Comp</option>
-                  <option value="student">Student Comp</option>
-                  <option value="moderator">Moderator Comp</option>
-                </select>
-                <input
-                  type="text"
-                  value={compReason}
-                  onChange={(e) => setCompReason(e.target.value)}
-                  placeholder="Comp reason (required)..."
-                  className={ADMIN_INPUT}
-                />
-                <div className="flex gap-1.5">
+                  Close Drawer
+                </button>
+              }
+            >
+              {/* Plain-language Access Summary + Preview + Reveal Email */}
+              <div className="mb-4 grid gap-3 border border-[#6408cd]/35 bg-[#f4ebff]/60 p-3 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <p className="font-space-mono text-[11px] font-bold uppercase text-[#6408cd]">
+                    What They Can See Right Now (Access Summary)
+                  </p>
+                  <ul className="mt-1 space-y-0.5 font-switzer text-[13px] text-black">
+                    {describeAccessSummary(drawerReg).map((line, i) => (
+                      <li key={i}>• {line}</li>
+                    ))}
+                  </ul>
+                  {drawerReg.emailAliases && drawerReg.emailAliases.length > 0 ? (
+                    <p className="mt-1 font-space-mono text-[11px] text-black/70">
+                      Aliases:{" "}
+                      {isSupport
+                        ? drawerReg.emailAliases.map((e) => maskEmail(e)).join(", ")
+                        : drawerReg.emailAliases.join(", ")}
+                    </p>
+                  ) : null}
+                </div>
+                <div className="flex flex-col justify-between gap-2">
                   <button
                     type="button"
-                    disabled={!compReason.trim()}
+                    onClick={() => void handlePreviewAsAttendee(drawerReg)}
+                    className={ADMIN_BTN_OUTLINE}
+                  >
+                    Preview What They See
+                  </button>
+                  {previewUrl ? (
+                    <a
+                      href={previewUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-space-mono text-[11px] text-[#6408cd] underline break-all"
+                    >
+                      Open Read-Only Preview ↗
+                    </a>
+                  ) : null}
+                  {!isSupport ? (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const revealed = await admin.revealAttendeeEmailServer(
+                          drawerReg.uid,
+                          "Inspect drawer verification",
+                        );
+                        if (revealed) {
+                          setRevealedEmails((prev) => ({ ...prev, [drawerReg.uid]: revealed }));
+                        }
+                      }}
+                      className="font-space-mono text-[11px] uppercase text-black underline text-left"
+                    >
+                      Audited Reveal Email
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              {/* Inline Profile Edit */}
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <label className="block">
+                  <span className="font-space-mono text-[12px] uppercase">Display Name</span>
+                  <input
+                    type="text"
+                    disabled={!canEdit}
+                    value={drawerReg.displayName}
+                    onChange={(e) => setDrawerReg({ ...drawerReg, displayName: e.target.value })}
+                    className={`${ADMIN_INPUT} mt-1`}
+                  />
+                </label>
+                <label className="block">
+                  <span className="font-space-mono text-[12px] uppercase">Discipline</span>
+                  <select
+                    disabled={!canEdit}
+                    value={drawerReg.discipline}
+                    onChange={(e) => setDrawerReg({ ...drawerReg, discipline: e.target.value })}
+                    className={`${ADMIN_INPUT} mt-1`}
+                  >
+                    {DISCIPLINES.map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="font-space-mono text-[12px] uppercase">Organization</span>
+                  <input
+                    type="text"
+                    disabled={!canEdit}
+                    value={drawerReg.organization}
+                    onChange={(e) => setDrawerReg({ ...drawerReg, organization: e.target.value })}
+                    className={`${ADMIN_INPUT} mt-1`}
+                  />
+                </label>
+                <label className="block">
+                  <span className="font-space-mono text-[12px] uppercase">Country</span>
+                  <select
+                    disabled={!canEdit}
+                    value={drawerReg.city}
+                    onChange={(e) => setDrawerReg({ ...drawerReg, city: e.target.value })}
+                    className={`${ADMIN_INPUT} mt-1`}
+                  >
+                    {AEC_LOCATIONS.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <label className="mt-3 block">
+                <span className="font-space-mono text-[12px] uppercase">Admin Notes</span>
+                <input
+                  type="text"
+                  disabled={!canEdit}
+                  value={drawerReg.adminNote || ""}
+                  onChange={(e) => setDrawerReg({ ...drawerReg, adminNote: e.target.value })}
+                  className={`${ADMIN_INPUT} mt-1`}
+                />
+              </label>
+
+              {/* Sign-in / OTP Lock + Resend Access + Consent Controls */}
+              <div className="mt-4 grid gap-3 border-t border-black/15 pt-4 sm:grid-cols-2">
+                <div className="border border-black/15 bg-[#f8f8f8] p-3 space-y-2">
+                  <p className="font-space-mono text-[11px] font-bold uppercase text-black">
+                    Sign-In & Access Support
+                  </p>
+                  <p className="font-space-mono text-[11px] text-black/70">
+                    OTP Failures: {drawerReg.otpFailedCount || 0} · Lock:{" "}
+                    {drawerReg.otpLockedUntil ? drawerReg.otpLockedUntil : "None"}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void admin.clearOtpLockServer(drawerReg.uid)}
+                      className={ADMIN_BTN_OUTLINE}
+                    >
+                      Clear OTP / Sign-in Lock
+                    </button>
+                    {can(role, "email_resend_access") ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void admin.sendAdminEmail({
+                            mode: "single",
+                            to: [drawerReg.email],
+                            subject: "[CTRL] + BUILD 2027 — Your pass & access details",
+                            text: `Hi ${drawerReg.displayName || ""},\n\nVisit My pass at ${window.location.origin} anytime to access your pass.\n\n— [CTRL] + BUILD Team`,
+                          })
+                        }
+                        className={ADMIN_BTN_OUTLINE}
+                      >
+                        Resend Access Email
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                {canEdit ? (
+                  <div className="border border-black/15 bg-[#f8f8f8] p-3 space-y-2">
+                    <p className="font-space-mono text-[11px] font-bold uppercase text-black">
+                      Marketing & Partner Consent Preferences
+                    </p>
+                    <div className="flex flex-wrap gap-4 font-switzer text-[13px]">
+                      <label className="flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(drawerReg.updatesOptIn)}
+                          onChange={(e) => {
+                            const val = e.target.checked;
+                            setDrawerReg({ ...drawerReg, updatesOptIn: val });
+                            void admin.withdrawConsentServer(drawerReg.uid, { updatesOptIn: val });
+                          }}
+                          className="size-4 accent-[#6408cd]"
+                        />
+                        Summit Updates Opt-In
+                      </label>
+                      <label className="flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(drawerReg.partnerShareOptIn)}
+                          onChange={(e) => {
+                            const val = e.target.checked;
+                            setDrawerReg({ ...drawerReg, partnerShareOptIn: val });
+                            void admin.withdrawConsentServer(drawerReg.uid, {
+                              partnerShareOptIn: val,
+                            });
+                          }}
+                          className="size-4 accent-[#6408cd]"
+                        />
+                        Partner Share Opt-In
+                      </label>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Change Email + Alias (Owner & Ops) */}
+              {canEdit ? (
+                <div className="mt-4 border-t border-black/15 pt-3">
+                  <p className="font-space-mono text-[12px] font-bold uppercase text-black">
+                    Change Email Address (Preserves Old Email in Aliases)
+                  </p>
+                  <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                    <input
+                      type="email"
+                      value={newEmailInput}
+                      onChange={(e) => setNewEmailInput(e.target.value)}
+                      placeholder="New email address..."
+                      className={ADMIN_INPUT}
+                    />
+                    <input
+                      type="text"
+                      value={newEmailReason}
+                      onChange={(e) => setNewEmailReason(e.target.value)}
+                      placeholder="Reason (e.g. typo fix)..."
+                      className={ADMIN_INPUT}
+                    />
+                    <button
+                      type="button"
+                      disabled={!newEmailInput.trim()}
+                      onClick={async () => {
+                        const ok = await admin.changeAttendeeEmailServer(
+                          drawerReg.uid,
+                          newEmailInput,
+                          newEmailReason || "Attendee requested email update",
+                        );
+                        if (ok) {
+                          setDrawerReg({
+                            ...drawerReg,
+                            email: newEmailInput.trim().toLowerCase(),
+                            emailAliases: [...(drawerReg.emailAliases || []), drawerReg.email],
+                          });
+                          setNewEmailInput("");
+                          setNewEmailReason("");
+                        }
+                      }}
+                      className={ADMIN_BTN_OUTLINE}
+                    >
+                      Update Email + Save Alias
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Grant / Revoke Comp Pass (Owner & Ops) */}
+              {canEdit ? (
+                <div className="mt-4 border-t border-black/15 pt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
+                      Grant / Revoke Comp Pass (Zero Early Bird Seat Impact)
+                    </p>
+                    {drawerReg.compType ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onRequestConfirm({
+                            level: 2,
+                            title: `Revoke Comp Pass: ${drawerReg.email}`,
+                            summary: "Removes complimentary tier and reverts pass status.",
+                            requireReason: true,
+                            confirmLabel: "Revoke Comp",
+                            onConfirm: async (reason) => {
+                              await admin.revokeCompPassServer(drawerReg.uid, reason);
+                              setDrawerReg(null);
+                            },
+                          })
+                        }
+                        className="font-space-mono text-[11px] uppercase text-red-700 underline"
+                      >
+                        Revoke Current Comp ({drawerReg.compType})
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                    <select
+                      value={compType}
+                      onChange={(e) => {
+                        setCompType(e.target.value);
+                        setCompLinkedId("");
+                      }}
+                      className={ADMIN_INPUT}
+                    >
+                      <option value="partner">Partner / Sponsor Comp</option>
+                      <option value="speaker">Speaker Comp</option>
+                      <option value="moderator">Moderator Comp</option>
+                      <option value="media">Media Comp</option>
+                      <option value="student">Student / Scholarship Comp</option>
+                    </select>
+                    <select
+                      value={compTier}
+                      onChange={(e) => setCompTier(e.target.value as "paid_pro" | "paid_standard")}
+                      className={ADMIN_INPUT}
+                    >
+                      <option value="paid_pro">Pro Comp Pass</option>
+                      <option value="paid_standard">Standard Comp Pass</option>
+                    </select>
+                    {compType === "partner" ? (
+                      <select
+                        value={compLinkedId}
+                        onChange={(e) => setCompLinkedId(e.target.value)}
+                        className={ADMIN_INPUT}
+                      >
+                        <option value="">Link Partner Sponsor...</option>
+                        {sponsors.map((sp) => (
+                          <option key={sp.id} value={sp.id}>
+                            {sp.company} ({sp.bundleSessionN ? "4 max" : "2 max"})
+                          </option>
+                        ))}
+                      </select>
+                    ) : compType === "speaker" ? (
+                      <select
+                        value={compLinkedId}
+                        onChange={(e) => setCompLinkedId(e.target.value)}
+                        className={ADMIN_INPUT}
+                      >
+                        <option value="">Link Speaker...</option>
+                        {speakers.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={compLinkedId}
+                        onChange={(e) => setCompLinkedId(e.target.value)}
+                        placeholder="Optional ref / org..."
+                        className={ADMIN_INPUT}
+                      />
+                    )}
+                    <input
+                      type="text"
+                      value={compReason}
+                      onChange={(e) => setCompReason(e.target.value)}
+                      placeholder="Written reason (min 20 chars)..."
+                      className={ADMIN_INPUT}
+                    />
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                    {isOwner ? (
+                      <label className="flex items-center gap-2 font-space-mono text-[11px] text-amber-800">
+                        <input
+                          type="checkbox"
+                          checked={overrideCap}
+                          onChange={(e) => setOverrideCap(e.target.checked)}
+                          className="size-3.5 accent-[#6408cd]"
+                        />
+                        Owner override if sponsor comp cap exceeded
+                      </label>
+                    ) : (
+                      <span className="font-space-mono text-[11px] text-black/60">
+                        Min 20 characters required · Audited & alerts if &gt;5 comps issued today.
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={compReason.trim().length < 20}
+                      onClick={async () => {
+                        const linkedSponsor = sponsors.find((s) => s.id === compLinkedId);
+                        const linkedSpeaker = speakers.find((s) => s.id === compLinkedId);
+                        const res = await admin.grantCompPassServer(drawerReg.uid, {
+                          compType,
+                          compTier,
+                          compLinkedId,
+                          compLinkedLabel:
+                            linkedSponsor?.company || linkedSpeaker?.name || compLinkedId,
+                          reason: compReason.trim(),
+                          overrideCap,
+                        });
+                        if (res.ok) {
+                          setCompReason("");
+                          setDrawerReg(null);
+                        }
+                      }}
+                      className={ADMIN_BTN_PRIMARY}
+                    >
+                      Grant Comp Pass
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Owner-Only: Level 3 Manual Tier Change + Merge Duplicate Accounts */}
+              {isOwner ? (
+                <div className="mt-4 grid gap-3 border-t border-black/15 pt-3 sm:grid-cols-2">
+                  <div className="border border-amber-600/40 bg-amber-50/50 p-3">
+                    <p className="font-space-mono text-[11px] font-bold uppercase text-amber-900">
+                      Owner Override: Manual Tier Change
+                    </p>
+                    <div className="mt-2 flex gap-2">
+                      <select
+                        value={manualTierTarget}
+                        onChange={(e) =>
+                          setManualTierTarget(e.target.value as typeof manualTierTarget)
+                        }
+                        className={ADMIN_INPUT}
+                      >
+                        <option value="waitlisted">Waitlisted</option>
+                        <option value="free_live">Free Live</option>
+                        <option value="paid_standard">Standard Pass</option>
+                        <option value="paid_pro">Pro Pass</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onRequestConfirm({
+                            level: 3,
+                            title: `Manual Tier Change: ${drawerReg.email}`,
+                            summary: `Changes pass tier from ${drawerReg.status} to ${manualTierTarget}. Requires step-up auth & written justification.`,
+                            typedWord: "CHANGE",
+                            requireReason: true,
+                            confirmLabel: "Apply Tier Change",
+                            onConfirm: async (reason) => {
+                              const ok = await admin.manualChangeTierServer(
+                                drawerReg.uid,
+                                manualTierTarget,
+                                reason,
+                              );
+                              if (ok) setDrawerReg(null);
+                            },
+                          })
+                        }
+                        className={ADMIN_BTN_OUTLINE}
+                      >
+                        Change Tier
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="border border-amber-600/40 bg-amber-50/50 p-3">
+                    <p className="font-space-mono text-[11px] font-bold uppercase text-amber-900">
+                      Owner Action: Merge Into Existing Account
+                    </p>
+                    <div className="mt-2 flex gap-2">
+                      <select
+                        value={mergeTargetUid}
+                        onChange={(e) => setMergeTargetUid(e.target.value)}
+                        className={ADMIN_INPUT}
+                      >
+                        <option value="">Select target primary account...</option>
+                        {attendees
+                          .filter((a) => a.uid !== drawerReg.uid && !a.anonymised)
+                          .slice(0, 120)
+                          .map((a) => (
+                            <option key={a.uid} value={a.uid}>
+                              {a.email} ({a.status})
+                            </option>
+                          ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!mergeTargetUid}
+                        onClick={() =>
+                          onRequestConfirm({
+                            level: 3,
+                            title: `Merge Duplicate ${drawerReg.email}`,
+                            summary:
+                              "Merges this record into the selected target account, keeps highest tier & email alias, and marks this duplicate merged. Blocked if both accounts hold active paid orders.",
+                            typedWord: "MERGE",
+                            requireReason: true,
+                            confirmLabel: "Merge Accounts",
+                            onConfirm: async (reason) => {
+                              const ok = await admin.mergeAttendeesServer(
+                                drawerReg.uid,
+                                mergeTargetUid,
+                                reason,
+                              );
+                              if (ok) setDrawerReg(null);
+                            },
+                          })
+                        }
+                        className={ADMIN_BTN_OUTLINE}
+                      >
+                        Merge
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Account Event Timeline */}
+              {drawerReg.timeline && drawerReg.timeline.length > 0 ? (
+                <div className="mt-4 border-t border-black/15 pt-3">
+                  <p className="font-space-mono text-[11px] font-bold uppercase text-black">
+                    Account Timeline
+                  </p>
+                  <div className="mt-1.5 max-h-32 overflow-auto space-y-1 bg-[#f8f8f8] p-2 font-space-mono text-[11px]">
+                    {drawerReg.timeline.map((ev, i) => (
+                      <div key={`${ev.at}-${i}`}>
+                        {ev.at.slice(0, 16).replace("T", " ")} · <strong>{ev.type}</strong>:{" "}
+                        {ev.detail} ({ev.actor})
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Footer Actions: GDPR JSON, Level 3 GDPR Delete, Save Profile */}
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-black/15 pt-3">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void exportGdprJson(drawerReg)}
+                    className={ADMIN_BTN_OUTLINE}
+                  >
+                    GDPR Export JSON
+                  </button>
+                  {can(role, "data_deletion") ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onRequestConfirm({
+                          level: 3,
+                          title: `GDPR Anonymise & Delete: ${drawerReg.email}`,
+                          summary:
+                            "Strips all personal identifiers from attendee & financial orders (preserving accounting totals) and adds original email to emailSuppression.",
+                          typedWord: "DELETE",
+                          requireReason: true,
+                          confirmLabel: "Execute GDPR Erasure",
+                          onConfirm: async (reason) => {
+                            const ok = await admin.gdprDeleteAttendeeServer(
+                              drawerReg.uid,
+                              "DELETE",
+                              reason,
+                            );
+                            if (ok) setDrawerReg(null);
+                          },
+                        })
+                      }
+                      className={ADMIN_BTN_DANGER}
+                    >
+                      GDPR Delete
+                    </button>
+                  ) : null}
+                </div>
+
+                {canEdit ? (
+                  <button
+                    type="button"
                     onClick={async () => {
                       await admin.updateAttendeeAudited(
                         drawerReg.uid,
                         {
-                          status: "paid_pro",
-                          compType,
-                          compReason,
+                          displayName: drawerReg.displayName,
+                          discipline: drawerReg.discipline,
+                          organization: drawerReg.organization,
+                          city: drawerReg.city,
+                          adminNote: drawerReg.adminNote || "",
                         },
-                        `Granted ${compType} Pro comp pass: ${compReason}`,
+                        `Updated profile details for ${drawerReg.email}`,
                       );
-                      setCompReason("");
+                      setDrawerReg(null);
                     }}
                     className={ADMIN_BTN_PRIMARY}
                   >
-                    Grant Pro Comp
+                    Save Profile Changes
                   </button>
-                </div>
+                ) : null}
               </div>
-            </div>
-          ) : null}
-
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-black/15 pt-3">
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => void exportGdprJson(drawerReg)}
-                className={ADMIN_BTN_OUTLINE}
-              >
-                GDPR Export JSON
-              </button>
-              {can(role, "data_deletion") ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onRequestConfirm({
-                      level: 3,
-                      title: `GDPR Anonymise & Delete: ${drawerReg.email}`,
-                      summary:
-                        "Irreversibly strips personal identifiers from this record and adds the email to emailSuppression.",
-                      typedWord: "DELETE",
-                      confirmLabel: "Execute GDPR Erasure",
-                      onConfirm: async () => {
-                        const ok = await admin.gdprAnonymiseAttendee(drawerReg.uid, drawerReg.email);
-                        if (ok) setDrawerReg(null);
-                      },
-                    })
-                  }
-                  className={ADMIN_BTN_DANGER}
-                >
-                  GDPR Delete
-                </button>
-              ) : null}
-            </div>
-
-            {can(role, "attendees_edit") ? (
-              <button
-                type="button"
-                onClick={async () => {
-                  await admin.updateAttendeeAudited(
-                    drawerReg.uid,
-                    {
-                      displayName: drawerReg.displayName,
-                      discipline: drawerReg.discipline,
-                      organization: drawerReg.organization,
-                      status: drawerReg.status,
-                      adminNote: drawerReg.adminNote || "",
-                    },
-                    `Updated profile/status for ${drawerReg.email}`,
-                  );
-                  setDrawerReg(null);
-                }}
-                className={ADMIN_BTN_PRIMARY}
-              >
-                Save Changes
-              </button>
-            ) : null}
+            </Card>
           </div>
-        </Card>
+        </div>
       ) : null}
 
       {/* Paginated Attendees Table */}
       <Card>
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left font-space-mono text-[12px]">
-            <thead>
-              <tr className="border-b border-black/20 text-black/65">
-                <th className="py-2 pr-2">
-                  <input
-                    type="checkbox"
-                    checked={paged.length > 0 && paged.every((r) => selectedUids.has(r.uid))}
-                    onChange={(e) => {
-                      if (e.target.checked) setSelectedUids(new Set(paged.map((r) => r.uid)));
-                      else setSelectedUids(new Set());
-                    }}
-                    className="size-4 accent-[#6408cd]"
-                  />
-                </th>
-                <th className="py-2 pr-3">Attendee</th>
-                <th className="py-2 pr-3">Country / Role</th>
-                <th className="py-2 pr-3">Status</th>
-                <th className="py-2 pr-3">Paid</th>
-                <th className="py-2 pr-3">Refs</th>
-                <th className="py-2 pr-3">Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {paged.map((att) => (
-                <tr key={att.uid} className="border-b border-black/10 hover:bg-[#f8f8f8]">
-                  <td className="py-2 pr-2">
+        {paged.length === 0 ? (
+          <EmptyState
+            title="No attendees match these filters"
+            body="Try clearing your search, segment tab, or consent filter."
+          />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left font-space-mono text-[12px]">
+              <thead>
+                <tr className="border-b border-black/20 text-black/65">
+                  <th className="py-2 pr-2">
                     <input
                       type="checkbox"
-                      checked={selectedUids.has(att.uid)}
-                      onChange={() => toggleSelect(att.uid)}
+                      checked={paged.length > 0 && paged.every((r) => selectedUids.has(r.uid))}
+                      onChange={(e) => {
+                        if (e.target.checked) setSelectedUids(new Set(paged.map((r) => r.uid)));
+                        else setSelectedUids(new Set());
+                      }}
                       className="size-4 accent-[#6408cd]"
                     />
-                  </td>
-                  <td className="py-2 pr-3">
-                    <span className="block font-space-grotesk text-[14px] font-bold">
-                      {att.displayName || "—"}
-                    </span>
-                    <span className="text-black/70">{att.email}</span>
-                  </td>
-                  <td className="py-2 pr-3">
-                    <span>{att.city}</span>
-                    <span className="block text-black/60">{att.discipline}</span>
-                  </td>
-                  <td className="py-2 pr-3">
-                    <StatusPill tone={att.status.startsWith("paid") ? "green" : "purple"}>
-                      {att.status}
-                    </StatusPill>
-                    {att.compType ? (
-                      <span className="ml-1 font-space-mono text-[11px] uppercase text-[#6408cd]">
-                        COMP ({att.compType})
-                      </span>
-                    ) : null}
-                  </td>
-                  <td className="py-2 pr-3">{naira(att.amountPaidNgn || 0)}</td>
-                  <td className="py-2 pr-3">{refCountMap.get(att.uid) || 0}</td>
-                  <td className="py-2 pr-3">
-                    <button
-                      type="button"
-                      onClick={() => setDrawerReg(att)}
-                      className="font-space-mono text-[12px] uppercase text-[#6408cd] underline"
-                    >
-                      Inspect
-                    </button>
-                  </td>
+                  </th>
+                  <th className="py-2 pr-3">Attendee</th>
+                  {showCols.country ? <th className="py-2 pr-3">Country / Role</th> : null}
+                  <th className="py-2 pr-3">Status</th>
+                  {showCols.paid ? <th className="py-2 pr-3">Paid</th> : null}
+                  {showCols.refs ? <th className="py-2 pr-3">Refs</th> : null}
+                  {showCols.consent ? <th className="py-2 pr-3">Consent</th> : null}
+                  <th className="py-2 pr-3">Action</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {paged.map((att) => (
+                  <tr key={att.uid} className="border-b border-black/10 hover:bg-[#f8f8f8]">
+                    <td className="py-2 pr-2">
+                      <input
+                        type="checkbox"
+                        checked={selectedUids.has(att.uid)}
+                        onChange={() => toggleSelect(att.uid)}
+                        className="size-4 accent-[#6408cd]"
+                      />
+                    </td>
+                    <td className="py-2 pr-3">
+                      <span className="block font-space-grotesk text-[14px] font-bold">
+                        {att.displayName || "—"}
+                      </span>
+                      <span className="text-black/70">{displayEmail(att)}</span>
+                    </td>
+                    {showCols.country ? (
+                      <td className="py-2 pr-3">
+                        <span>{att.city}</span>
+                        <span className="block text-black/60">{att.discipline}</span>
+                      </td>
+                    ) : null}
+                    <td className="py-2 pr-3">
+                      <StatusPill tone={att.status.startsWith("paid") ? "green" : "purple"}>
+                        {att.status}
+                      </StatusPill>
+                      {att.compType ? (
+                        <span className="ml-1 font-space-mono text-[11px] uppercase text-[#6408cd]">
+                          COMP ({att.compType})
+                        </span>
+                      ) : null}
+                    </td>
+                    {showCols.paid ? (
+                      <td className="py-2 pr-3">{naira(att.amountPaidNgn || 0)}</td>
+                    ) : null}
+                    {showCols.refs ? (
+                      <td className="py-2 pr-3">{refCountMap.get(att.uid) || 0}</td>
+                    ) : null}
+                    {showCols.consent ? (
+                      <td className="py-2 pr-3 text-[11px]">
+                        {att.updatesOptIn ? "Upd✓" : "Upd—"} ·{" "}
+                        {att.partnerShareOptIn ? "Ptr✓" : "Ptr—"}
+                      </td>
+                    ) : null}
+                    <td className="py-2 pr-3">
+                      <button
+                        type="button"
+                        onClick={() => void openDrawer(att)}
+                        className="font-space-mono text-[12px] uppercase text-[#6408cd] underline"
+                      >
+                        Inspect
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
 
         <div className="mt-4 flex items-center justify-between border-t border-black/10 pt-3 font-space-mono text-[12px]">
           <span>
@@ -555,51 +1169,101 @@ export function OrdersScreen({
 }) {
   const admin = useAdminConsole();
   const summit = useSummit();
-  const { orders, attendees, role } = admin;
+  const { orders, attendees, reconciliationRuns, settlements, role } = admin;
   const canResolve = can(role, "orders_resolve");
+  const canReconcile = can(role, "sponsors_finance"); // Owner & Finance
+  const isOwner = role === "owner";
+  const isSupport = role === "support";
 
-  const [tab, setTab] = useState<"needs_review" | "all" | "refunded">("all");
-  const [inspectRaw, setInspectRaw] = useState<OrderRecord | null>(null);
+  const [tab, setTab] = useState<"all" | "needs_review" | "holds" | "reconciliation">("all");
+  const [showSmokeTests, setShowSmokeTests] = useState(false);
+  const [inspectOrd, setInspectOrd] = useState<OrderRecord | null>(null);
+  const [showRawJson, setShowRawJson] = useState(false);
+  const [verifyChecks, setVerifyChecks] = useState<Record<string, boolean> | null>(null);
+
+  // Exception resolution form
+  const [reasonCode, setReasonCode] = useState<string>(ORDER_REASON_CODES[0]);
+  const [resolutionAction, setResolutionAction] = useState<
+    "accept_confirm" | "mark_abandoned" | "mark_duplicate_void" | "keep_review"
+  >("accept_confirm");
+  const [resolveNote, setResolveNote] = useState("");
+
+  // Refund marking form
   const [refundRefInput, setRefundRefInput] = useState("");
+  const [refundAmountInput, setRefundAmountInput] = useState<number>(0);
+  const [restoreEarlyBird, setRestoreEarlyBird] = useState(false);
 
-  // Combine orders collection + verified registration payment rows for complete visibility
-  const needsReview = orders.filter((o) => o.status === "needs_review");
-  const visibleOrders =
-    tab === "needs_review"
-      ? needsReview
-      : tab === "refunded"
-        ? orders.filter((o) => o.status === "refunded")
-        : orders;
+  // Reconciliation & Settlements (Owner & Finance)
+  const [recFrom, setRecFrom] = useState(() =>
+    new Date(Date.now() - 14 * 86400_000).toISOString().slice(0, 10),
+  );
+  const [recTo, setRecTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [runningRec, setRunningRec] = useState(false);
+  const [stlDate, setStlDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [stlAmount, setStlAmount] = useState(0);
+  const [stlRef, setStlRef] = useState("");
+  const [stlNotes, setStlNotes] = useState("");
 
-  const regTotalCollected = attendees
-    .filter((a) => a.refundStatus !== "refunded")
-    .reduce((sum, a) => sum + (a.amountPaidNgn || 0), 0);
+  const baseOrders = useMemo(
+    () => orders.filter((o) => showSmokeTests || !o.smokeTest),
+    [orders, showSmokeTests],
+  );
+  const needsReview = useMemo(
+    () => baseOrders.filter((o) => o.status === "needs_review"),
+    [baseOrders],
+  );
+  const pendingHolds = useMemo(
+    () => baseOrders.filter((o) => o.status === "pending"),
+    [baseOrders],
+  );
+
+  const visibleOrders = useMemo(() => {
+    if (tab === "needs_review") return needsReview;
+    if (tab === "holds") return pendingHolds;
+    return baseOrders;
+  }, [baseOrders, needsReview, pendingHolds, tab]);
+
+  const regTotalCollected = useMemo(
+    () =>
+      attendees
+        .filter((a) => a.refundStatus !== "refunded")
+        .reduce((sum, a) => sum + (a.amountPaidNgn || 0), 0),
+    [attendees],
+  );
+
+  const latestRec = reconciliationRuns[0];
+  const latestRecRows = useMemo(() => {
+    if (!latestRec?.rowsJson) return [];
+    try {
+      return JSON.parse(latestRec.rowsJson) as {
+        reference: string;
+        category: string;
+        ordersAmount: number;
+        paystackAmount: number;
+        detail: string;
+      }[];
+    } catch {
+      return [];
+    }
+  }, [latestRec]);
+
+  const isPostSept3 = Date.now() > Date.parse("2027-09-03T23:59:59Z");
+
+  function openInspect(ord: OrderRecord) {
+    setInspectOrd(ord);
+    setShowRawJson(false);
+    setVerifyChecks(null);
+    setResolveNote("");
+    setRefundRefInput(ord.refundReference || "");
+    setRefundAmountInput(ord.amountNgn || 0);
+    setRestoreEarlyBird(false);
+  }
 
   async function verifyPaystackNow(order: OrderRecord) {
-    const token = await summit.getIdToken();
-    if (!token) return;
-    const res = await fetch("/api/admin/verify-paystack", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ reference: order.reference }),
-    });
-    const data = (await res.json()) as {
-      status?: string;
-      gatewayResponse?: string;
-      error?: string;
-    };
-    if (!res.ok) {
-      summit.toast(data.error || "Paystack check failed.", "error");
-      return;
+    const res = await admin.verifyOrderPaystackServer(order.id);
+    if (res.ok && res.checks) {
+      setVerifyChecks(res.checks);
     }
-    await admin.updateOrderAudited(
-      order.id,
-      {
-        status: data.status === "success" ? "verified" : "needs_review",
-        paystackRaw: JSON.stringify(data),
-      },
-      `Paystack verify check: ${data.status}`,
-    );
   }
 
   async function exportOrdersCsv() {
@@ -610,7 +1274,11 @@ export function OrdersScreen({
     const res = await fetch("/api/admin/export-csv", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ dataset: "orders", rows: visibleOrders }),
+      body: JSON.stringify({
+        dataset: "orders",
+        rows: visibleOrders,
+        reason: `Exported ${visibleOrders.length} orders from ${tab}`,
+      }),
     });
     if (!res.ok) return;
     const blob = await res.blob();
@@ -622,41 +1290,81 @@ export function OrdersScreen({
     URL.revokeObjectURL(url);
   }
 
+  async function exportRecCsv() {
+    if (!latestRecRows.length) return;
+    const ok = await admin.requireRecentAuth();
+    if (!ok) return;
+    const token = await summit.getIdToken();
+    if (!token) return;
+    const res = await fetch("/api/admin/export-csv", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        dataset: "reconciliation",
+        rows: latestRecRows,
+        reason: `Accountant CSV export for run ${latestRec?.fromDate} to ${latestRec?.toDate}`,
+      }),
+    });
+    if (!res.ok) return;
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `ctrlbuild-reconciliation-${latestRec?.fromDate || "run"}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <div className="space-y-6">
       <SectionHeader
         kicker="Console // Paystack Ledger"
-        title="Orders, Paystack Verification & Refunds"
-        subtitle="Inspect webhooks, verify pending payments directly against Paystack, or issue Level 3 refunds."
+        title="Orders, Holds & Reconciliation"
+        subtitle="Inspect transaction timelines, verify 5 Paystack consistency checks, resolve exceptions, mark refunds, and reconcile bank settlements."
         actions={
-          can(role, "exports_orders") ? (
-            <button type="button" onClick={exportOrdersCsv} className={ADMIN_BTN_PRIMARY}>
-              Export Orders CSV
-            </button>
-          ) : null
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1.5 border border-black/25 bg-white px-2.5 py-2 font-space-mono text-[11px]">
+              <input
+                type="checkbox"
+                checked={showSmokeTests}
+                onChange={(e) => setShowSmokeTests(e.target.checked)}
+                className="size-3.5 accent-[#6408cd]"
+              />
+              Show Smoke Tests
+            </label>
+            {can(role, "exports_orders") ? (
+              <button type="button" onClick={() => void exportOrdersCsv()} className={ADMIN_BTN_PRIMARY}>
+                Export Orders CSV
+              </button>
+            ) : null}
+          </div>
         }
       />
 
-      {/* Reconciliation Summary */}
-      <div className="grid gap-3 sm:grid-cols-3">
+      {/* Summary Strip */}
+      <div className="grid gap-3 sm:grid-cols-4">
         <Card title="Registrations Settled" kicker="Firestore Sum">
-          <p className="font-jost text-[28px] font-medium">{naira(regTotalCollected)}</p>
+          <p className="font-jost text-[26px] font-medium">{naira(regTotalCollected)}</p>
         </Card>
-        <Card title="Needs Review Queue" kicker="Exceptions">
-          <p className="font-jost text-[28px] font-medium text-red-700">{needsReview.length}</p>
+        <Card title="Needs Review" kicker="Exceptions">
+          <p className="font-jost text-[26px] font-medium text-red-700">{needsReview.length}</p>
         </Card>
-        <Card title="Orders Recorded" kicker="Ledger Count">
-          <p className="font-jost text-[28px] font-medium">{orders.length}</p>
+        <Card title="Pending Holds" kicker="15m Locks">
+          <p className="font-jost text-[26px] font-medium text-amber-700">{pendingHolds.length}</p>
+        </Card>
+        <Card title="Orders Shown" kicker={showSmokeTests ? "Live + Smoke" : "Live Only"}>
+          <p className="font-jost text-[26px] font-medium">{baseOrders.length}</p>
         </Card>
       </div>
 
-      {/* Filter Tabs */}
+      {/* Screen 8 Tabs */}
       <div className="flex flex-wrap gap-2">
         {(
           [
+            ["all", `All Orders (${baseOrders.length})`],
             ["needs_review", `Needs Review (${needsReview.length})`],
-            ["all", `All Orders (${orders.length})`],
-            ["refunded", "Refunded"],
+            ["holds", `Holds (${pendingHolds.length})`],
+            ...(canReconcile ? ([["reconciliation", "Reconciliation & Settlements"]] as const) : []),
           ] as const
         ).map(([k, lbl]) => (
           <button
@@ -670,148 +1378,556 @@ export function OrdersScreen({
         ))}
       </div>
 
-      {inspectRaw ? (
+      {/* Inspect Order Drawer */}
+      {inspectOrd && tab !== "reconciliation" ? (
         <Card
-          title={`Order ${inspectRaw.reference}`}
-          kicker="Paystack Payload & Settlement"
+          title={`Order ${inspectOrd.reference}`}
+          kicker={`${inspectOrd.tier.toUpperCase()} (${inspectOrd.priceType}) · ${naira(inspectOrd.amountNgn)} · ${inspectOrd.status.toUpperCase()}`}
           right={
             <button
               type="button"
-              onClick={() => setInspectRaw(null)}
+              onClick={() => setInspectOrd(null)}
               className={ADMIN_BTN_OUTLINE}
             >
-              Close
+              Close Drawer
             </button>
           }
         >
-          <pre className="max-h-56 overflow-auto border border-black/20 bg-[#f6f6f6] p-3 font-space-mono text-[12px]">
-            {inspectRaw.paystackRaw || JSON.stringify(inspectRaw, null, 2)}
-          </pre>
+          {/* 5 Consistency Checks + Fee / Metadata */}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="border border-black/15 bg-[#f8f8f8] p-3">
+              <p className="font-space-mono text-[11px] font-bold uppercase text-black">
+                5 Paystack Verification Checks
+              </p>
+              <div className="mt-2 grid grid-cols-2 gap-1.5 font-space-mono text-[12px]">
+                {(
+                  [
+                    ["amountMatch", "Amount matches tier"],
+                    ["currencyMatch", "Currency = NGN"],
+                    ["emailMatch", "Email matches"],
+                    ["signatureValid", "Webhook sig valid"],
+                    ["referenceMatch", "Reference unique"],
+                  ] as const
+                ).map(([k, lbl]) => {
+                  const pass = verifyChecks
+                    ? verifyChecks[k]
+                    : k === "signatureValid"
+                      ? inspectOrd.webhookSignatureValid !== false
+                      : inspectOrd.status === "verified" || inspectOrd.status === "paid";
+                  return (
+                    <div key={k} className="flex items-center gap-1.5">
+                      <span className={pass ? "text-emerald-700 font-bold" : "text-amber-700"}>
+                        {pass ? "✓" : "•"}
+                      </span>
+                      <span>{lbl}</span>
+                    </div>
+                  );
+                })}
+              </div>
+              {canReconcile && inspectOrd.feeKobo ? (
+                <p className="mt-2 font-space-mono text-[11px] text-black/70">
+                  Gateway Fee: {naira(Math.round(inspectOrd.feeKobo / 100))} · Channel:{" "}
+                  {inspectOrd.channel || "card"} · Source: {inspectOrd.confirmationSource || "webhook"}
+                </p>
+              ) : null}
+            </div>
 
-          {canResolve ? (
-            <div className="mt-4 space-y-3 border-t border-black/15 pt-3">
+            {/* Event Timeline */}
+            <div className="border border-black/15 bg-[#f8f8f8] p-3">
+              <p className="font-space-mono text-[11px] font-bold uppercase text-black">
+                Order Event Timeline
+              </p>
+              {inspectOrd.events && inspectOrd.events.length > 0 ? (
+                <div className="mt-1.5 max-h-28 overflow-auto space-y-1 font-space-mono text-[11px]">
+                  {inspectOrd.events.map((ev, idx) => (
+                    <div key={`${ev.at}-${idx}`}>
+                      {ev.at.slice(0, 16).replace("T", " ")} · <strong>{ev.type}</strong>:{" "}
+                      {ev.detail}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-1.5 font-space-mono text-[11px] text-black/60">
+                  {inspectOrd.reviewReason || "Created via checkout session."}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Owner-only expandable raw Paystack JSON */}
+          {isOwner ? (
+            <div className="mt-3">
+              <button
+                type="button"
+                onClick={() => setShowRawJson((v) => !v)}
+                className="font-space-mono text-[11px] uppercase text-[#6408cd] underline"
+              >
+                {showRawJson ? "Hide Raw Paystack JSON" : "Show Raw Paystack JSON (Owner Only)"}
+              </button>
+              {showRawJson ? (
+                <pre className="mt-2 max-h-52 overflow-auto border border-black/20 bg-[#f6f6f6] p-3 font-space-mono text-[11px]">
+                  {inspectOrd.paystackRaw || JSON.stringify(inspectOrd, null, 2)}
+                </pre>
+              ) : null}
+            </div>
+          ) : null}
+
+          {/* Actions: Verify, Release Hold, Resolve Exception, Mark Refunded */}
+          {canResolve || isOwner || role === "ops" ? (
+            <div className="mt-4 space-y-4 border-t border-black/15 pt-4">
               <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => void verifyPaystackNow(inspectRaw)}
-                  className={ADMIN_BTN_PRIMARY}
-                >
-                  Verify with Paystack Now
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    admin.updateOrderAudited(
-                      inspectRaw.id,
-                      { status: "verified" },
-                      "Finance manually accepted order",
-                    )
-                  }
-                  className={ADMIN_BTN_OUTLINE}
-                >
-                  Mark Verified / Accept
-                </button>
+                {isOwner || role === "finance" || role === "ops" ? (
+                  <button
+                    type="button"
+                    onClick={() => void verifyPaystackNow(inspectOrd)}
+                    className={ADMIN_BTN_PRIMARY}
+                  >
+                    Verify with Paystack Now
+                  </button>
+                ) : null}
+                {isOwner && inspectOrd.status === "pending" ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await admin.releaseHoldServer(inspectOrd.id);
+                      if (ok) setInspectOrd(null);
+                    }}
+                    className={ADMIN_BTN_OUTLINE}
+                  >
+                    Release Pending Hold
+                  </button>
+                ) : null}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 pt-2">
-                <input
-                  type="text"
-                  value={refundRefInput}
-                  onChange={(e) => setRefundRefInput(e.target.value)}
-                  placeholder="Paystack refund ref..."
-                  className={`${ADMIN_INPUT} max-w-[260px]`}
-                />
-                <button
-                  type="button"
-                  disabled={!refundRefInput.trim()}
-                  onClick={() =>
-                    onRequestConfirm({
-                      level: 3,
-                      title: `Mark Order ${inspectRaw.reference} Refunded`,
-                      summary: `Marks order and attendee ${inspectRaw.email} as REFUNDED with Paystack reference ${refundRefInput}.`,
-                      typedWord: "REFUND",
-                      confirmLabel: "Confirm Refund",
-                      onConfirm: async (reason) => {
-                        await admin.updateOrderAudited(
-                          inspectRaw.id,
-                          { status: "refunded", refundReference: refundRefInput.trim() },
-                          reason,
-                        );
-                        await admin.updateAttendeeAudited(
-                          inspectRaw.uid,
-                          { refundStatus: "refunded" },
-                          `Order refunded (${refundRefInput.trim()})`,
-                        );
-                        setInspectRaw(null);
-                      },
-                    })
-                  }
-                  className={ADMIN_BTN_DANGER}
-                >
-                  Mark Refunded
-                </button>
-              </div>
+              {/* Needs Review Resolution Dialog */}
+              {canResolve ? (
+                <div className="border border-black/20 bg-[#f8f8f8] p-3">
+                  <p className="font-space-mono text-[12px] font-bold uppercase text-black">
+                    Resolve Exception / Manual Reconciliation
+                  </p>
+                  <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                    <select
+                      value={reasonCode}
+                      onChange={(e) => setReasonCode(e.target.value)}
+                      className={ADMIN_INPUT}
+                    >
+                      {ORDER_REASON_CODES.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={resolutionAction}
+                      onChange={(e) =>
+                        setResolutionAction(e.target.value as typeof resolutionAction)
+                      }
+                      className={ADMIN_INPUT}
+                    >
+                      <option value="accept_confirm">Accept & Confirm Pass</option>
+                      <option value="mark_abandoned">Mark Abandoned</option>
+                      <option value="mark_duplicate_void">Void Duplicate</option>
+                      <option value="keep_review">Keep in Needs Review</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={resolveNote}
+                      onChange={(e) => setResolveNote(e.target.value)}
+                      placeholder="Resolution note (min 5 chars)..."
+                      className={ADMIN_INPUT}
+                    />
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-space-mono text-[11px] text-black/65">
+                      Impact preview:{" "}
+                      {resolutionAction === "accept_confirm"
+                        ? `Marks order verified and unlocks ${inspectOrd.tier.toUpperCase()} pass for attendee.`
+                        : `Updates order status (${resolutionAction}) without unlocking paid pass.`}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={resolveNote.trim().length < 5}
+                      onClick={async () => {
+                        const ok = await admin.resolveOrderServer(inspectOrd.id, {
+                          reasonCode,
+                          resolutionAction,
+                          note: resolveNote.trim(),
+                        });
+                        if (ok) setInspectOrd(null);
+                      }}
+                      className={ADMIN_BTN_PRIMARY}
+                    >
+                      Apply Resolution
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Level 3 + Step-up Mark Refunded */}
+              {canResolve && inspectOrd.status !== "refunded" ? (
+                <div className="border border-red-600/35 bg-red-50/40 p-3">
+                  <p className="font-space-mono text-[12px] font-bold uppercase text-red-800">
+                    Mark Refunded (Level 3 + Step-Up Re-Auth)
+                  </p>
+                  {isPostSept3 ? (
+                    <p className="mt-1 font-space-mono text-[11px] text-amber-900">
+                      Notice: Standard refund cutoff (3 Sept 2027) has passed. This refund will be flagged as a post-cutoff goodwill refund.
+                    </p>
+                  ) : null}
+                  <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                    <input
+                      type="text"
+                      value={refundRefInput}
+                      onChange={(e) => setRefundRefInput(e.target.value)}
+                      placeholder="Paystack refund ref..."
+                      className={ADMIN_INPUT}
+                    />
+                    <input
+                      type="number"
+                      value={refundAmountInput}
+                      onChange={(e) => setRefundAmountInput(Number(e.target.value))}
+                      placeholder="Refund amount (₦)"
+                      className={ADMIN_INPUT}
+                    />
+                    {isOwner && inspectOrd.priceType === "early" ? (
+                      <label className="flex items-center gap-2 font-space-mono text-[11px]">
+                        <input
+                          type="checkbox"
+                          checked={restoreEarlyBird}
+                          onChange={(e) => setRestoreEarlyBird(e.target.checked)}
+                          className="size-4 accent-[#6408cd]"
+                        />
+                        Restore +1 Early Bird seat
+                      </label>
+                    ) : null}
+                  </div>
+                  <div className="mt-2 flex justify-end">
+                    <button
+                      type="button"
+                      disabled={!refundRefInput.trim()}
+                      onClick={() =>
+                        onRequestConfirm({
+                          level: 3,
+                          title: `Mark Order ${inspectOrd.reference} Refunded`,
+                          summary: `Marks order (${naira(refundAmountInput)}) and attendee ${isSupport ? maskEmail(inspectOrd.email) : inspectOrd.email} REFUNDED with Paystack ref ${refundRefInput}.${isPostSept3 ? " Flagged as post-Sept 3 goodwill refund." : ""}`,
+                          typedWord: "REFUND",
+                          requireReason: true,
+                          confirmLabel: "Confirm Refund",
+                          onConfirm: async (reason) => {
+                            const res = await admin.markOrderRefundedServer(inspectOrd.id, {
+                              refundReference: refundRefInput.trim(),
+                              refundAmountNgn: refundAmountInput,
+                              restoreEarlyBird,
+                              reason,
+                              confirmWord: "REFUND",
+                            });
+                            if (res.ok) setInspectOrd(null);
+                          },
+                        })
+                      }
+                      className={ADMIN_BTN_DANGER}
+                    >
+                      Mark Refunded
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </div>
           ) : null}
         </Card>
       ) : null}
 
-      <Card>
-        {visibleOrders.length === 0 ? (
-          <p className="font-switzer text-[14px] text-black/65">
-            No orders in this queue yet. Completed & flagged Paystack transactions appear here in real time.
-          </p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left font-space-mono text-[12px]">
-              <thead>
-                <tr className="border-b border-black/20 text-black/65">
-                  <th className="py-2 pr-3">Reference</th>
-                  <th className="py-2 pr-3">Email</th>
-                  <th className="py-2 pr-3">Tier</th>
-                  <th className="py-2 pr-3">Amount</th>
-                  <th className="py-2 pr-3">Status</th>
-                  <th className="py-2 pr-3">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleOrders.map((ord) => (
-                  <tr key={ord.id} className="border-b border-black/10">
-                    <td className="py-2 pr-3 font-bold">{ord.reference}</td>
-                    <td className="py-2 pr-3">{ord.email}</td>
-                    <td className="py-2 pr-3 uppercase">
-                      {ord.tier} ({ord.priceType})
-                    </td>
-                    <td className="py-2 pr-3">{naira(ord.amountNgn)}</td>
-                    <td className="py-2 pr-3">
-                      <StatusPill
-                        tone={
-                          ord.status === "verified" || ord.status === "paid"
-                            ? "green"
-                            : ord.status === "needs_review" || ord.status === "refunded"
-                              ? "red"
-                              : "amber"
-                        }
-                      >
-                        {ord.status}
-                      </StatusPill>
-                    </td>
-                    <td className="py-2 pr-3">
-                      <button
-                        type="button"
-                        onClick={() => setInspectRaw(ord)}
-                        className="uppercase text-[#6408cd] underline"
-                      >
-                        Inspect / Resolve
-                      </button>
-                    </td>
+      {/* TAB: RECONCILIATION & SETTLEMENTS (STRICTLY Owner & Finance) */}
+      {tab === "reconciliation" && canReconcile ? (
+        <div className="space-y-4">
+          <Card title="Run Paystack vs Orders Reconciliation" kicker="Max 31 Days Per Run">
+            <div className="grid gap-3 sm:grid-cols-4">
+              <label className="block">
+                <span className="font-space-mono text-[11px] uppercase">From Date</span>
+                <input
+                  type="date"
+                  value={recFrom}
+                  onChange={(e) => setRecFrom(e.target.value)}
+                  className={`${ADMIN_INPUT} mt-1`}
+                />
+              </label>
+              <label className="block">
+                <span className="font-space-mono text-[11px] uppercase">To Date</span>
+                <input
+                  type="date"
+                  value={recTo}
+                  onChange={(e) => setRecTo(e.target.value)}
+                  className={`${ADMIN_INPUT} mt-1`}
+                />
+              </label>
+              <div className="flex items-end">
+                <button
+                  type="button"
+                  disabled={runningRec}
+                  onClick={async () => {
+                    setRunningRec(true);
+                    await admin.runReconciliationServer(recFrom, recTo);
+                    setRunningRec(false);
+                  }}
+                  className={ADMIN_BTN_PRIMARY}
+                >
+                  {runningRec ? "Running..." : "Run Reconciliation"}
+                </button>
+              </div>
+              {latestRec ? (
+                <div className="flex items-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void exportRecCsv()}
+                    className={ADMIN_BTN_OUTLINE}
+                  >
+                    Accountant CSV
+                  </button>
+                  {!latestRec.signedOffBy ? (
+                    <button
+                      type="button"
+                      onClick={() => void admin.signOffReconciliationServer(latestRec.id)}
+                      className={ADMIN_BTN_OUTLINE}
+                    >
+                      Sign Off Run
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+
+            {latestRec ? (
+              <div className="mt-4 space-y-3 border-t border-black/15 pt-4">
+                <div className="grid gap-2 sm:grid-cols-5 font-space-mono text-[12px]">
+                  <div className="border border-black/15 p-2">
+                    <span className="text-[10px] uppercase text-black/60">Paystack Gross</span>
+                    <p className="font-bold">{naira(latestRec.paystackGrossNgn)}</p>
+                  </div>
+                  <div className="border border-black/15 p-2">
+                    <span className="text-[10px] uppercase text-black/60">Paystack Fees</span>
+                    <p className="font-bold">{naira(latestRec.paystackFeesNgn)}</p>
+                  </div>
+                  <div className="border border-black/15 p-2">
+                    <span className="text-[10px] uppercase text-black/60">Paystack Net</span>
+                    <p className="font-bold text-emerald-700">{naira(latestRec.paystackNetNgn)}</p>
+                  </div>
+                  <div className="border border-black/15 p-2">
+                    <span className="text-[10px] uppercase text-black/60">Matched</span>
+                    <p className="font-bold">{latestRec.matchedCount}</p>
+                  </div>
+                  <div className="border border-black/15 p-2">
+                    <span className="text-[10px] uppercase text-black/60">Discrepancies</span>
+                    <p
+                      className={`font-bold ${
+                        latestRec.discrepancyCount > 0 ? "text-red-700" : "text-emerald-700"
+                      }`}
+                    >
+                      {latestRec.discrepancyCount}
+                    </p>
+                  </div>
+                </div>
+
+                <p className="font-space-mono text-[11px] text-black/70">
+                  Window {latestRec.fromDate} → {latestRec.toDate} · Run by {latestRec.createdBy} ·{" "}
+                  {latestRec.signedOffBy
+                    ? `Signed off by ${latestRec.signedOffBy} (${latestRec.signedOffAt?.slice(0, 16)})`
+                    : "Pending finance sign-off"}
+                </p>
+
+                {latestRecRows.length > 0 ? (
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-left font-space-mono text-[12px]">
+                      <thead>
+                        <tr className="border-b border-black/20 text-black/65">
+                          <th className="py-1.5 pr-3">Reference</th>
+                          <th className="py-1.5 pr-3">Category</th>
+                          <th className="py-1.5 pr-3">Orders (₦)</th>
+                          <th className="py-1.5 pr-3">Paystack (₦)</th>
+                          <th className="py-1.5 pr-3">Detail</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {latestRecRows.map((row, idx) => (
+                          <tr key={`${row.reference}-${idx}`} className="border-b border-black/10">
+                            <td className="py-1.5 pr-3 font-bold">{row.reference}</td>
+                            <td className="py-1.5 pr-3">
+                              <StatusPill tone="amber">{row.category}</StatusPill>
+                            </td>
+                            <td className="py-1.5 pr-3">{naira(row.ordersAmount)}</td>
+                            <td className="py-1.5 pr-3">{naira(row.paystackAmount)}</td>
+                            <td className="py-1.5 pr-3">{row.detail}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="font-space-mono text-[12px] text-emerald-800">
+                    Zero discrepancies found across all Paystack & Firestore orders in this window.
+                  </p>
+                )}
+              </div>
+            ) : null}
+          </Card>
+
+          <Card title="Paystack Bank Payout Settlements Tracker" kicker="Bank Ledger">
+            <div className="grid gap-2 sm:grid-cols-5">
+              <input
+                type="date"
+                value={stlDate}
+                onChange={(e) => setStlDate(e.target.value)}
+                className={ADMIN_INPUT}
+              />
+              <input
+                type="number"
+                value={stlAmount || ""}
+                onChange={(e) => setStlAmount(Number(e.target.value))}
+                placeholder="Net bank amount (₦)"
+                className={ADMIN_INPUT}
+              />
+              <input
+                type="text"
+                value={stlRef}
+                onChange={(e) => setStlRef(e.target.value)}
+                placeholder="Bank / Paystack payout ref..."
+                className={ADMIN_INPUT}
+              />
+              <input
+                type="text"
+                value={stlNotes}
+                onChange={(e) => setStlNotes(e.target.value)}
+                placeholder="Notes..."
+                className={ADMIN_INPUT}
+              />
+              <button
+                type="button"
+                disabled={stlAmount <= 0 || !stlRef.trim()}
+                onClick={async () => {
+                  const ok = await admin.recordSettlementServer({
+                    settledDate: stlDate,
+                    amountNgn: stlAmount,
+                    bankReference: stlRef,
+                    notes: stlNotes,
+                  });
+                  if (ok) {
+                    setStlAmount(0);
+                    setStlRef("");
+                    setStlNotes("");
+                  }
+                }}
+                className={ADMIN_BTN_PRIMARY}
+              >
+                Record Payout
+              </button>
+            </div>
+
+            {settlements.length > 0 ? (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full border-collapse text-left font-space-mono text-[12px]">
+                  <thead>
+                    <tr className="border-b border-black/20 text-black/65">
+                      <th className="py-1.5 pr-3">Date</th>
+                      <th className="py-1.5 pr-3">Amount</th>
+                      <th className="py-1.5 pr-3">Bank Reference</th>
+                      <th className="py-1.5 pr-3">Recorded By</th>
+                      <th className="py-1.5 pr-3">Notes</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {settlements.map((s) => (
+                      <tr key={s.id} className="border-b border-black/10">
+                        <td className="py-1.5 pr-3">{s.settledDate}</td>
+                        <td className="py-1.5 pr-3 font-bold text-emerald-700">
+                          {naira(s.amountNgn)}
+                        </td>
+                        <td className="py-1.5 pr-3">{s.bankReference}</td>
+                        <td className="py-1.5 pr-3">{s.recordedBy}</td>
+                        <td className="py-1.5 pr-3">{s.notes || "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="mt-3 font-space-mono text-[12px] text-black/55">
+                No bank payout settlements logged yet.
+              </p>
+            )}
+          </Card>
+        </div>
+      ) : (
+        /* Orders Table (All / Needs Review / Holds) */
+        <Card>
+          {visibleOrders.length === 0 ? (
+            <EmptyState
+              title="No orders in this queue"
+              body="Completed, held, and flagged Paystack transactions appear here in real time."
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left font-space-mono text-[12px]">
+                <thead>
+                  <tr className="border-b border-black/20 text-black/65">
+                    <th className="py-2 pr-3">Reference</th>
+                    <th className="py-2 pr-3">Email</th>
+                    <th className="py-2 pr-3">Tier</th>
+                    <th className="py-2 pr-3">Amount</th>
+                    {canReconcile ? <th className="py-2 pr-3">Fee</th> : null}
+                    <th className="py-2 pr-3">Status</th>
+                    <th className="py-2 pr-3">Action</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
+                </thead>
+                <tbody>
+                  {visibleOrders.map((ord) => (
+                    <tr key={ord.id} className="border-b border-black/10 hover:bg-[#f8f8f8]">
+                      <td className="py-2 pr-3 font-bold">
+                        {ord.reference}
+                        {ord.smokeTest ? (
+                          <span className="ml-1 bg-black/10 px-1 text-[10px]">SMOKE</span>
+                        ) : null}
+                      </td>
+                      <td className="py-2 pr-3">
+                        {isSupport ? maskEmail(ord.email || "") : ord.email}
+                      </td>
+                      <td className="py-2 pr-3 uppercase">
+                        {ord.tier} ({ord.priceType})
+                      </td>
+                      <td className="py-2 pr-3">{naira(ord.amountNgn)}</td>
+                      {canReconcile ? (
+                        <td className="py-2 pr-3">
+                          {ord.feeKobo ? naira(Math.round(ord.feeKobo / 100)) : "—"}
+                        </td>
+                      ) : null}
+                      <td className="py-2 pr-3">
+                        <StatusPill
+                          tone={
+                            ord.status === "verified" || ord.status === "paid"
+                              ? "green"
+                              : ord.status === "needs_review" || ord.status === "refunded"
+                                ? "red"
+                                : "amber"
+                          }
+                        >
+                          {ord.status}
+                        </StatusPill>
+                      </td>
+                      <td className="py-2 pr-3">
+                        <button
+                          type="button"
+                          onClick={() => openInspect(ord)}
+                          className="uppercase text-[#6408cd] underline"
+                        >
+                          Inspect
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      )}
     </div>
   );
 }

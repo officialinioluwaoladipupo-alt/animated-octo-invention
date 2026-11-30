@@ -502,13 +502,27 @@ function CheckoutForm({ tier }: { tier: PaidTier }) {
 
   const price = store.priceFor(tier);
   const earlyLeft = store.earlySeatsLeft(tier);
-  const regular = PRICES[tier].regular;
+  const regular = store.regularPriceFor(tier);
   const earlyGone =
     price !== null &&
     !price.earlyBird &&
     store.phase === "open" &&
     store.attendee.isWaitlisted &&
     earlyLeft === 0;
+
+  if (!store.configFlags.paymentsEnabled) {
+    return (
+      <div>
+        <p className="font-switzer text-[15px] leading-[1.45] text-black">
+          Ticket sales are paused briefly while we update capacity or pricing. Please check back in
+          a moment.
+        </p>
+        <Button type="button" variant="outline" className="mt-5 w-full" onClick={close}>
+          Close
+        </Button>
+      </div>
+    );
+  }
 
   if (!price) {
     return (
@@ -919,7 +933,7 @@ function VaultLinkRow({
 
 function PassPortal() {
   const store = useSummit();
-  const { open, openAdmin } = useFlow();
+  const { open } = useFlow();
   const [copied, setCopied] = useState(false);
 
   if (!store.user) {
@@ -959,21 +973,6 @@ function PassPortal() {
   return (
     <div className="space-y-5">
       <GoogleAccountBar />
-
-      {store.isAdmin ? (
-        <div className="flex items-center justify-between border border-[#6408cd] bg-[#f4ebff] px-3.5 py-2.5">
-          <span className="font-space-mono text-[12px] uppercase text-[#6408cd]">
-            Organizer Admin access active
-          </span>
-          <button
-            type="button"
-            onClick={openAdmin}
-            className="bg-[#6408cd] px-3 py-1 font-space-mono text-[12px] uppercase text-white hover:bg-black"
-          >
-            Open Admin CMS →
-          </button>
-        </div>
-      ) : null}
 
       {attendee.status === "unregistered" ? (
         <div className="border border-[#383838] p-4">

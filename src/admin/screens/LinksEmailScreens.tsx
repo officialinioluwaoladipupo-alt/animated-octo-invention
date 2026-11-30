@@ -1,362 +1,481 @@
-import { useEffect, useState } from "react";
-import { can, maskEmail } from "../rbac";
-import { useAdminConsole, type ExtendedVaultPro, type ExtendedVaultStandard } from "../store";
-import type { EmailTemplateRecord } from "../types";
+import { useEffect, useMemo, useState } from "react";
+import { DEFAULT_VAULT_LINK_DEFS } from "../defaults";
+import {
+  can,
+  EMAIL_ALLOWED_PLACEHOLDERS,
+  formatWatTimestamp,
+  maskEmail,
+  runEmailLint,
+} from "../rbac";
+import { useAdminConsole } from "../store";
+import type {
+  EmailSuppressionRecord,
+  EmailTemplateRecord,
+  VaultTestSimulationResult,
+} from "../types";
 import {
   ADMIN_BTN_DANGER,
   ADMIN_BTN_OUTLINE,
   ADMIN_BTN_PRIMARY,
   ADMIN_INPUT,
+  ADMIN_TEXTAREA,
   Card,
   SectionHeader,
   StatusPill,
   type ConfirmSpec,
 } from "../components/AdminUi";
 
+// ============================================================================
+// SCREEN 9: LINKS VAULT
+// ============================================================================
 export function LinksVaultScreen({
   onRequestConfirm,
 }: {
   onRequestConfirm: (spec: ConfirmSpec) => void;
 }) {
   const admin = useAdminConsole();
-  const { vaultFree, vaultStandard, vaultPro, attendees, config } = admin;
+  const { config, vaultFree, vaultStandard, vaultPro, vaultLinkMeta, attendees } = admin;
 
-  const [freeForm, setFreeForm] = useState(vaultFree);
-  const [stdForm, setStdForm] = useState<ExtendedVaultStandard>(vaultStandard);
-  const [proForm, setProForm] = useState<ExtendedVaultPro>(vaultPro);
+  const metaMap = useMemo(
+    () => new Map(vaultLinkMeta.map((m) => [m.key || m.id || "", m])),
+    [vaultLinkMeta],
+  );
+
+  const [linkDrafts, setLinkDrafts] = useState<
+    Record<string, { url: string; visibleFrom: "open" | "live" | "after" }>
+  >({});
+  const [streamNote, setStreamNote] = useState(vaultFree.streamNote || "");
+  const [roundtableSchedule, setRoundtableSchedule] = useState(vaultPro.roundtableSchedule || "");
+  const [certificateNote, setCertificateNote] = useState(vaultStandard.certificateNote || "");
+  const [passcodeInput, setPasscodeInput] = useState("");
   const [passcodeRevealed, setPasscodeRevealed] = useState(false);
-  const [simTier, setSimTier] = useState<"waitlist" | "free" | "standard" | "pro">("standard");
+  const [notifyPaidOnRotate, setNotifyPaidOnRotate] = useState(false);
+  const [saving, setSaving] = useState(false);
 
-  useEffect(() => setFreeForm(vaultFree), [vaultFree]);
-  useEffect(() => setStdForm(vaultStandard), [vaultStandard]);
-  useEffect(() => setProForm(vaultPro), [vaultPro]);
+  const [simPhase, setSimPhase] = useState<string>(config.phase);
+  const [simResult, setSimResult] = useState<VaultTestSimulationResult | null>(null);
+  const [checkingLinks, setCheckingLinks] = useState(false);
 
-  async function revealPasscode() {
-    setPasscodeRevealed((prev) => !prev);
-    if (!passcodeRevealed) {
-      await admin.writeAudit({
-        action: "reveal_zoom_passcode",
-        targetCollection: "vault",
-        targetId: "standard",
-        reason: "Admin viewed unmasked Zoom room passcode",
-      });
+  // Sync incoming Firestore vault data into editable state cleanly
+  useEffect(() => {
+    const initial: Record<string, { url: string; visibleFrom: "open" | "live" | "after" }> = {};
+    for (const def of DEFAULT_VAULT_LINK_DEFS) {
+      const meta = metaMap.get(def.key);
+      let url = meta?.url || "";
+      if (!url) {
+        if (def.vaultDoc === "free") url = vaultFree.youtubeStreamUrl || "";
+        else if (def.vaultDoc === "pro") {
+          url = (vaultPro as unknown as Record<string, string>)[def.vaultField] || "";
+        } else if (def.vaultField === "sessionReplays" && def.replaySlot) {
+          url = vaultStandard.sessionReplays?.[def.replaySlot] || "";
+        } else {
+          url = (vaultStandard as unknown as Record<string, string>)[def.vaultField] || "";
+        }
+      }
+      initial[def.key] = {
+        url,
+        visibleFrom: meta?.visibleFrom || def.defaultVisibleFrom,
+      };
+    }
+    setLinkDrafts(initial);
+    setStreamNote(vaultFree.streamNote || "");
+    setRoundtableSchedule(vaultPro.roundtableSchedule || "");
+    setCertificateNote(vaultStandard.certificateNote || "");
+  }, [metaMap, vaultFree, vaultPro, vaultStandard]);
+
+  const paidCount = useMemo(
+    () =>
+      attendees.filter(
+        (a) =>
+          (a.status === "paid_standard" || a.status === "paid_pro") &&
+          !a.anonymised &&
+          a.refundStatus !== "refunded",
+      ).length,
+    [attendees],
+  );
+
+  const lastTestFresh = useMemo(() => {
+    if (!config.lastLinksTestAt) return false;
+    const ms = Date.parse(config.lastLinksTestAt);
+    return !Number.isNaN(ms) && Date.now() - ms < 24 * 3600_000;
+  }, [config.lastLinksTestAt]);
+
+  async function handleRevealPasscode() {
+    if (passcodeRevealed) {
+      setPasscodeRevealed(false);
+      setPasscodeInput("");
+      return;
+    }
+    const revealed = await admin.revealZoomPasscodeServer();
+    if (revealed !== null) {
+      setPasscodeInput(revealed);
+      setPasscodeRevealed(true);
     }
   }
 
-  function rotateZoomLink() {
-    const paidEmails = attendees
-      .filter((a) => a.status === "paid_standard" || a.status === "paid_pro")
-      .map((a) => a.email);
-    onRequestConfirm({
-      level: 2,
-      title: "Rotate Live Zoom Room Link",
-      summary: `Replaces the primary Zoom URL and offers instant re-notification to ${paidEmails.length} paid attendees.`,
-      requireReason: true,
-      defaultReason: "Security rotation of Zoom join link",
-      onConfirm: async (reason) => {
-        await admin.saveLinksVault("standard", stdForm, reason);
-        if (paidEmails.length > 0 && stdForm.zoomJoinUrl) {
-          await admin.sendAdminEmail({
-            mode: "single",
-            to: paidEmails.slice(0, 50),
-            subject: "[CTRL] + BUILD 2027 — Updated Zoom Room Link",
-            text: `Hi,\n\nWe updated the live Zoom link for security.\nNew link: ${stdForm.zoomJoinUrl}\nPasscode: ${stdForm.zoomPasscode}\n\n— [CTRL] + BUILD Team`,
-          });
-        }
-      },
-    });
+  function handleSaveLinks() {
+    for (const def of DEFAULT_VAULT_LINK_DEFS) {
+      const u = (linkDrafts[def.key]?.url || "").trim();
+      if (u && !/^https:\/\//i.test(u)) {
+        return;
+      }
+    }
+
+    const doSave = async (reason?: string) => {
+      setSaving(true);
+      try {
+        await admin.saveVaultAllServer({
+          links: linkDrafts,
+          streamNote,
+          zoomPasscode: passcodeRevealed ? passcodeInput : vaultStandard.zoomPasscode || "",
+          roundtableSchedule,
+          certificateNote,
+          notifyPaidOnRotate,
+          reason,
+        });
+        setNotifyPaidOnRotate(false);
+      } finally {
+        setSaving(false);
+      }
+    };
+
+    if (notifyPaidOnRotate) {
+      onRequestConfirm({
+        level: 2,
+        title: "Rotate Link & Email Paid Attendees?",
+        summary: `This updates the vault URLs and queues a live-access alert email to ${paidCount} active Standard/Pro attendee(s).`,
+        requireReason: true,
+        minReasonLength: 8,
+        onConfirm: async (reason) => {
+          await doSave(reason);
+        },
+      });
+    } else {
+      void doSave();
+    }
   }
 
-  const completeness = [
-    { label: "youtube_live (Free+)", ok: Boolean(freeForm.youtubeStreamUrl) },
-    { label: "zoom_summit_day1 (Standard+)", ok: Boolean(stdForm.zoomJoinUrl) },
-    { label: "zoom_build_day (Standard+)", ok: Boolean(stdForm.zoomBuildDayUrl) },
-    { label: "replay_playlist (After)", ok: Boolean(stdForm.replayPlaylistUrl) },
-    { label: "workshop (Standard+)", ok: Boolean(stdForm.workshopJoinUrl) },
-    { label: "downloads (Standard+)", ok: Boolean(stdForm.resourcePackUrl) },
-    { label: "roundtable (Pro)", ok: Boolean(proForm.roundtableUrl) },
-    { label: "directory (Pro)", ok: Boolean(proForm.directoryUrl) },
-  ];
+  const hasInvalidHttpUrl = DEFAULT_VAULT_LINK_DEFS.some((def) => {
+    const u = (linkDrafts[def.key]?.url || "").trim();
+    return Boolean(u) && !/^https:\/\//i.test(u);
+  });
 
   return (
     <div className="space-y-6">
       <SectionHeader
-        kicker="Console // Entitlements"
-        title="Links Vault & Entitlement Tester"
-        subtitle="Strict HTTPS links served dynamically by pass tier. Passcode reveals are audit-logged."
+        kicker="Screen 9 // Access Vault"
+        title="Links Vault & Entitlement Proof"
+        subtitle="HTTPS-only links across Free, Standard & Pro tiers. Passcodes stay masked and redacted in audit diffs."
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={checkingLinks}
+              onClick={async () => {
+                setCheckingLinks(true);
+                try {
+                  await admin.bulkCheckVaultLinksServer();
+                } finally {
+                  setCheckingLinks(false);
+                }
+              }}
+              className={ADMIN_BTN_OUTLINE}
+            >
+              {checkingLinks ? "Checking URLs…" : "Bulk Check Links"}
+            </button>
+            <button
+              type="button"
+              disabled={saving || hasInvalidHttpUrl}
+              onClick={handleSaveLinks}
+              className={ADMIN_BTN_PRIMARY}
+            >
+              {saving ? "Saving…" : "Save All Links"}
+            </button>
+          </div>
+        }
       />
 
-      {/* Phase Completeness & Entitlement Simulator */}
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card title="Phase Completeness Check" kicker={`Current Phase: ${config.phase}`}>
-          <div className="grid grid-cols-2 gap-2">
-            {completeness.map((c) => (
-              <div key={c.label} className="flex items-center justify-between border border-black/15 px-2.5 py-1.5">
-                <span className="truncate font-space-mono text-[11px]">{c.label}</span>
-                <StatusPill tone={c.ok ? "green" : "amber"}>{c.ok ? "SET" : "EMPTY"}</StatusPill>
+      {/* Readiness & 24h Test Guard Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border border-[#383838] bg-white p-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusPill tone={lastTestFresh ? "green" : "amber"}>
+            {lastTestFresh ? "Links tested < 24h ✓" : "Test as tier required before Go Live"}
+          </StatusPill>
+          {config.lastLinksTestAt ? (
+            <span className="font-space-mono text-[12px] text-black/70">
+              Last test: {formatWatTimestamp(config.lastLinksTestAt)} ({config.lastLinksTestSummary || ""})
+            </span>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={simPhase}
+            onChange={(e) => setSimPhase(e.target.value)}
+            aria-label="Simulation phase"
+            className="border border-[#383838] bg-[#f8f8f8] px-2.5 py-1.5 font-space-mono text-[12px]"
+          >
+            <option value="waitlist">Phase: Waitlist</option>
+            <option value="open">Phase: Open</option>
+            <option value="live">Phase: Live</option>
+            <option value="after">Phase: After</option>
+          </select>
+          <button
+            type="button"
+            onClick={async () => {
+              const res = await admin.testVaultAsTierServer(simPhase);
+              if (res) setSimResult(res);
+            }}
+            className={ADMIN_BTN_PRIMARY}
+          >
+            Test as Tier
+          </button>
+        </div>
+      </div>
+
+      {/* Entitlement Simulation Proof Panel */}
+      {simResult ? (
+        <Card
+          title="Entitlement Simulation Proof"
+          kicker={`Simulated Phase: ${simResult.phase.toUpperCase()}`}
+          right={
+            <StatusPill tone={simResult.passedAssertions ? "green" : "red"}>
+              {simResult.passedAssertions ? "ALL ASSERTIONS PASS" : "LEAK DETECTED"}
+            </StatusPill>
+          }
+        >
+          <div className="mb-3 flex flex-wrap gap-2">
+            {simResult.notes.map((n, i) => (
+              <span
+                key={i}
+                className="border border-black/20 bg-[#f6f6f6] px-2.5 py-1 font-space-mono text-[12px]"
+              >
+                {n}
+              </span>
+            ))}
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {simResult.tiers.map((t) => (
+              <div key={t.tier} className="border border-black/20 bg-[#fafafa] p-3">
+                <p className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
+                  {t.tier} ({t.allowedKeys.length} active)
+                </p>
+                {t.allowedKeys.length === 0 ? (
+                  <p className="mt-2 font-switzer text-[13px] text-black/60">
+                    No links exposed for this tier/phase.
+                  </p>
+                ) : (
+                  <ul className="mt-2 space-y-1 font-space-mono text-[11px] text-black">
+                    {t.allowedKeys.map((k) => (
+                      <li key={k}>✓ {k}</li>
+                    ))}
+                  </ul>
+                )}
               </div>
             ))}
           </div>
         </Card>
+      ) : null}
 
-        <Card title="Test as Tier Simulator" kicker="Access Verification">
-          <div className="flex flex-wrap gap-2">
-            {(["waitlist", "free", "standard", "pro"] as const).map((t) => (
-              <button
-                key={t}
-                type="button"
-                onClick={() => setSimTier(t)}
-                className={simTier === t ? ADMIN_BTN_PRIMARY : ADMIN_BTN_OUTLINE}
-              >
-                {t}
-              </button>
-            ))}
-          </div>
-          <ul className="mt-3 space-y-1 border-t border-black/10 pt-2.5 font-space-mono text-[12px]">
-            <li>YouTube Live: {simTier === "waitlist" ? "LOCKED" : freeForm.youtubeStreamUrl || "Pending URL"}</li>
-            <li>
-              Zoom &amp; Replays &amp; Workshop:{" "}
-              {simTier === "standard" || simTier === "pro"
-                ? stdForm.zoomJoinUrl || "Pending URL"
-                : "LOCKED (Standard+)"}
-            </li>
-            <li>
-              Roundtable &amp; Builder Directory:{" "}
-              {simTier === "pro" ? proForm.roundtableUrl || "Pending URL" : "LOCKED (Pro only)"}
-            </li>
-          </ul>
-        </Card>
-      </div>
-
-      {/* Vault Tier Forms */}
+      {/* Zoom Passcode + Rotation Control */}
       <div className="grid gap-4 lg:grid-cols-2">
-        <Card title="Free Live Tier" kicker="vault/free">
+        <Card title="Zoom Passcode & Live Stream Note" kicker="Audited Reveal">
           <div className="space-y-3">
-            <label className="block">
-              <span className="font-space-mono text-[12px] uppercase">youtube_live (HTTPS)</span>
-              <input
-                type="url"
-                value={freeForm.youtubeStreamUrl}
-                onChange={(e) => setFreeForm({ ...freeForm, youtubeStreamUrl: e.target.value })}
-                placeholder="https://youtube.com/live/..."
-                className={`${ADMIN_INPUT} mt-1`}
-              />
-            </label>
-            <label className="block">
-              <span className="font-space-mono text-[12px] uppercase">Stream Note</span>
-              <input
-                type="text"
-                value={freeForm.streamNote}
-                onChange={(e) => setFreeForm({ ...freeForm, streamNote: e.target.value })}
-                className={`${ADMIN_INPUT} mt-1`}
-              />
-            </label>
-            <button
-              type="button"
-              onClick={() => admin.saveLinksVault("free", freeForm, "Updated Free stream links")}
-              className={ADMIN_BTN_PRIMARY}
-            >
-              Save Free Tier
-            </button>
-          </div>
-        </Card>
+            <div>
+              <label className="mb-1 block font-space-mono text-[12px] font-bold uppercase">
+                Zoom Meeting Passcode (Masked in audit diffs as [changed])
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type={passcodeRevealed ? "text" : "password"}
+                  value={passcodeRevealed ? passcodeInput : vaultStandard.zoomPasscode ? "••••••••" : ""}
+                  disabled={!passcodeRevealed}
+                  onChange={(e) => setPasscodeInput(e.target.value)}
+                  placeholder={passcodeRevealed ? "Enter Zoom passcode..." : "Click Reveal to view/edit"}
+                  className={`${ADMIN_INPUT} flex-1`}
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleRevealPasscode()}
+                  className={ADMIN_BTN_OUTLINE}
+                >
+                  {passcodeRevealed ? "Hide" : "Reveal & Edit"}
+                </button>
+              </div>
+            </div>
 
-        <Card title="Pro Tier Additions" kicker="vault/pro">
-          <div className="space-y-3">
-            <label className="block">
-              <span className="font-space-mono text-[12px] uppercase">zoom_roundtable (HTTPS)</span>
+            <div>
+              <label className="mb-1 block font-space-mono text-[12px] font-bold uppercase">
+                Free Stream Note
+              </label>
               <input
-                type="url"
-                value={proForm.roundtableUrl}
-                onChange={(e) => setProForm({ ...proForm, roundtableUrl: e.target.value })}
-                className={`${ADMIN_INPUT} mt-1`}
-              />
-            </label>
-            <label className="block">
-              <span className="font-space-mono text-[12px] uppercase">directory (Builder Directory HTTPS)</span>
-              <input
-                type="url"
-                value={proForm.directoryUrl}
-                onChange={(e) => setProForm({ ...proForm, directoryUrl: e.target.value })}
-                className={`${ADMIN_INPUT} mt-1`}
-              />
-            </label>
-            <label className="block">
-              <span className="font-space-mono text-[12px] uppercase">report_full (HTTPS)</span>
-              <input
-                type="url"
-                value={proForm.reportFullUrl || ""}
-                onChange={(e) => setProForm({ ...proForm, reportFullUrl: e.target.value })}
-                className={`${ADMIN_INPUT} mt-1`}
-              />
-            </label>
-            <button
-              type="button"
-              onClick={() => admin.saveLinksVault("pro", proForm, "Updated Pro vault links")}
-              className={ADMIN_BTN_PRIMARY}
-            >
-              Save Pro Tier
-            </button>
-          </div>
-        </Card>
-      </div>
-
-      {/* Standard Tier Extended 13+ Keyed Links */}
-      <Card
-        title="Standard+ Vault (Zoom Rooms, Passcode, Replays, Downloads, Report)"
-        kicker="vault/standard"
-        right={
-          <button type="button" onClick={rotateZoomLink} className={ADMIN_BTN_DANGER}>
-            Rotate Primary Zoom Link
-          </button>
-        }
-      >
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          <label className="block">
-            <span className="font-space-mono text-[12px] uppercase">zoom_summit_day1</span>
-            <input
-              type="url"
-              value={stdForm.zoomJoinUrl}
-              onChange={(e) => setStdForm({ ...stdForm, zoomJoinUrl: e.target.value })}
-              className={`${ADMIN_INPUT} mt-1`}
-            />
-          </label>
-          <label className="block">
-            <span className="font-space-mono text-[12px] uppercase">zoom_summit_day2</span>
-            <input
-              type="url"
-              value={stdForm.zoomDay2Url || ""}
-              onChange={(e) => setStdForm({ ...stdForm, zoomDay2Url: e.target.value })}
-              className={`${ADMIN_INPUT} mt-1`}
-            />
-          </label>
-          <div className="block">
-            <span className="font-space-mono text-[12px] uppercase">Zoom Passcode (Masked)</span>
-            <div className="mt-1 flex gap-1.5">
-              <input
-                type={passcodeRevealed ? "text" : "password"}
-                value={stdForm.zoomPasscode}
-                onChange={(e) => setStdForm({ ...stdForm, zoomPasscode: e.target.value })}
+                value={streamNote}
+                onChange={(e) => setStreamNote(e.target.value)}
+                placeholder="Stream starts 10:00 WAT on YouTube..."
                 className={ADMIN_INPUT}
               />
-              <button type="button" onClick={revealPasscode} className={ADMIN_BTN_OUTLINE}>
-                {passcodeRevealed ? "Hide" : "Reveal"}
-              </button>
             </div>
           </div>
-          <label className="block">
-            <span className="font-space-mono text-[12px] uppercase">zoom_build_day</span>
-            <input
-              type="url"
-              value={stdForm.zoomBuildDayUrl || ""}
-              onChange={(e) => setStdForm({ ...stdForm, zoomBuildDayUrl: e.target.value })}
-              className={`${ADMIN_INPUT} mt-1`}
-            />
-          </label>
-          <label className="block">
-            <span className="font-space-mono text-[12px] uppercase">build_day_replay</span>
-            <input
-              type="url"
-              value={stdForm.buildDayReplayUrl || ""}
-              onChange={(e) => setStdForm({ ...stdForm, buildDayReplayUrl: e.target.value })}
-              className={`${ADMIN_INPUT} mt-1`}
-            />
-          </label>
-          <label className="block">
-            <span className="font-space-mono text-[12px] uppercase">session_replays playlist</span>
-            <input
-              type="url"
-              value={stdForm.replayPlaylistUrl}
-              onChange={(e) => setStdForm({ ...stdForm, replayPlaylistUrl: e.target.value })}
-              className={`${ADMIN_INPUT} mt-1`}
-            />
-          </label>
-          <label className="block">
-            <span className="font-space-mono text-[12px] uppercase">workshop link</span>
-            <input
-              type="url"
-              value={stdForm.workshopJoinUrl}
-              onChange={(e) => setStdForm({ ...stdForm, workshopJoinUrl: e.target.value })}
-              className={`${ADMIN_INPUT} mt-1`}
-            />
-          </label>
-          <label className="block">
-            <span className="font-space-mono text-[12px] uppercase">downloads (Resource packs)</span>
-            <input
-              type="url"
-              value={stdForm.resourcePackUrl}
-              onChange={(e) => setStdForm({ ...stdForm, resourcePackUrl: e.target.value })}
-              className={`${ADMIN_INPUT} mt-1`}
-            />
-          </label>
-          <label className="block">
-            <span className="font-space-mono text-[12px] uppercase">report_summary</span>
-            <input
-              type="url"
-              value={stdForm.reportUrl}
-              onChange={(e) => setStdForm({ ...stdForm, reportUrl: e.target.value })}
-              className={`${ADMIN_INPUT} mt-1`}
-            />
-          </label>
-          <label className="block">
-            <span className="font-space-mono text-[12px] uppercase">certificate_template</span>
-            <input
-              type="url"
-              value={stdForm.certificateTemplateUrl || ""}
-              onChange={(e) => setStdForm({ ...stdForm, certificateTemplateUrl: e.target.value })}
-              className={`${ADMIN_INPUT} mt-1`}
-            />
-          </label>
-          <label className="block sm:col-span-2">
-            <span className="font-space-mono text-[12px] uppercase">Certificate Note</span>
-            <input
-              type="text"
-              value={stdForm.certificateNote}
-              onChange={(e) => setStdForm({ ...stdForm, certificateNote: e.target.value })}
-              className={`${ADMIN_INPUT} mt-1`}
-            />
-          </label>
-        </div>
+        </Card>
 
-        {/* Per-Session 1-6 Replays */}
-        <div className="mt-4 border-t border-black/15 pt-3">
-          <p className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
-            Individual Session Replays (Sessions 01–06)
-          </p>
-          <div className="mt-2 grid gap-2 sm:grid-cols-3">
-            {["01", "02", "03", "04", "05", "06"].map((n) => (
-              <label key={n} className="block">
-                <span className="font-space-mono text-[11px] uppercase">Session {n} Replay</span>
+        <Card title="Rotate & Schedule Notes" kicker="Link Rotation Broadcast">
+          <div className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block font-space-mono text-[12px] font-bold uppercase">
+                  Roundtable Schedule (Pro)
+                </label>
                 <input
-                  type="url"
-                  value={stdForm.sessionReplays?.[n] || ""}
-                  onChange={(e) =>
-                    setStdForm({
-                      ...stdForm,
-                      sessionReplays: { ...(stdForm.sessionReplays || {}), [n]: e.target.value },
-                    })
-                  }
-                  placeholder="https://..."
-                  className={`${ADMIN_INPUT} mt-0.5`}
+                  value={roundtableSchedule}
+                  onChange={(e) => setRoundtableSchedule(e.target.value)}
+                  placeholder="Sat 18 Sep · 16:00 WAT"
+                  className={ADMIN_INPUT}
                 />
-              </label>
-            ))}
-          </div>
-        </div>
+              </div>
+              <div>
+                <label className="mb-1 block font-space-mono text-[12px] font-bold uppercase">
+                  Certificate Vault Note
+                </label>
+                <input
+                  value={certificateNote}
+                  onChange={(e) => setCertificateNote(e.target.value)}
+                  placeholder="Available after Day 2 close..."
+                  className={ADMIN_INPUT}
+                />
+              </div>
+            </div>
 
-        <div className="mt-4 flex justify-end">
-          <button
-            type="button"
-            onClick={() => admin.saveLinksVault("standard", stdForm, "Updated Standard vault links")}
-            className={ADMIN_BTN_PRIMARY}
-          >
-            Save Standard Vault Links
-          </button>
+            <label className="flex cursor-pointer items-start gap-2.5 border border-amber-700/40 bg-amber-50 p-3">
+              <input
+                type="checkbox"
+                checked={notifyPaidOnRotate}
+                onChange={(e) => setNotifyPaidOnRotate(e.target.checked)}
+                className="mt-0.5 size-4 accent-[#6408cd]"
+              />
+              <span className="font-switzer text-[13px] text-amber-950">
+                <strong>Email paid attendees on Save</strong> — Use when rotating a leaked or dead Zoom
+                URL ({paidCount} active paid attendees).
+              </span>
+            </label>
+          </div>
+        </Card>
+      </div>
+
+      {hasInvalidHttpUrl ? (
+        <div className="border-2 border-red-700 bg-red-50 p-3 font-space-mono text-[12px] font-bold text-red-900">
+          BLOCKED: One or more non-empty URLs do not start with https://.
+        </div>
+      ) : null}
+
+      {/* Canonical 18-Row Access Links Table */}
+      <Card
+        title="All Access & Vault Links (18 Canonical Keys)"
+        kicker="Server-Enforced Phase & Tier Visibility"
+      >
+        <p className="mb-3 font-switzer text-[13px] text-black/70">
+          Links marked <strong>visibleFrom: live</strong> are never returned before Live phase, even to
+          paid users. Zoom and YouTube block automated bots, so Bulk Check results are advisory.
+        </p>
+
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[820px] border-collapse text-left">
+            <thead>
+              <tr className="border-b-2 border-black bg-[#f6f6f6] font-space-mono text-[11px] uppercase text-black/70">
+                <th className="p-2.5">Key &amp; Resource</th>
+                <th className="p-2.5">HTTPS URL</th>
+                <th className="p-2.5">Visible From</th>
+                <th className="p-2.5">Visible To</th>
+                <th className="p-2.5">Health / Updated</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-black/10 text-[13px]">
+              {DEFAULT_VAULT_LINK_DEFS.map((def) => {
+                const draft = linkDrafts[def.key] || {
+                  url: "",
+                  visibleFrom: def.defaultVisibleFrom,
+                };
+                const meta = metaMap.get(def.key);
+                const badUrl = Boolean(draft.url.trim()) && !/^https:\/\//i.test(draft.url.trim());
+                return (
+                  <tr key={def.key} className="hover:bg-[#fafafa]">
+                    <td className="p-2.5 align-top">
+                      <p className="font-space-grotesk font-bold text-black">{def.label}</p>
+                      <p className="font-space-mono text-[11px] text-[#6408cd]">{def.key}</p>
+                    </td>
+                    <td className="p-2.5 align-top">
+                      <input
+                        type="url"
+                        value={draft.url}
+                        onChange={(e) =>
+                          setLinkDrafts((prev) => ({
+                            ...prev,
+                            [def.key]: { ...draft, url: e.target.value },
+                          }))
+                        }
+                        placeholder="https://..."
+                        className={`${ADMIN_INPUT} ${badUrl ? "border-red-700 bg-red-50" : ""}`}
+                      />
+                    </td>
+                    <td className="p-2.5 align-top">
+                      <select
+                        value={draft.visibleFrom}
+                        onChange={(e) =>
+                          setLinkDrafts((prev) => ({
+                            ...prev,
+                            [def.key]: {
+                              ...draft,
+                              visibleFrom: e.target.value as "open" | "live" | "after",
+                            },
+                          }))
+                        }
+                        className="border border-[#383838] bg-white px-2 py-2 font-space-mono text-[12px]"
+                      >
+                        <option value="open">Open</option>
+                        <option value="live">Live</option>
+                        <option value="after">After</option>
+                      </select>
+                    </td>
+                    <td className="p-2.5 align-top font-space-mono text-[12px]">
+                      <StatusPill
+                        tone={
+                          def.tierMin === "pro"
+                            ? "purple"
+                            : def.tierMin === "standard"
+                              ? "amber"
+                              : "green"
+                        }
+                      >
+                        {def.visibleTo}
+                      </StatusPill>
+                    </td>
+                    <td className="p-2.5 align-top font-space-mono text-[11px] text-black/70">
+                      {meta?.lastCheckedStatus ? (
+                        <p className={meta.lastCheckedOk ? "text-emerald-800" : "text-amber-800"}>
+                          {meta.lastCheckedStatus}
+                        </p>
+                      ) : (
+                        <p className="text-black/45">Not checked</p>
+                      )}
+                      {meta?.lastChangedAt ? (
+                        <p className="mt-0.5 text-black/55">
+                          {formatWatTimestamp(meta.lastChangedAt)} · {meta.lastChangedBy}
+                        </p>
+                      ) : null}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       </Card>
     </div>
   );
 }
+
+// ============================================================================
+// SCREEN 10: EMAIL & COMMS (Templates · Queue · Campaigns · Reminders · Suppression)
+// ============================================================================
+type EmailSubTab = "templates" | "queue" | "campaigns" | "reminders" | "suppression";
 
 export function EmailCommsScreen({
   onRequestConfirm,
@@ -364,317 +483,1121 @@ export function EmailCommsScreen({
   onRequestConfirm: (spec: ConfirmSpec) => void;
 }) {
   const admin = useAdminConsole();
-  const summit = useSummit();
-  const { emailTemplates, emailCampaigns, emailSuppression, attendees, role } = admin;
-  const [tab, setTab] = useState<"templates" | "campaigns" | "reminders" | "suppression">("templates");
-  const [selectedTpl, setSelectedTpl] = useState<EmailTemplateRecord>(emailTemplates[0]);
+  const {
+    role,
+    config,
+    emailTemplates,
+    emailQueue,
+    emailReminders,
+    emailSuppression,
+    attendees,
+    savedViews,
+  } = admin;
 
-  const [segment, setSegment] = useState<"all_waitlist" | "all_paid" | "free_live" | "opt_in_only">(
-    "opt_in_only",
+  const canTemplates = can(role, "email_templates");
+  const canCampaigns = can(role, "email_send_segment");
+  const canSuppressionRemove = role === "owner";
+  const canSuppressionAdd = role === "owner" || role === "ops";
+
+  const [tab, setTab] = useState<EmailSubTab>(canTemplates ? "templates" : "queue");
+
+  // --- Tab A: Templates state ---
+  const [selectedTplKey, setSelectedTplKey] = useState(
+    emailTemplates[0]?.key || "waitlist_confirm",
   );
-  const [cmpSubject, setCmpSubject] = useState("");
-  const [cmpBody, setCmpBody] = useState("");
-  const [testSentBeforeSend, setTestSentBeforeSend] = useState(false);
-  const [supEmail, setSupEmail] = useState("");
+  const currentTpl = useMemo(
+    () => emailTemplates.find((t) => t.key === selectedTplKey) || emailTemplates[0],
+    [emailTemplates, selectedTplKey],
+  );
+  const [tplDraft, setTplDraft] = useState<EmailTemplateRecord | null>(currentTpl || null);
+  const [previewMode, setPreviewMode] = useState<"desktop" | "mobile">("desktop");
+  const [savingTpl, setSavingTpl] = useState(false);
 
   useEffect(() => {
-    const found = emailTemplates.find((t) => t.key === selectedTpl?.key) || emailTemplates[0];
-    if (found) setSelectedTpl(found);
-  }, [emailTemplates, selectedTpl?.key]);
+    if (currentTpl) setTplDraft(currentTpl);
+  }, [currentTpl]);
 
-  const suppressedSet = new Set(emailSuppression.map((s) => s.email.toLowerCase()));
-  const segmentRecipients = attendees.filter((a) => {
-    if (suppressedSet.has(a.email.toLowerCase())) return false;
-    if (segment === "all_waitlist") return a.isWaitlisted;
-    if (segment === "all_paid") return a.status === "paid_standard" || a.status === "paid_pro";
-    if (segment === "free_live") return a.status === "free_live";
-    return Boolean(a.updatesOptIn);
-  });
-
-  async function sendTestCampaign() {
-    if (!summit.user?.email || !cmpSubject.trim() || !cmpBody.trim()) return;
-    const res = await admin.sendAdminEmail({
-      mode: "test",
-      to: [summit.user.email],
-      subject: `[TEST] ${cmpSubject}`,
-      text: cmpBody,
+  const tplLint = useMemo(() => {
+    if (!tplDraft) return [];
+    return runEmailLint({
+      key: tplDraft.key,
+      category: tplDraft.category || "transactional",
+      subject: tplDraft.subject,
+      preheader: tplDraft.preheader || "",
+      body: tplDraft.body,
+      phase: config.phase,
     });
-    if (res.ok) setTestSentBeforeSend(true);
-  }
+  }, [config.phase, tplDraft]);
+  const tplHasBlocker = tplLint.some((i) => i.severity === "blocker");
 
-  function triggerCampaignSend() {
-    if (segmentRecipients.length === 0) return;
-    if (segmentRecipients.length > 200 && !testSentBeforeSend) {
-      summit.toast("Send a test email to yourself first when targeting > 200 recipients.", "error");
-      return;
+  const tplHistory = useMemo(() => {
+    if (!tplDraft?.versionsJson) return [];
+    try {
+      return JSON.parse(tplDraft.versionsJson) as {
+        version: number;
+        subject: string;
+        preheader?: string;
+        body: string;
+        note: string;
+        by: string;
+        at: string;
+      }[];
+    } catch {
+      return [];
     }
-    onRequestConfirm({
-      level: 2,
-      title: `Send Campaign to ${segmentRecipients.length} Recipients`,
-      summary: `Segment: ${segment}. Estimated throttle time: ~${Math.ceil(segmentRecipients.length / 14)}s.`,
-      confirmLabel: "Send Campaign",
-      onConfirm: async () => {
-        await admin.sendAdminEmail({
+  }, [tplDraft]);
+
+  // --- Tab C: Campaigns 5-step wizard state ---
+  const [cmpStep, setCmpStep] = useState<1 | 2 | 3 | 4 | 5>(1);
+  const [cmpTplKey, setCmpTplKey] = useState(emailTemplates[0]?.key || "topics_released");
+  const [cmpSubject, setCmpSubject] = useState("");
+  const [cmpBody, setCmpBody] = useState("");
+  const [cmpCategory, setCmpCategory] = useState<"transactional" | "marketing">("marketing");
+  const [cmpSegment, setCmpSegment] = useState("waitlist");
+  const [cmpCountry, setCmpCountry] = useState("");
+  const [cmpStudio, setCmpStudio] = useState("");
+  const [cmpTestSent, setCmpTestSent] = useState(false);
+  const [cmpScheduleAt, setCmpScheduleAt] = useState("");
+  const [cmpWarmup, setCmpWarmup] = useState(true);
+  const [launchingCmp, setLaunchingCmp] = useState(false);
+
+  useEffect(() => {
+    const t = emailTemplates.find((x) => x.key === cmpTplKey);
+    if (t) {
+      setCmpSubject(t.subject);
+      setCmpBody(t.body);
+      setCmpCategory(t.category || "marketing");
+      setCmpTestSent(false);
+    }
+  }, [cmpTplKey, emailTemplates]);
+
+  const suppressedSet = useMemo(
+    () => new Set(emailSuppression.map((s) => s.email.toLowerCase())),
+    [emailSuppression],
+  );
+
+  const cmpAudienceAnalysis = useMemo(() => {
+    let base = attendees.filter((a) => !a.anonymised && Boolean(a.email));
+    if (cmpSegment === "waitlist") base = base.filter((a) => a.isWaitlisted);
+    else if (cmpSegment === "waitlist_not_paid")
+      base = base.filter((a) => a.isWaitlisted && a.status !== "paid_standard" && a.status !== "paid_pro");
+    else if (cmpSegment === "free") base = base.filter((a) => a.status === "free_live");
+    else if (cmpSegment === "standard") base = base.filter((a) => a.status === "paid_standard");
+    else if (cmpSegment === "pro") base = base.filter((a) => a.status === "paid_pro");
+    else if (cmpSegment === "all_paid")
+      base = base.filter((a) => a.status === "paid_standard" || a.status === "paid_pro");
+    else if (cmpSegment === "opt_in_only") base = base.filter((a) => a.updatesOptIn !== false);
+    else if (cmpSegment.startsWith("view:")) {
+      const sv = savedViews.find((v) => v.id === cmpSegment.slice(5));
+      if (sv?.filters?.status) base = base.filter((a) => a.status === sv.filters.status);
+    }
+
+    if (cmpCountry.trim()) {
+      const q = cmpCountry.trim().toLowerCase();
+      base = base.filter((a) => (a.city || "").toLowerCase().includes(q));
+    }
+    if (cmpStudio.trim()) {
+      const q = cmpStudio.trim().toLowerCase();
+      base = base.filter((a) => (a.organization || "").toLowerCase().includes(q));
+    }
+
+    const excludedSuppressed = base.filter((a) => suppressedSet.has(a.email.toLowerCase()));
+    const nonSuppressed = base.filter((a) => !suppressedSet.has(a.email.toLowerCase()));
+    const excludedConsent =
+      cmpCategory === "marketing" ? nonSuppressed.filter((a) => a.updatesOptIn === false) : [];
+    const eligible =
+      cmpCategory === "marketing"
+        ? nonSuppressed.filter((a) => a.updatesOptIn !== false)
+        : nonSuppressed;
+
+    return {
+      matchedTotal: base.length,
+      excludedSuppressedCount: excludedSuppressed.length,
+      excludedConsentCount: excludedConsent.length,
+      eligible,
+    };
+  }, [attendees, cmpCategory, cmpCountry, cmpSegment, cmpStudio, savedViews, suppressedSet]);
+
+  // --- Tab B: Queue metrics ---
+  const queueMetrics = useMemo(() => {
+    const queued = emailQueue.filter((q) => q.status === "queued" || q.status === "sending");
+    const sent = emailQueue.filter((q) => q.status === "sent");
+    const failed = emailQueue.filter((q) => q.status === "failed");
+    const skipped = emailQueue.filter(
+      (q) => q.status === "suppressed" || q.status === "skipped_no_consent",
+    );
+    return { queued, sent, failed, skipped };
+  }, [emailQueue]);
+
+  // --- Tab E: Suppression ---
+  const [supQuery, setSupQuery] = useState("");
+  const [supEmail, setSupEmail] = useState("");
+  const [supReason, setSupReason] = useState<EmailSuppressionRecord["reason"]>("unsubscribed");
+  const [supNote, setSupNote] = useState("");
+
+  const filteredSuppression = useMemo(() => {
+    const q = supQuery.trim().toLowerCase();
+    if (!q) return emailSuppression;
+    return emailSuppression.filter(
+      (s) =>
+        s.email.toLowerCase().includes(q) ||
+        s.reason.toLowerCase().includes(q) ||
+        (s.note || "").toLowerCase().includes(q),
+    );
+  }, [emailSuppression, supQuery]);
+
+  async function launchCampaignNow() {
+    const count = cmpAudienceAnalysis.eligible.length;
+    const execute = async (reason?: string) => {
+      setLaunchingCmp(true);
+      try {
+        const res = await admin.enqueueEmailServer({
           mode: "campaign",
-          to: segmentRecipients.map((r) => r.email),
+          templateKey: cmpTplKey,
+          category: cmpCategory,
           subject: cmpSubject,
-          text: cmpBody,
-          segment,
+          body: cmpBody,
+          segment: cmpSegment,
+          recipients: cmpAudienceAnalysis.eligible.map((a) => ({
+            uid: a.uid,
+            email: a.email,
+            displayName: a.displayName,
+            tier: a.status,
+            updatesOptIn: a.updatesOptIn,
+            anonymised: a.anonymised,
+          })),
+          scheduledFor: cmpScheduleAt || undefined,
+          stagedWarmup: cmpWarmup,
+          reason,
         });
-        setTestSentBeforeSend(false);
-      },
-    });
+        if (res.ok) {
+          setTab("queue");
+          setCmpStep(1);
+        }
+      } finally {
+        setLaunchingCmp(false);
+      }
+    };
+
+    if (count > 1000) {
+      onRequestConfirm({
+        level: 3,
+        title: `Send Campaign to ${count} Attendees?`,
+        summary: `High-volume broadcast (>1,000 recipients). Requires step-up authentication and typed confirmation.`,
+        typedWord: "SEND",
+        requireReason: true,
+        minReasonLength: 10,
+        onConfirm: async (reason) => {
+          await execute(reason);
+        },
+      });
+    } else if (count > 200) {
+      onRequestConfirm({
+        level: 2,
+        title: `Queue Campaign to ${count} Attendees?`,
+        summary: `Category: ${cmpCategory.toUpperCase()} · Warm-up: ${cmpWarmup ? "Staged 50 -> 200 -> rest" : "Immediate"}`,
+        requireReason: true,
+        minReasonLength: 8,
+        onConfirm: async (reason) => {
+          await execute(reason);
+        },
+      });
+    } else {
+      await execute(`Campaign to ${count} attendees (${cmpSegment})`);
+    }
   }
 
   return (
     <div className="space-y-6">
       <SectionHeader
-        kicker="Console // Communications"
-        title="Email Templates, Campaigns & Suppression"
-        subtitle="Suppressed emails and unsubscribed attendees are excluded automatically."
+        kicker="Screen 10 // Communications"
+        title="Email Templates, Queue & Campaigns"
+        subtitle="Fixed transactional/marketing rules, pre-send lint, opt-in enforcement, reminders & suppression list."
         actions={
           <div className="flex flex-wrap gap-1.5">
             {(
               [
-                ["templates", "Templates"],
-                ["campaigns", "Campaigns"],
-                ["reminders", "Reminders (48h/24h/1h)"],
-                ["suppression", `Suppression (${emailSuppression.length})`],
-              ] as const
-            ).map(([k, lbl]) => (
+                canTemplates ? { id: "templates", label: "Templates" } : null,
+                { id: "queue", label: `Queue (${queueMetrics.queued.length})` },
+                canCampaigns ? { id: "campaigns", label: "Campaigns" } : null,
+                canTemplates ? { id: "reminders", label: `Reminders (${emailReminders.length})` } : null,
+                { id: "suppression", label: `Suppression (${emailSuppression.length})` },
+              ].filter(Boolean) as { id: EmailSubTab; label: string }[]
+            ).map((t) => (
               <button
-                key={k}
+                key={t.id}
                 type="button"
-                onClick={() => setTab(k)}
-                className={tab === k ? ADMIN_BTN_PRIMARY : ADMIN_BTN_OUTLINE}
+                onClick={() => setTab(t.id)}
+                className={tab === t.id ? ADMIN_BTN_PRIMARY : ADMIN_BTN_OUTLINE}
               >
-                {lbl}
+                {t.label}
               </button>
             ))}
           </div>
         }
       />
 
-      {tab === "templates" && selectedTpl ? (
-        <div className="grid gap-4 lg:grid-cols-[240px_minmax(0,1fr)]">
-          <Card title="6 Core Templates">
+      {/* TAB A: TEMPLATES */}
+      {tab === "templates" && tplDraft ? (
+        <div className="grid gap-4 lg:grid-cols-12">
+          <Card title="Templates (11)" kicker="Fixed Category" className="lg:col-span-4">
             <div className="space-y-1.5">
-              {emailTemplates.map((t) => (
-                <button
-                  key={t.key}
-                  type="button"
-                  onClick={() => setSelectedTpl(t)}
-                  className={`block w-full border px-3 py-2 text-left font-space-mono text-[12px] ${
-                    t.key === selectedTpl.key
-                      ? "border-[#6408cd] bg-[#f4ebff] font-bold text-[#6408cd]"
-                      : "border-black/15 bg-white text-black"
-                  }`}
-                >
-                  {t.name}
-                </button>
-              ))}
+              {emailTemplates.map((t) => {
+                const active = t.key === tplDraft.key;
+                return (
+                  <button
+                    key={t.key}
+                    type="button"
+                    onClick={() => setSelectedTplKey(t.key)}
+                    className={`flex w-full cursor-pointer items-center justify-between border px-3 py-2 text-left transition-colors ${
+                      active
+                        ? "border-black bg-[#121212] text-[#e2ff51]"
+                        : "border-black/15 bg-white text-black hover:bg-[#f6f6f6]"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-space-grotesk text-[13px] font-bold">{t.name}</p>
+                      <p className="font-space-mono text-[11px] opacity-75">
+                        {t.key} · {t.category || "transactional"}
+                      </p>
+                    </div>
+                    {t.paused ? <StatusPill tone="amber">Paused</StatusPill> : null}
+                  </button>
+                );
+              })}
             </div>
           </Card>
 
-          <Card title={selectedTpl.name} kicker={`Template Key: ${selectedTpl.key}`}>
-            <div className="space-y-3">
-              <label className="block">
-                <span className="font-space-mono text-[12px] uppercase">Subject Line</span>
-                <input
-                  type="text"
-                  value={selectedTpl.subject}
-                  onChange={(e) => setSelectedTpl({ ...selectedTpl, subject: e.target.value })}
-                  className={`${ADMIN_INPUT} mt-1`}
-                />
-              </label>
-              <label className="block">
-                <span className="font-space-mono text-[12px] uppercase">Message Body</span>
-                <textarea
-                  rows={8}
-                  value={selectedTpl.body}
-                  onChange={(e) => setSelectedTpl({ ...selectedTpl, body: e.target.value })}
-                  className={`${ADMIN_INPUT} mt-1`}
-                />
-              </label>
-              <div className="flex flex-wrap justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    summit.user?.email &&
-                    admin.sendAdminEmail({
-                      mode: "test",
-                      to: [summit.user.email],
-                      subject: `[TEST] ${selectedTpl.subject}`,
-                      text: selectedTpl.body,
-                    })
-                  }
-                  className={ADMIN_BTN_OUTLINE}
-                >
-                  Send Test to Me
-                </button>
-                <button
-                  type="button"
-                  onClick={() => admin.saveEmailTemplate(selectedTpl)}
-                  className={ADMIN_BTN_PRIMARY}
-                >
-                  Save Template
-                </button>
+          <div className="space-y-4 lg:col-span-8">
+            <Card
+              title={tplDraft.name}
+              kicker={`v${tplDraft.version || 1} · Category: ${(tplDraft.category || "transactional").toUpperCase()} (Locked)`}
+              right={
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void admin.enqueueEmailServer({
+                        mode: "test",
+                        templateKey: tplDraft.key,
+                        category: tplDraft.category || "transactional",
+                        subject: `[TEST] ${tplDraft.subject}`,
+                        body: tplDraft.body,
+                      })
+                    }
+                    className={ADMIN_BTN_OUTLINE}
+                  >
+                    Send Test to Me
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingTpl || tplHasBlocker}
+                    onClick={async () => {
+                      setSavingTpl(true);
+                      try {
+                        await admin.saveEmailTemplateServer(tplDraft);
+                      } finally {
+                        setSavingTpl(false);
+                      }
+                    }}
+                    className={ADMIN_BTN_PRIMARY}
+                  >
+                    {savingTpl ? "Saving…" : "Save Template"}
+                  </button>
+                </div>
+              }
+            >
+              <div className="space-y-3">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 flex justify-between font-space-mono text-[11px] font-bold uppercase">
+                      <span>Subject</span>
+                      <span className={tplDraft.subject.length > 70 ? "text-red-700" : "text-black/60"}>
+                        {tplDraft.subject.length}/70
+                      </span>
+                    </label>
+                    <input
+                      value={tplDraft.subject}
+                      onChange={(e) => setTplDraft({ ...tplDraft, subject: e.target.value })}
+                      className={ADMIN_INPUT}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 flex justify-between font-space-mono text-[11px] font-bold uppercase">
+                      <span>Preheader</span>
+                      <span
+                        className={
+                          (tplDraft.preheader || "").length > 110 ? "text-red-700" : "text-black/60"
+                        }
+                      >
+                        {(tplDraft.preheader || "").length}/110
+                      </span>
+                    </label>
+                    <input
+                      value={tplDraft.preheader || ""}
+                      onChange={(e) => setTplDraft({ ...tplDraft, preheader: e.target.value })}
+                      className={ADMIN_INPUT}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block font-space-mono text-[11px] font-bold uppercase">
+                    Body (Allowed placeholders: {EMAIL_ALLOWED_PLACEHOLDERS.join(" ")})
+                  </label>
+                  <textarea
+                    rows={8}
+                    value={tplDraft.body}
+                    onChange={(e) => setTplDraft({ ...tplDraft, body: e.target.value })}
+                    className={ADMIN_TEXTAREA}
+                  />
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block font-space-mono text-[11px] font-bold uppercase">
+                      Version Change Note
+                    </label>
+                    <input
+                      value={tplDraft.lastChangeNote || ""}
+                      onChange={(e) => setTplDraft({ ...tplDraft, lastChangeNote: e.target.value })}
+                      placeholder="Short note for version history..."
+                      className={ADMIN_INPUT}
+                    />
+                  </div>
+                  <label className="flex cursor-pointer items-center gap-2 self-end border border-black/15 bg-[#f8f8f8] px-3 py-2">
+                    <input
+                      type="checkbox"
+                      checked={tplDraft.paused}
+                      onChange={(e) => setTplDraft({ ...tplDraft, paused: e.target.checked })}
+                      className="size-4 accent-[#6408cd]"
+                    />
+                    <span className="font-space-mono text-[12px] font-bold uppercase">
+                      Pause automated sends for this template
+                    </span>
+                  </label>
+                </div>
+
+                {/* Email Lint Engine */}
+                <div className="border border-black/15 bg-[#f8f8f8] p-3">
+                  <p className="font-space-mono text-[11px] font-bold uppercase text-[#6408cd]">
+                    Email Lint Checks
+                  </p>
+                  {tplLint.length === 0 ? (
+                    <p className="mt-1 font-space-mono text-[12px] text-emerald-800">
+                      ✓ All checks clear — subject, preheader, placeholders &amp; phase guard valid.
+                    </p>
+                  ) : (
+                    <ul className="mt-1.5 space-y-1">
+                      {tplLint.map((iss, idx) => (
+                        <li
+                          key={idx}
+                          className={`font-space-mono text-[12px] ${
+                            iss.severity === "blocker" ? "font-bold text-red-700" : "text-amber-800"
+                          }`}
+                        >
+                          [{iss.severity.toUpperCase()}] {iss.message}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+
+                {/* Desktop / Mobile Preview */}
+                <div className="border border-black/20 p-3">
+                  <div className="mb-2 flex items-center justify-between">
+                    <p className="font-space-mono text-[11px] font-bold uppercase text-black/65">
+                      Rendered Preview
+                    </p>
+                    <div className="flex gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewMode("desktop")}
+                        className={`px-2 py-0.5 font-space-mono text-[11px] ${
+                          previewMode === "desktop" ? "bg-black text-[#e2ff51]" : "bg-[#f2f2f2]"
+                        }`}
+                      >
+                        Desktop
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewMode("mobile")}
+                        className={`px-2 py-0.5 font-space-mono text-[11px] ${
+                          previewMode === "mobile" ? "bg-black text-[#e2ff51]" : "bg-[#f2f2f2]"
+                        }`}
+                      >
+                        375px Mobile
+                      </button>
+                    </div>
+                  </div>
+                  <div
+                    className={`border border-black/15 bg-white p-4 ${
+                      previewMode === "mobile" ? "mx-auto max-w-[340px]" : "w-full"
+                    }`}
+                  >
+                    <p className="font-space-grotesk text-[15px] font-bold text-black">
+                      {tplDraft.subject}
+                    </p>
+                    {tplDraft.preheader ? (
+                      <p className="mt-0.5 font-switzer text-[12px] text-black/55">
+                        {tplDraft.preheader}
+                      </p>
+                    ) : null}
+                    <pre className="mt-3 whitespace-pre-wrap font-switzer text-[13px] leading-relaxed text-black/85">
+                      {tplDraft.body}
+                    </pre>
+                  </div>
+                </div>
+
+                {tplHistory.length > 0 ? (
+                  <div className="border-t border-black/15 pt-3">
+                    <p className="mb-2 font-space-mono text-[11px] font-bold uppercase text-black/65">
+                      Version History
+                    </p>
+                    <div className="space-y-1.5">
+                      {tplHistory.map((h) => (
+                        <div
+                          key={h.version}
+                          className="flex flex-wrap items-center justify-between gap-2 border border-black/10 bg-[#fafafa] px-2.5 py-1.5 text-[12px]"
+                        >
+                          <span className="font-space-mono">
+                            v{h.version} · {h.note} ({h.by})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTplDraft({
+                                ...tplDraft,
+                                subject: h.subject,
+                                preheader: h.preheader || "",
+                                body: h.body,
+                                lastChangeNote: `Restored from v${h.version}`,
+                              })
+                            }
+                            className="cursor-pointer font-space-mono text-[11px] uppercase text-[#6408cd] underline"
+                          >
+                            Load Draft
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
               </div>
+            </Card>
+          </div>
+        </div>
+      ) : null}
+
+      {/* TAB B: QUEUE */}
+      {tab === "queue" ? (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <Card title="Queued" kicker="Pending Dispatch">
+              <p className="font-jost text-[28px]">{queueMetrics.queued.length}</p>
+            </Card>
+            <Card title="Sent" kicker="Delivered">
+              <p className="font-jost text-[28px] text-emerald-800">{queueMetrics.sent.length}</p>
+            </Card>
+            <Card title="Failed" kicker="Needs Retry">
+              <p className="font-jost text-[28px] text-red-700">{queueMetrics.failed.length}</p>
+            </Card>
+            <Card title="Suppressed / Opt-Out" kicker="Blocked Automatically">
+              <p className="font-jost text-[28px] text-amber-800">{queueMetrics.skipped.length}</p>
+            </Card>
+          </div>
+
+          <Card
+            title="Dispatch Queue"
+            kicker={config.emailQueuePaused ? "QUEUE PAUSED" : "QUEUE ACTIVE"}
+            right={
+              canCampaigns ? (
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onRequestConfirm({
+                        level: 2,
+                        title: config.emailQueuePaused ? "Resume Email Queue?" : "Pause Email Queue?",
+                        summary: config.emailQueuePaused
+                          ? "Allows due queued and scheduled campaign items to send."
+                          : "Stops automated queue draining until resumed.",
+                        onConfirm: async (reason) => {
+                          await admin.updateSummitConfigAudited(
+                            { emailQueuePaused: !config.emailQueuePaused },
+                            "toggle_email_queue_pause",
+                            reason || "Toggled email queue pause state",
+                          );
+                        },
+                      })
+                    }
+                    className={config.emailQueuePaused ? ADMIN_BTN_DANGER : ADMIN_BTN_OUTLINE}
+                  >
+                    {config.emailQueuePaused ? "Resume Queue" : "Pause Queue"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(config.emailQueuePaused)}
+                    onClick={() => void admin.processEmailQueueServer()}
+                    className={ADMIN_BTN_PRIMARY}
+                  >
+                    Process Due Items
+                  </button>
+                </div>
+              ) : null
+            }
+          >
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[760px] border-collapse text-left font-space-mono text-[12px]">
+                <thead>
+                  <tr className="border-b-2 border-black bg-[#f6f6f6] text-[11px] uppercase text-black/70">
+                    <th className="p-2">Template &amp; Subject</th>
+                    <th className="p-2">Recipient</th>
+                    <th className="p-2">Category</th>
+                    <th className="p-2">Status</th>
+                    <th className="p-2">Scheduled (WAT)</th>
+                    <th className="p-2">Attempts / Error</th>
+                    <th className="p-2">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-black/10">
+                  {emailQueue.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="p-6 text-center font-switzer text-[13px] text-black/60">
+                        Queue is empty. Test sends, rotations, and campaigns appear here.
+                      </td>
+                    </tr>
+                  ) : (
+                    emailQueue.map((item) => (
+                      <tr key={item.id}>
+                        <td className="p-2">
+                          <p className="font-bold text-black">{item.templateKey}</p>
+                          <p className="max-w-[240px] truncate text-[11px] text-black/65">
+                            {item.subject}
+                          </p>
+                        </td>
+                        <td className="p-2">{item.maskedEmail}</td>
+                        <td className="p-2 uppercase">{item.category}</td>
+                        <td className="p-2">
+                          <StatusPill
+                            tone={
+                              item.status === "sent"
+                                ? "green"
+                                : item.status === "failed"
+                                  ? "red"
+                                  : item.status === "queued"
+                                    ? "purple"
+                                    : "amber"
+                            }
+                          >
+                            {item.status}
+                          </StatusPill>
+                        </td>
+                        <td className="p-2">{formatWatTimestamp(item.scheduledFor || item.createdAt)}</td>
+                        <td className="p-2">
+                          <span>{item.attempts}x</span>
+                          {item.lastError ? (
+                            <p className="max-w-[180px] truncate text-[11px] text-red-700">
+                              {item.lastError}
+                            </p>
+                          ) : null}
+                        </td>
+                        <td className="p-2">
+                          {item.status === "failed" && canCampaigns ? (
+                            <button
+                              type="button"
+                              onClick={() => void admin.retryEmailQueueServer(item.id)}
+                              className="cursor-pointer font-space-mono text-[11px] uppercase text-[#6408cd] underline"
+                            >
+                              Retry
+                            </button>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
           </Card>
         </div>
       ) : null}
 
-      {tab === "campaigns" ? (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <Card title="Compose Segment Campaign" kicker="14 req/sec Throttled">
-            {!can(role, "email_send_segment") ? (
-              <p className="font-switzer text-[14px] text-black/70">
-                Segment campaign dispatch is restricted to Owner & Ops.
-              </p>
-            ) : (
-              <div className="space-y-3">
-                <label className="block">
-                  <span className="font-space-mono text-[12px] uppercase">Target Segment</span>
+      {/* TAB C: CAMPAIGNS (5-Step Wizard) */}
+      {tab === "campaigns" && canCampaigns ? (
+        <Card
+          title="5-Step Campaign Wizard"
+          kicker={`Step ${cmpStep} of 5 · Opt-in & Suppression Enforced`}
+        >
+          <div className="mb-5 grid grid-cols-5 gap-1.5 font-space-mono text-[11px]">
+            {[
+              "1. Template",
+              "2. Segment",
+              "3. Audience",
+              "4. Test First",
+              "5. Schedule",
+            ].map((lbl, idx) => {
+              const stepNum = (idx + 1) as 1 | 2 | 3 | 4 | 5;
+              return (
+                <button
+                  key={lbl}
+                  type="button"
+                  onClick={() => setCmpStep(stepNum)}
+                  className={`border px-2 py-1.5 text-center font-bold uppercase ${
+                    cmpStep === stepNum
+                      ? "border-black bg-[#121212] text-[#e2ff51]"
+                      : cmpStep > stepNum
+                        ? "border-emerald-700 bg-emerald-50 text-emerald-900"
+                        : "border-black/20 bg-white text-black/65"
+                  }`}
+                >
+                  {lbl}
+                </button>
+              );
+            })}
+          </div>
+
+          {cmpStep === 1 ? (
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block font-space-mono text-[12px] font-bold uppercase">
+                    Base Template
+                  </label>
                   <select
-                    value={segment}
-                    onChange={(e) => {
-                      setSegment(e.target.value as typeof segment);
-                      setTestSentBeforeSend(false);
-                    }}
-                    className={`${ADMIN_INPUT} mt-1`}
+                    value={cmpTplKey}
+                    onChange={(e) => setCmpTplKey(e.target.value)}
+                    className={ADMIN_INPUT}
                   >
-                    <option value="opt_in_only">Summit updates opted-in</option>
-                    <option value="all_waitlist">All waitlisted registrants</option>
-                    <option value="all_paid">All paid pass holders (Standard + Pro)</option>
-                    <option value="free_live">Free Live pass holders</option>
+                    {emailTemplates.map((t) => (
+                      <option key={t.key} value={t.key}>
+                        {t.name} ({t.category || "transactional"})
+                      </option>
+                    ))}
                   </select>
-                </label>
-
-                <div className="border border-black/15 bg-[#f8f8f8] p-2.5 font-space-mono text-[12px]">
-                  <p>
-                    Estimated Recipients (excluding suppressed): <strong>{segmentRecipients.length}</strong>
-                  </p>
-                  {segmentRecipients.length > 0 ? (
-                    <p className="mt-1 text-black/65">
-                      Sample: {segmentRecipients.slice(0, 5).map((r) => maskEmail(r.email)).join(", ")}
-                    </p>
-                  ) : null}
                 </div>
-
+                <div>
+                  <label className="mb-1 block font-space-mono text-[12px] font-bold uppercase">
+                    Category Rule (Locked from Template)
+                  </label>
+                  <div className="border border-black/20 bg-[#f6f6f6] px-3 py-2 font-space-mono text-[12px] uppercase">
+                    {cmpCategory} —{" "}
+                    {cmpCategory === "marketing"
+                      ? "Strictly skips updatesOptIn=false & adds unsubscribe link"
+                      : "Transactional (skips suppressed & anonymised)"}
+                  </div>
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block font-space-mono text-[12px] font-bold uppercase">
+                  Campaign Subject
+                </label>
                 <input
-                  type="text"
                   value={cmpSubject}
                   onChange={(e) => setCmpSubject(e.target.value)}
-                  placeholder="Campaign subject..."
                   className={ADMIN_INPUT}
                 />
+              </div>
+              <div>
+                <label className="mb-1 block font-space-mono text-[12px] font-bold uppercase">
+                  Body Copy
+                </label>
                 <textarea
                   rows={6}
                   value={cmpBody}
                   onChange={(e) => setCmpBody(e.target.value)}
-                  placeholder="Write plain-text summit announcement..."
-                  className={ADMIN_INPUT}
+                  className={ADMIN_TEXTAREA}
                 />
-                <div className="flex flex-wrap gap-2">
-                  <button type="button" onClick={sendTestCampaign} className={ADMIN_BTN_OUTLINE}>
-                    1. Send Test to Me {testSentBeforeSend ? "✓" : ""}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={segmentRecipients.length === 0 || !cmpSubject.trim() || !cmpBody.trim()}
-                    onClick={triggerCampaignSend}
-                    className={ADMIN_BTN_PRIMARY}
+              </div>
+              <button type="button" onClick={() => setCmpStep(2)} className={ADMIN_BTN_PRIMARY}>
+                Next: Choose Segment →
+              </button>
+            </div>
+          ) : null}
+
+          {cmpStep === 2 ? (
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block font-space-mono text-[12px] font-bold uppercase">
+                    Audience Segment
+                  </label>
+                  <select
+                    value={cmpSegment}
+                    onChange={(e) => setCmpSegment(e.target.value)}
+                    className={ADMIN_INPUT}
                   >
-                    2. Dispatch to Segment ({segmentRecipients.length})
-                  </button>
+                    <option value="waitlist">Waitlist (All)</option>
+                    <option value="waitlist_not_paid">Waitlist (Not Yet Paid)</option>
+                    <option value="free">Free Live Pass Holders</option>
+                    <option value="standard">Standard Pass Holders</option>
+                    <option value="pro">Pro Pass Holders</option>
+                    <option value="all_paid">All Paid Passes (Standard + Pro)</option>
+                    <option value="opt_in_only">All Updates Opt-In</option>
+                    {savedViews.map((sv) => (
+                      <option key={sv.id} value={`view:${sv.id}`}>
+                        Saved View: {sv.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-space-mono text-[12px] font-bold uppercase">
+                    Filter City / Country (Optional)
+                  </label>
+                  <input
+                    value={cmpCountry}
+                    onChange={(e) => setCmpCountry(e.target.value)}
+                    placeholder="e.g. Lagos, Nairobi..."
+                    className={ADMIN_INPUT}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-space-mono text-[12px] font-bold uppercase">
+                    Filter Studio (Optional)
+                  </label>
+                  <input
+                    value={cmpStudio}
+                    onChange={(e) => setCmpStudio(e.target.value)}
+                    placeholder="Studio name..."
+                    className={ADMIN_INPUT}
+                  />
                 </div>
               </div>
-            )}
-          </Card>
-
-          <Card title="Recent Dispatches" kicker="Campaign Log">
-            {emailCampaigns.length === 0 ? (
-              <p className="font-switzer text-[14px] text-black/65">No campaigns dispatched yet.</p>
-            ) : (
-              <div className="space-y-2">
-                {emailCampaigns.map((c) => (
-                  <div key={c.id} className="border border-black/15 p-2.5 font-space-mono text-[12px]">
-                    <div className="flex justify-between">
-                      <strong className="text-[#6408cd]">{c.segment}</strong>
-                      <span>{c.recipientCount} sent</span>
-                    </div>
-                    <p className="mt-0.5 font-switzer text-[13px]">{c.subject}</p>
-                  </div>
-                ))}
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setCmpStep(1)} className={ADMIN_BTN_OUTLINE}>
+                  ← Back
+                </button>
+                <button type="button" onClick={() => setCmpStep(3)} className={ADMIN_BTN_PRIMARY}>
+                  Next: Verify Audience Count →
+                </button>
               </div>
-            )}
-          </Card>
-        </div>
-      ) : null}
+            </div>
+          ) : null}
 
-      {tab === "reminders" ? (
-        <Card title="Automated Summit Reminders" kicker="48h · 24h · 1h Schedules">
-          <div className="space-y-3">
-            {emailTemplates
-              .filter((t) => t.key.startsWith("reminder_"))
-              .map((tpl) => (
-                <div
-                  key={tpl.key}
-                  className="flex items-center justify-between border border-black/15 p-3"
+          {cmpStep === 3 ? (
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="border border-black/15 bg-[#f6f6f6] p-3">
+                  <p className="font-space-mono text-[11px] uppercase text-black/60">Matched</p>
+                  <p className="font-jost text-[28px]">{cmpAudienceAnalysis.matchedTotal}</p>
+                </div>
+                <div className="border border-black/15 bg-[#f6f6f6] p-3">
+                  <p className="font-space-mono text-[11px] uppercase text-black/60">
+                    Excluded (Suppressed / No Opt-In)
+                  </p>
+                  <p className="font-jost text-[28px] text-amber-800">
+                    {cmpAudienceAnalysis.excludedSuppressedCount +
+                      cmpAudienceAnalysis.excludedConsentCount}
+                  </p>
+                </div>
+                <div className="border border-[#6408cd] bg-[#f4ebff] p-3">
+                  <p className="font-space-mono text-[11px] uppercase text-[#6408cd]">
+                    Will Receive Campaign
+                  </p>
+                  <p className="font-jost text-[28px] text-[#6408cd]">
+                    {cmpAudienceAnalysis.eligible.length}
+                  </p>
+                </div>
+              </div>
+
+              <div className="border border-black/15 p-3">
+                <p className="font-space-mono text-[11px] font-bold uppercase text-black/65">
+                  5 Masked Sample Recipients
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {cmpAudienceAnalysis.eligible.slice(0, 5).map((a) => (
+                    <span
+                      key={a.uid}
+                      className="border border-black/20 bg-white px-2.5 py-1 font-space-mono text-[12px]"
+                    >
+                      {maskEmail(a.email)} ({a.status})
+                    </span>
+                  ))}
+                  {cmpAudienceAnalysis.eligible.length === 0 ? (
+                    <span className="font-switzer text-[13px] text-red-700">
+                      Zero eligible recipients match this filter.
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setCmpStep(2)} className={ADMIN_BTN_OUTLINE}>
+                  ← Back
+                </button>
+                <button
+                  type="button"
+                  disabled={cmpAudienceAnalysis.eligible.length === 0}
+                  onClick={() => setCmpStep(4)}
+                  className={ADMIN_BTN_PRIMARY}
                 >
-                  <div>
-                    <p className="font-space-grotesk text-[15px] font-bold">{tpl.name}</p>
-                    <p className="font-space-mono text-[12px] text-black/65">{tpl.subject}</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => admin.saveEmailTemplate({ ...tpl, paused: !tpl.paused })}
-                    className={tpl.paused ? ADMIN_BTN_DANGER : ADMIN_BTN_OUTLINE}
-                  >
-                    {tpl.paused ? "PAUSED" : "ACTIVE"}
-                  </button>
+                  Next: Mandatory Test Send →
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {cmpStep === 4 ? (
+            <div className="space-y-4">
+              <div className="border border-amber-700/40 bg-amber-50 p-4">
+                <p className="font-space-mono text-[12px] font-bold uppercase text-amber-950">
+                  Mandatory Gate: Send a Test Copy First
+                </p>
+                <p className="mt-1 font-switzer text-[13px] text-amber-950">
+                  Every campaign must send a test copy to your own admin inbox before Step 5 unlocks.
+                </p>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await admin.enqueueEmailServer({
+                      mode: "test",
+                      templateKey: cmpTplKey,
+                      category: cmpCategory,
+                      subject: `[CAMPAIGN TEST] ${cmpSubject}`,
+                      body: cmpBody,
+                    });
+                    if (res.ok) setCmpTestSent(true);
+                  }}
+                  className={`${ADMIN_BTN_PRIMARY} mt-3`}
+                >
+                  {cmpTestSent ? "Test Sent ✓ (Send Again)" : "Send Test to My Inbox"}
+                </button>
+              </div>
+
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setCmpStep(3)} className={ADMIN_BTN_OUTLINE}>
+                  ← Back
+                </button>
+                <button
+                  type="button"
+                  disabled={!cmpTestSent}
+                  onClick={() => setCmpStep(5)}
+                  className={ADMIN_BTN_PRIMARY}
+                >
+                  Next: Schedule &amp; Launch →
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {cmpStep === 5 ? (
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block font-space-mono text-[12px] font-bold uppercase">
+                    Schedule Send Time (Blank = Send Now)
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={cmpScheduleAt}
+                    onChange={(e) => setCmpScheduleAt(e.target.value)}
+                    className={ADMIN_INPUT}
+                  />
                 </div>
-              ))}
-          </div>
+                <label className="flex cursor-pointer items-center gap-2.5 self-end border border-black/20 bg-[#f6f6f6] p-2.5">
+                  <input
+                    type="checkbox"
+                    checked={cmpWarmup}
+                    onChange={(e) => setCmpWarmup(e.target.checked)}
+                    className="size-4 accent-[#6408cd]"
+                  />
+                  <span className="font-switzer text-[13px]">
+                    <strong>Staged-send warm-up</strong> (50 now · 200 @ +15m · rest @ +30m)
+                  </span>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={() => setCmpStep(4)} className={ADMIN_BTN_OUTLINE}>
+                  ← Back
+                </button>
+                <button
+                  type="button"
+                  disabled={launchingCmp || cmpAudienceAnalysis.eligible.length === 0}
+                  onClick={() => void launchCampaignNow()}
+                  className={ADMIN_BTN_PRIMARY}
+                >
+                  {launchingCmp
+                    ? "Queueing…"
+                    : `Queue Campaign (${cmpAudienceAnalysis.eligible.length} recipients)`}
+                </button>
+              </div>
+            </div>
+          ) : null}
         </Card>
       ) : null}
 
-      {tab === "suppression" ? (
-        <Card title="Email Suppression List" kicker="Bounces · Unsubscribes · GDPR Erasures">
-          <div className="mb-4 flex gap-2">
-            <input
-              type="email"
-              value={supEmail}
-              onChange={(e) => setSupEmail(e.target.value)}
-              placeholder="Suppress email address..."
-              className={`${ADMIN_INPUT} max-w-[320px]`}
-            />
-            <button
-              type="button"
-              disabled={!supEmail.trim()}
-              onClick={async () => {
-                await admin.addSuppression(supEmail, "unsubscribe");
-                setSupEmail("");
-              }}
-              className={ADMIN_BTN_PRIMARY}
-            >
-              Add Suppression
-            </button>
-          </div>
-          {emailSuppression.length === 0 ? (
-            <p className="font-switzer text-[14px] text-black/65">Suppression list is empty.</p>
+      {/* TAB D: REMINDERS */}
+      {tab === "reminders" && canTemplates ? (
+        <Card
+          title="Automated Event Reminders (48h · 24h · 1h)"
+          kicker="Build Day · Day 1 · Day 2 (WAT Schedule)"
+          right={
+            canCampaigns ? (
+              <button
+                type="button"
+                onClick={() => void admin.regenerateRemindersServer()}
+                className={ADMIN_BTN_PRIMARY}
+              >
+                Regenerate All 9 Reminders
+              </button>
+            ) : null
+          }
+        >
+          {emailReminders.length === 0 ? (
+            <p className="py-6 text-center font-switzer text-[14px] text-black/65">
+              No reminders generated yet. Click <strong>Regenerate All 9 Reminders</strong> above to
+              compute 48h, 24h &amp; 1h send schedules in WAT.
+            </p>
           ) : (
-            <div className="space-y-1.5 font-space-mono text-[12px]">
-              {emailSuppression.map((s) => (
-                <div key={s.id} className="flex justify-between border border-black/15 px-3 py-2">
-                  <span>{s.email}</span>
-                  <StatusPill tone="red">{s.reason}</StatusPill>
-                </div>
-              ))}
+            <div className="grid gap-3 md:grid-cols-3">
+              {emailReminders
+                .slice()
+                .sort((a, b) => a.sendAtIso.localeCompare(b.sendAtIso))
+                .map((rem) => (
+                  <div key={rem.id} className="border border-black/20 bg-[#fafafa] p-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-space-grotesk text-[14px] font-bold text-black">
+                        {rem.label}
+                      </p>
+                      <StatusPill tone={rem.paused ? "amber" : "green"}>
+                        {rem.paused ? "Paused" : rem.status}
+                      </StatusPill>
+                    </div>
+                    <p className="mt-1 font-space-mono text-[12px] text-[#6408cd]">{rem.sendAtWat}</p>
+                    <p className="mt-0.5 font-space-mono text-[11px] text-black/60">
+                      Template: {rem.templateKey}
+                    </p>
+                    {canCampaigns ? (
+                      <button
+                        type="button"
+                        onClick={() => void admin.toggleReminderServer(rem.id, !rem.paused)}
+                        className={`${ADMIN_BTN_OUTLINE} mt-3 w-full py-1.5 text-[11px]`}
+                      >
+                        {rem.paused ? "Resume Reminder" : "Pause Reminder"}
+                      </button>
+                    ) : null}
+                  </div>
+                ))}
             </div>
           )}
         </Card>
+      ) : null}
+
+      {/* TAB E: SUPPRESSION LIST */}
+      {tab === "suppression" ? (
+        <div className="space-y-4">
+          {canSuppressionAdd ? (
+            <Card title="Add to Suppression List" kicker="Blocks Future Sends">
+              <div className="grid gap-3 sm:grid-cols-4">
+                <input
+                  type="email"
+                  value={supEmail}
+                  onChange={(e) => setSupEmail(e.target.value)}
+                  placeholder="address@firm.com"
+                  className={ADMIN_INPUT}
+                />
+                <select
+                  value={supReason}
+                  onChange={(e) =>
+                    setSupReason(e.target.value as EmailSuppressionRecord["reason"])
+                  }
+                  className={ADMIN_INPUT}
+                >
+                  <option value="unsubscribed">Unsubscribed</option>
+                  <option value="bounced">Hard Bounced</option>
+                  <option value="complaint">Spam Complaint (Alerts Owner)</option>
+                  <option value="deleted">GDPR Deleted</option>
+                  <option value="manual">Manual Block</option>
+                </select>
+                <input
+                  value={supNote}
+                  onChange={(e) => setSupNote(e.target.value)}
+                  placeholder="Optional note..."
+                  className={ADMIN_INPUT}
+                />
+                <button
+                  type="button"
+                  disabled={!supEmail.includes("@")}
+                  onClick={async () => {
+                    const ok = await admin.addSuppressionServer(supEmail, supReason, supNote);
+                    if (ok) {
+                      setSupEmail("");
+                      setSupNote("");
+                    }
+                  }}
+                  className={ADMIN_BTN_PRIMARY}
+                >
+                  Add Suppression
+                </button>
+              </div>
+            </Card>
+          ) : null}
+
+          <Card title={`Suppression List (${filteredSuppression.length})`} kicker="Audit Protected">
+            <input
+              type="search"
+              value={supQuery}
+              onChange={(e) => setSupQuery(e.target.value)}
+              placeholder="Search suppressed email or reason..."
+              className={`${ADMIN_INPUT} mb-3 max-w-md`}
+            />
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[680px] border-collapse text-left font-space-mono text-[12px]">
+                <thead>
+                  <tr className="border-b-2 border-black bg-[#f6f6f6] text-[11px] uppercase text-black/70">
+                    <th className="p-2">Email</th>
+                    <th className="p-2">Reason</th>
+                    <th className="p-2">Note</th>
+                    <th className="p-2">Added By</th>
+                    <th className="p-2">Owner Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-black/10">
+                  {filteredSuppression.map((s) => (
+                    <tr key={s.id}>
+                      <td className="p-2 font-bold">{s.email}</td>
+                      <td className="p-2">
+                        <StatusPill tone={s.reason === "complaint" ? "red" : "amber"}>
+                          {s.reason}
+                        </StatusPill>
+                      </td>
+                      <td className="p-2 font-switzer">{s.note || "—"}</td>
+                      <td className="p-2">{s.addedBy}</td>
+                      <td className="p-2">
+                        {canSuppressionRemove ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onRequestConfirm({
+                                level: 2,
+                                title: `Remove ${s.email} from Suppression?`,
+                                summary: "Owner-only action. Requires a written reason recorded to Audit Log.",
+                                requireReason: true,
+                                minReasonLength: 5,
+                                onConfirm: async (reason) => {
+                                  await admin.removeSuppressionServer(s.id, reason);
+                                },
+                              })
+                            }
+                            className="cursor-pointer font-space-mono text-[11px] uppercase text-red-700 underline"
+                          >
+                            Remove (Owner)
+                          </button>
+                        ) : (
+                          <span className="text-black/45">Owner only</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
       ) : null}
     </div>
   );

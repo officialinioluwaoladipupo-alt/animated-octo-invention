@@ -57,8 +57,8 @@ export function CookieNotice() {
 }
 
 export function Footer() {
-  const { contactEmail, isAdmin, topicsReleased, speakersReleased } = useSummit();
-  const { open, openAdmin } = useFlow();
+  const { contactEmail, configFlags, topicsReleased, speakersReleased } = useSummit();
+  const { open } = useFlow();
 
   const navLinks = useMemo(() => {
     const items = [{ label: "About", href: "#about" }];
@@ -98,22 +98,24 @@ export function Footer() {
             {contactEmail}
             <ArrowUpRight className="size-4" />
           </a>
-          <div className="mt-2 flex flex-col items-start gap-2">
-            <button
-              type="button"
-              onClick={() => open({ kind: "inquiry", inquiryKind: "partner" })}
-              className="cursor-pointer font-switzer text-[14px] text-white/85 underline underline-offset-4 hover:text-[#e2ff51]"
-            >
-              Sponsor enquiries
-            </button>
-            <button
-              type="button"
-              onClick={() => open({ kind: "inquiry", inquiryKind: "country_lead" })}
-              className="cursor-pointer font-switzer text-[14px] text-white/85 underline underline-offset-4 hover:text-[#e2ff51]"
-            >
-              Country Lead applications
-            </button>
-          </div>
+          {configFlags.showSponsorForm ? (
+            <div className="mt-2 flex flex-col items-start gap-2">
+              <button
+                type="button"
+                onClick={() => open({ kind: "inquiry", inquiryKind: "partner" })}
+                className="cursor-pointer font-switzer text-[14px] text-white/85 underline underline-offset-4 hover:text-[#e2ff51]"
+              >
+                Sponsor enquiries
+              </button>
+              <button
+                type="button"
+                onClick={() => open({ kind: "inquiry", inquiryKind: "country_lead" })}
+                className="cursor-pointer font-switzer text-[14px] text-white/85 underline underline-offset-4 hover:text-[#e2ff51]"
+              >
+                Country Lead applications
+              </button>
+            </div>
+          ) : null}
         </div>
 
         <div className="flex flex-col gap-3 border-b border-[#383838] pb-6 lg:border-r lg:border-b-0 lg:pr-8 lg:pb-0">
@@ -137,15 +139,6 @@ export function Footer() {
             >
               My pass &amp; vault
             </button>
-            {isAdmin ? (
-              <button
-                type="button"
-                onClick={openAdmin}
-                className="cursor-pointer font-space-mono text-[12px] uppercase text-[#e5b5ff] underline underline-offset-4 hover:text-white"
-              >
-                Admin CMS
-              </button>
-            ) : null}
           </div>
         </div>
 

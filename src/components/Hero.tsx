@@ -138,7 +138,7 @@ function ScrollBadge({ target }: { target: string }) {
 }
 
 function WaitlistJoinCard() {
-  const { user, signInWithGoogle, joinWaitlist, toast } = useSummit();
+  const { user, signInWithGoogle, joinWaitlist, toast, configFlags } = useSummit();
   const [email, setEmail] = useState(user?.email ?? "");
   const [discipline, setDiscipline] = useState(DISCIPLINES[0]);
   const [country, setCountry] = useState(AEC_LOCATIONS[0]);
@@ -147,6 +147,22 @@ function WaitlistJoinCard() {
   useEffect(() => {
     if (user?.email) setEmail(user.email);
   }, [user]);
+
+  if (!configFlags.waitlistEnabled) {
+    return (
+      <div className="relative flex w-full flex-col gap-3 rounded-[4px] border border-[#383838] bg-white p-5 lg:p-6">
+        <p className="font-space-mono text-[12px] uppercase tracking-[-0.2px] text-[#6408cd]">
+          Phase 01 // Waitlist Paused
+        </p>
+        <p className="font-space-grotesk text-[18px] font-bold text-black">
+          Waitlist registration is paused right now.
+        </p>
+        <p className="font-switzer text-[14px] leading-[1.4] text-black/75">
+          Check back soon or sign in via &ldquo;My pass&rdquo; if you already joined.
+        </p>
+      </div>
+    );
+  }
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();

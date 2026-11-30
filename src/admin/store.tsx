@@ -4,10 +4,11 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
-import { reauthenticateWithPopup } from "firebase/auth";
+import { reauthenticateWithPopup, signInWithPopup } from "firebase/auth";
 import {
   collection,
   deleteDoc,
@@ -24,12 +25,30 @@ import {
   where,
   writeBatch,
 } from "firebase/firestore";
-import { DATES, CONTACT_EMAIL, PRIMARY_ADMIN_EMAIL, PRICES, SEAT_CAPS, type InquiryStatus } from "../config";
+import {
+  DATES,
+  CONTACT_EMAIL,
+  PRIMARY_ADMIN_EMAIL,
+  PRICES,
+  SEAT_CAPS,
+  type InquiryStatus,
+  type Phase,
+} from "../config";
 import { auth, db, googleProvider } from "../firebase";
-import { useSummit, type InquiryDoc, type SessionDoc, type SpeakerDoc, type StudioDoc, type VaultFreeDoc, type VaultProDoc, type VaultStandardDoc } from "../store";
+import {
+  useSummit,
+  type InquiryDoc,
+  type SessionDoc,
+  type SpeakerDoc,
+  type StudioDoc,
+  type VaultFreeDoc,
+  type VaultProDoc,
+  type VaultStandardDoc,
+} from "../store";
 import { DEFAULT_CONTENT_BLOCKS, DEFAULT_EMAIL_TEMPLATES } from "./defaults";
 import { can, normalizeRole } from "./rbac";
 import type {
+  AdminNotificationRecord,
   AdminRegistrationExtended,
   AdminRoleName,
   AdminUserRecord,
@@ -37,17 +56,43 @@ import type {
   ContentBlockRecord,
   ContentVersionRecord,
   CounterAdjustmentRecord,
+  CountryLeadRecord,
+  DataRequestRecord,
   EmailCampaignRecord,
+  EmailQueueRecord,
+  EmailReminderRecord,
   EmailSuppressionRecord,
   EmailTemplateRecord,
   ExtendedSummitConfig,
   ModeratorRecord,
   OrderRecord,
+  PayoutSettingsRecord,
+  PendingSpeakerIntake,
+  PendingSponsorUpload,
   PollAggregateRecord,
+  ReconcileRow,
+  ReconciliationRunRecord,
   SavedViewRecord,
+  SearchResultsPayload,
+  SettlementRecord,
   SponsorCrmRecord,
   SponsorFinanceRecord,
+  TalentContactRecord,
+  UpgradeRule,
+  VaultLinkMetaRecord,
+  VaultTestSimulationResult,
 } from "./types";
+
+export const ADMIN_CLIENT_BUILD_VERSION = "2027.3.0-b3";
+
+export type AdminSignInState =
+  | "idle"
+  | "ok"
+  | "no_access"
+  | "session_expired"
+  | "signin_failed"
+  | "popup_blocked"
+  | "rate_limited";
 
 const DEFAULT_EXT_CONFIG: ExtendedSummitConfig = {
   phase: "waitlist",
@@ -78,6 +123,7 @@ const DEFAULT_EXT_CONFIG: ExtendedSummitConfig = {
   proCap: SEAT_CAPS.pro,
   earlyBirdHours: 72,
   earlyBirdAudience: "waitlist_only",
+  upgradeRule: "pro_minus_paid",
   environment: "production",
   termsVersion: "v3.0 (2027)",
   privacyVersion: "v3.0 (2027)",
@@ -104,26 +150,52 @@ export interface ExtendedVaultPro extends VaultProDoc {
   reportFullUrl?: string;
 }
 
+export interface AdminServerHealth {
+  ok?: boolean;
+  role?: AdminRoleName;
+  buildVersion?: string;
+  paystackConfigured: boolean;
+  emailProviderConfigured: boolean;
+  zoomConfigured: boolean;
+  firestoreOk?: boolean;
+  sessionMaxHours?: number;
+  reauthMinutes?: number;
+  lastHealthCheckAt?: string;
+  lastCronRunAt?: string | null;
+  lastWebhookAt?: string | null;
+  lastBackupAt?: string | null;
+  failedSigninAttemptsRecent?: { email: string; ip: string; reason: string; at: string }[];
+  serverTime?: string;
+}
+
 export interface AdminConsoleContextValue {
   checkingAccess: boolean;
   accessDenied: boolean;
   sessionExpired: boolean;
+  signInState: AdminSignInState;
+  signInErrorMessage: string;
   needsReauthForHighRisk: boolean;
   role: AdminRoleName | null;
   reauthPromptOpen: boolean;
   setReauthPromptOpen: (open: boolean) => void;
   performReauth: () => Promise<boolean>;
   requireRecentAuth: () => Promise<boolean>;
-  serverHealth: {
-    paystackConfigured: boolean;
-    emailProviderConfigured: boolean;
-    zoomConfigured: boolean;
-    serverTime?: string;
-  } | null;
+  signInWithGoogleAdmin: () => Promise<void>;
+  signOutAdmin: () => Promise<void>;
+  serverHealth: AdminServerHealth | null;
+  versionSkew: boolean;
+  isOnline: boolean;
+  lastUpdatedAt: number;
+  refreshDashboard: () => Promise<void>;
   config: ExtendedSummitConfig;
   sessions: SessionDoc[];
   speakers: SpeakerDoc[];
   moderators: ModeratorRecord[];
+  talentContacts: Record<string, TalentContactRecord>;
+  pendingSpeakerIntakes: Record<string, PendingSpeakerIntake>;
+  pendingSponsorUploads: Record<string, PendingSponsorUpload>;
+  reconciliationRuns: ReconciliationRunRecord[];
+  settlements: SettlementRecord[];
   studios: StudioDoc[];
   attendees: AdminRegistrationExtended[];
   orders: OrderRecord[];
@@ -139,6 +211,7 @@ export interface AdminConsoleContextValue {
   savedViews: SavedViewRecord[];
   runbookChecks: Record<string, boolean>;
   auditLogs: AuditLogRecord[];
+  notifications: AdminNotificationRecord[];
   inquiries: InquiryDoc[];
   adminUsers: AdminUserRecord[];
   referralsList: { referredUid: string; referrerUid: string; code: string }[];
@@ -146,13 +219,104 @@ export interface AdminConsoleContextValue {
   vaultFree: VaultFreeDoc;
   vaultStandard: ExtendedVaultStandard;
   vaultPro: ExtendedVaultPro;
+  vaultLinkMeta: VaultLinkMetaRecord[];
+  emailQueue: EmailQueueRecord[];
+  emailReminders: EmailReminderRecord[];
+  countryLeads: CountryLeadRecord[];
+  payoutSettings: PayoutSettingsRecord | null;
+  dataRequests: DataRequestRecord[];
   conflict: ConflictState | null;
   dismissConflict: () => void;
   globalSearch: string;
   setGlobalSearch: (v: string) => void;
   liveModeOverride: boolean;
   setLiveModeOverride: (v: boolean) => void;
-  // Audited Actions
+  // Notifications
+  acknowledgeNotification: (id: string) => Promise<void>;
+  acknowledgeAllNotifications: () => Promise<void>;
+  createNotification: (n: {
+    title: string;
+    body: string;
+    severity: "info" | "warning" | "critical";
+    targetScreen?: AdminNotificationRecord["targetScreen"];
+  }) => Promise<void>;
+  // Server-backed Batch 1 endpoints (auto-step-up reauth retry)
+  searchAdminServer: (q: string) => Promise<SearchResultsPayload>;
+  transitionPhaseServer: (params: {
+    nextPhase: Phase;
+    confirmWord: string;
+    reason?: string;
+    overrideReason?: string;
+  }) => Promise<boolean>;
+  schedulePhaseServer: (params: {
+    scheduledPhase: Phase;
+    scheduledPhaseAt: string;
+    scheduledTopicsAt: string;
+    cancel?: boolean;
+  }) => Promise<boolean>;
+  toggleManualGuardServer: (guardId: string, checked: boolean) => Promise<boolean>;
+  toggleFlagServer: (
+    flag:
+      | "maintenance"
+      | "maintenanceKeepAccess"
+      | "paymentsEnabled"
+      | "freeRegistrationEnabled"
+      | "waitlistEnabled"
+      | "showSponsorForm",
+    value: boolean,
+    reason?: string,
+  ) => Promise<boolean>;
+  releaseSectionServer: (
+    target: "topics" | "speakers",
+    value: boolean,
+    emailWaitlist?: boolean,
+    reason?: string,
+  ) => Promise<boolean>;
+  savePricingServer: (payload: {
+    standardEarlyPrice: number;
+    standardRegularPrice: number;
+    proEarlyPrice: number;
+    proRegularPrice: number;
+    freeCap: number;
+    standardCap: number;
+    proCap: number;
+    earlyBirdHours: number;
+    earlyBirdAudience: string;
+    earlyBirdStartsAt: string;
+    earlyBirdEndsAt: string;
+    upgradeRule: UpgradeRule;
+    reason: string;
+  }) => Promise<boolean>;
+  adjustCounterServer: (
+    counterKey: "freeSeatsRemaining" | "standardEbRemaining" | "proEbRemaining",
+    delta: number,
+    reason: string,
+  ) => Promise<{ ok: boolean; previousValue?: number; nextValue?: number }>;
+  reconcileCountersServer: (
+    apply: boolean,
+    confirmWord?: string,
+  ) => Promise<{ ok: boolean; report?: ReconcileRow[] }>;
+  releaseHoldServer: (orderId: string) => Promise<boolean>;
+  saveContentDraftServer: (
+    block: ContentBlockRecord,
+    takeOverLock?: boolean,
+  ) => Promise<{ ok: boolean; savedAt?: string; version?: number; softLockedBy?: string }>;
+  publishContentServer: (block: ContentBlockRecord, changeNote: string) => Promise<boolean>;
+  scheduleContentServer: (
+    key: string,
+    scheduledAt: string,
+    cancel?: boolean,
+    draftValue?: string,
+    draftVariants?: Record<string, string>,
+  ) => Promise<boolean>;
+  discardContentDraftServer: (block: ContentBlockRecord) => Promise<boolean>;
+  createPreviewTokenServer: (params: {
+    phase: Phase;
+    status: string;
+    simEarlyRemaining?: number;
+    includeDrafts?: boolean;
+  }) => Promise<string | null>;
+  // Audited Actions (shared + Batch 2/3)
   writeAudit: (entry: {
     action: string;
     targetCollection: string;
@@ -180,6 +344,139 @@ export interface AdminConsoleContextValue {
   saveSessionAudited: (session: SessionDoc, isNew?: boolean) => Promise<boolean>;
   saveSpeakerAudited: (speaker: SpeakerDoc) => Promise<boolean>;
   saveModeratorAudited: (mod: ModeratorRecord) => Promise<boolean>;
+  // Batch 2 Server Actions: Programme (Screen 5)
+  fetchProgrammeContextServer: () => Promise<void>;
+  saveSessionServer: (session: SessionDoc, reason?: string) => Promise<{ ok: boolean; warnings?: string[] }>;
+  deleteSessionServer: (sessionId: string) => Promise<boolean>;
+  swapSessionBackupServer: (sessionId: string, reason: string) => Promise<boolean>;
+  saveSpeakerServer: (speaker: SpeakerDoc) => Promise<boolean>;
+  withdrawSpeakerServer: (speakerId: string, reason: string) => Promise<boolean>;
+  createSpeakerIntakeLinkServer: (
+    speakerId: string,
+    revoke?: boolean,
+  ) => Promise<{ ok: boolean; intakeToken?: string; expiresAt?: string; revoked?: boolean }>;
+  applySpeakerIntakeServer: (speakerId: string) => Promise<boolean>;
+  saveTalentContactServer: (
+    talentId: string,
+    payload: { email?: string; phone?: string; releaseFileUrl?: string; notes?: string },
+  ) => Promise<boolean>;
+  saveModeratorServer: (mod: ModeratorRecord) => Promise<boolean>;
+  logRunOfShowPrintServer: () => Promise<void>;
+  // Batch 2 Server Actions: Sponsors (Screen 6)
+  fetchSponsorsServer: () => Promise<void>;
+  reserveSponsorSlotServer: (
+    sponsorId: string,
+    sessionN: string,
+    days?: number,
+  ) => Promise<{ ok: boolean; reservedUntil?: string }>;
+  moveSponsorStageServer: (
+    sponsorId: string,
+    payload: {
+      stage: SponsorCrmRecord["stage"];
+      sessionN?: string;
+      bundleSessionN?: string;
+      agreementStatus?: string;
+      declineReason?: string;
+      expectedVersion?: number;
+    },
+  ) => Promise<{ ok: boolean; warning?: string }>;
+  logSponsorPaymentServer: (
+    sponsorId: string,
+    payload: {
+      amountNgn: number;
+      paymentRef: string;
+      method: string;
+      date: string;
+      agreedAmountNgn?: number;
+    },
+  ) => Promise<boolean>;
+  cancelSponsorServer: (
+    sponsorId: string,
+    reason: string,
+  ) => Promise<{ ok: boolean; daysUntilSummit?: number; refundableNgn?: number }>;
+  createSponsorUploadLinkServer: (
+    sponsorId: string,
+    revoke?: boolean,
+  ) => Promise<{ ok: boolean; uploadToken?: string; expiresAt?: string; revoked?: boolean }>;
+  reviewSponsorAssetsServer: (
+    sponsorId: string,
+    decision: "approved" | "rejected",
+    note?: string,
+  ) => Promise<boolean>;
+  // Batch 2 Server Actions: Attendees (Screen 7)
+  fetchAttendeesServer: (params?: {
+    q?: string;
+    status?: string;
+    country?: string;
+    compOnly?: boolean;
+    page?: number;
+  }) => Promise<{ total: number; rows: AdminRegistrationExtended[] }>;
+  revealAttendeeEmailServer: (uid: string, reason?: string) => Promise<string | null>;
+  grantCompPassServer: (
+    uid: string,
+    payload: {
+      compType: string;
+      compTier: "paid_standard" | "paid_pro";
+      compLinkedId?: string;
+      compLinkedLabel?: string;
+      reason: string;
+      overrideCap?: boolean;
+    },
+  ) => Promise<{ ok: boolean; capExceeded?: boolean }>;
+  revokeCompPassServer: (uid: string, reason: string) => Promise<boolean>;
+  changeAttendeeEmailServer: (uid: string, newEmail: string, reason?: string) => Promise<boolean>;
+  manualChangeTierServer: (
+    uid: string,
+    status: "waitlisted" | "free_live" | "paid_standard" | "paid_pro",
+    reason: string,
+  ) => Promise<boolean>;
+  withdrawConsentServer: (
+    uid: string,
+    payload: { updatesOptIn?: boolean; partnerShareOptIn?: boolean },
+  ) => Promise<boolean>;
+  clearOtpLockServer: (uid: string) => Promise<boolean>;
+  mergeAttendeesServer: (sourceUid: string, targetUid: string, reason: string) => Promise<boolean>;
+  gdprDeleteAttendeeServer: (uid: string, confirmWord: string, reason?: string) => Promise<boolean>;
+  // Batch 2 Server Actions: Orders & Reconciliation (Screen 8)
+  fetchOrdersServer: (includeTest?: boolean) => Promise<OrderRecord[]>;
+  verifyOrderPaystackServer: (
+    orderId: string,
+  ) => Promise<{
+    ok: boolean;
+    status?: string;
+    checks?: Record<string, boolean>;
+    gatewayResponse?: string;
+    feeKobo?: number;
+  }>;
+  resolveOrderServer: (
+    orderId: string,
+    payload: {
+      reasonCode: string;
+      resolutionAction: "accept_confirm" | "mark_abandoned" | "mark_duplicate_void" | "keep_review";
+      note: string;
+    },
+  ) => Promise<boolean>;
+  markOrderRefundedServer: (
+    orderId: string,
+    payload: {
+      refundReference: string;
+      refundAmountNgn?: number;
+      restoreEarlyBird?: boolean;
+      reason: string;
+      confirmWord: string;
+    },
+  ) => Promise<{ ok: boolean; goodwillRefund?: boolean }>;
+  runReconciliationServer: (
+    fromDate: string,
+    toDate: string,
+  ) => Promise<{ ok: boolean; run?: ReconciliationRunRecord; rows?: unknown[] }>;
+  signOffReconciliationServer: (runId: string) => Promise<boolean>;
+  recordSettlementServer: (payload: {
+    settledDate: string;
+    amountNgn: number;
+    bankReference: string;
+    notes?: string;
+  }) => Promise<boolean>;
   saveSponsorAudited: (
     crm: Omit<SponsorCrmRecord, "id"> & { id?: string },
     finance?: Partial<SponsorFinanceRecord>,
@@ -210,11 +507,140 @@ export interface AdminConsoleContextValue {
   toggleRunbookCheck: (id: string, checked: boolean) => Promise<void>;
   saveView: (view: Omit<SavedViewRecord, "id" | "createdBy">) => Promise<void>;
   deleteView: (id: string) => Promise<void>;
-  saveAdminUser: (uid: string, email: string, name: string, role: AdminRoleName, twoFaRequired: boolean) => Promise<boolean>;
+  saveAdminUser: (
+    uid: string,
+    email: string,
+    name: string,
+    role: AdminRoleName,
+    twoFaRequired: boolean,
+  ) => Promise<boolean>;
   removeAdminUser: (uid: string) => Promise<boolean>;
-  updateInquiryAdminAudited: (id: string, status: InquiryStatus, note: string, studio?: StudioDoc) => Promise<void>;
+  updateInquiryAdminAudited: (
+    id: string,
+    status: InquiryStatus,
+    note: string,
+    studio?: StudioDoc,
+  ) => Promise<void>;
   saveStudioAudited: (studio: StudioDoc) => Promise<void>;
   refreshHealth: () => Promise<void>;
+  // Batch 3 Server Actions: Links, Email, Studios & Leads, Polls, Settings, Audit
+  saveVaultAllServer: (payload: {
+    links: Record<string, { url?: string; visibleFrom?: string; visibleFromAt?: string }>;
+    streamNote: string;
+    zoomPasscode: string;
+    roundtableSchedule: string;
+    certificateNote: string;
+    notifyPaidOnRotate?: boolean;
+    reason?: string;
+  }) => Promise<{ ok: boolean; notifiedCount?: number }>;
+  revealZoomPasscodeServer: () => Promise<string | null>;
+  testVaultAsTierServer: (phaseOverride?: string) => Promise<VaultTestSimulationResult | null>;
+  bulkCheckVaultLinksServer: () => Promise<
+    { key: string; url: string; ok: boolean; status: string }[] | null
+  >;
+  saveEmailTemplateServer: (tpl: EmailTemplateRecord) => Promise<boolean>;
+  enqueueEmailServer: (payload: {
+    mode: "test" | "single" | "campaign";
+    templateKey: string;
+    category: "transactional" | "marketing";
+    subject: string;
+    body: string;
+    segment?: string;
+    recipients?: {
+      uid?: string;
+      email: string;
+      displayName?: string;
+      tier?: string;
+      updatesOptIn?: boolean;
+      anonymised?: boolean;
+    }[];
+    scheduledFor?: string;
+    stagedWarmup?: boolean;
+    reason?: string;
+  }) => Promise<{ ok: boolean; queuedCount?: number; suppressedCount?: number; skippedConsentCount?: number }>;
+  processEmailQueueServer: () => Promise<{ ok: boolean; processed?: number; sent?: number; failed?: number }>;
+  retryEmailQueueServer: (id: string) => Promise<boolean>;
+  regenerateRemindersServer: () => Promise<boolean>;
+  toggleReminderServer: (id: string, paused: boolean) => Promise<boolean>;
+  addSuppressionServer: (
+    email: string,
+    reason: EmailSuppressionRecord["reason"],
+    note?: string,
+  ) => Promise<boolean>;
+  removeSuppressionServer: (id: string, reason: string) => Promise<boolean>;
+  mergeStudiosServer: (targetName: string, variantNames: string[]) => Promise<boolean>;
+  approveStudioServer: (payload: {
+    studioId?: string;
+    name: string;
+    city: string;
+    country: string;
+    logoUrl?: string;
+    wallOrder?: number;
+    variantNames?: string[];
+  }) => Promise<boolean>;
+  rejectStudioServer: (payload: {
+    studioId?: string;
+    name: string;
+    city: string;
+    country: string;
+    seatCount: number;
+    rejectionReason: string;
+  }) => Promise<boolean>;
+  reorderStudiosServer: (orderedIds: string[]) => Promise<boolean>;
+  approveCountryLeadServer: (payload: {
+    inquiryId?: string;
+    uid?: string;
+    name: string;
+    email: string;
+    country: string;
+    city?: string;
+  }) => Promise<{ ok: boolean; refCode?: string; compGranted?: boolean }>;
+  updateCountryLeadServer: (
+    id: string,
+    payload: {
+      status?: "applied" | "active" | "inactive";
+      agreementStatus?: "pending" | "sent" | "accepted";
+      nominations?: CountryLeadRecord["nominations"];
+      checkInNotes?: string;
+      reason?: string;
+    },
+  ) => Promise<boolean>;
+  issueLeadCertificateServer: (id: string) => Promise<boolean>;
+  importPollAggregateServer: (payload: {
+    title: string;
+    sessionN: string;
+    questionBankKey?: string;
+    options: string[];
+    counts: Record<string, number>;
+    peakAttendance?: number;
+    tierBreakdown?: Record<string, Record<string, number>>;
+    headlineFindings: string;
+    rawSourceName?: string;
+    allowDuplicate?: boolean;
+  }) => Promise<{ ok: boolean; duplicateOfId?: string }>;
+  updatePollFindingsServer: (
+    id: string,
+    payload: { headlineFindings?: string; questionBankKey?: string; peakAttendance?: number },
+  ) => Promise<boolean>;
+  deletePollServer: (id: string) => Promise<boolean>;
+  savePayoutSettingsServer: (payload: PayoutSettingsRecord) => Promise<boolean>;
+  testIntegrationsServer: () => Promise<
+    { name: string; configured: boolean; ok: boolean; detail: string }[] | null
+  >;
+  saveDataRequestServer: (
+    payload: Partial<DataRequestRecord> & { email: string },
+  ) => Promise<boolean>;
+  rotateSigningSecretServer: () => Promise<boolean>;
+  clearStagingDataServer: () => Promise<boolean>;
+  exportFullBackupServer: () => Promise<boolean>;
+  exportAuditCsvServer: (filters: {
+    actor?: string;
+    action?: string;
+    targetCollection?: string;
+    severity?: string;
+    fromDate?: string;
+    toDate?: string;
+  }) => Promise<boolean>;
 }
 
 const AdminConsoleContext = createContext<AdminConsoleContextValue | null>(null);
@@ -224,13 +650,28 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
   const [checkingAccess, setCheckingAccess] = useState(true);
   const [accessDenied, setAccessDenied] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
+  const [signInState, setSignInState] = useState<AdminSignInState>("idle");
+  const [signInErrorMessage, setSignInErrorMessage] = useState("");
   const [needsReauthForHighRisk, setNeedsReauthForHighRisk] = useState(false);
   const [reauthPromptOpen, setReauthPromptOpen] = useState(false);
   const [role, setRole] = useState<AdminRoleName | null>(null);
 
-  const [serverHealth, setServerHealth] = useState<AdminConsoleContextValue["serverHealth"]>(null);
+  const [serverHealth, setServerHealth] = useState<AdminServerHealth | null>(null);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== "undefined" ? navigator.onLine : true,
+  );
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<number>(() => Date.now());
   const [config, setConfig] = useState<ExtendedSummitConfig>(DEFAULT_EXT_CONFIG);
   const [moderators, setModerators] = useState<ModeratorRecord[]>([]);
+  const [talentContacts, setTalentContacts] = useState<Record<string, TalentContactRecord>>({});
+  const [pendingSpeakerIntakes, setPendingSpeakerIntakes] = useState<
+    Record<string, PendingSpeakerIntake>
+  >({});
+  const [pendingSponsorUploads, setPendingSponsorUploads] = useState<
+    Record<string, PendingSponsorUpload>
+  >({});
+  const [reconciliationRuns, setReconciliationRuns] = useState<ReconciliationRunRecord[]>([]);
+  const [settlements, setSettlements] = useState<SettlementRecord[]>([]);
   const [attendees, setAttendees] = useState<AdminRegistrationExtended[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [sponsors, setSponsors] = useState<SponsorCrmRecord[]>([]);
@@ -245,7 +686,10 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
   const [savedViews, setSavedViews] = useState<SavedViewRecord[]>([]);
   const [runbookChecks, setRunbookChecks] = useState<Record<string, boolean>>({});
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
-  const [referralsList, setReferralsList] = useState<{ referredUid: string; referrerUid: string; code: string }[]>([]);
+  const [notifications, setNotifications] = useState<AdminNotificationRecord[]>([]);
+  const [referralsList, setReferralsList] = useState<
+    { referredUid: string; referrerUid: string; code: string }[]
+  >([]);
   const [nextEditionCount, setNextEditionCount] = useState(0);
 
   const [vaultFree, setVaultFree] = useState<VaultFreeDoc>({ youtubeStreamUrl: "", streamNote: "" });
@@ -264,10 +708,29 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
     directoryUrl: "",
     reportFullUrl: "",
   });
+  const [vaultLinkMeta, setVaultLinkMeta] = useState<VaultLinkMetaRecord[]>([]);
+  const [emailQueue, setEmailQueue] = useState<EmailQueueRecord[]>([]);
+  const [emailReminders, setEmailReminders] = useState<EmailReminderRecord[]>([]);
+  const [countryLeads, setCountryLeads] = useState<CountryLeadRecord[]>([]);
+  const [payoutSettings, setPayoutSettings] = useState<PayoutSettingsRecord | null>(null);
+  const [dataRequests, setDataRequests] = useState<DataRequestRecord[]>([]);
 
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const [globalSearch, setGlobalSearch] = useState("");
   const [liveModeOverride, setLiveModeOverride] = useState(false);
+  const channelRef = useRef<BroadcastChannel | null>(null);
+
+  // Track online/offline status
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
 
   const verifyAdminSession = useCallback(async () => {
     if (!store.authReady) return;
@@ -284,19 +747,48 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       const idToken = await currentUser.getIdToken();
       const res = await fetch("/api/admin/session", {
         method: "POST",
-        headers: { Authorization: `Bearer ${idToken}` },
+        credentials: "include",
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          "X-Requested-With": "XMLHttpRequest",
+        },
       });
-      if (res.status === 401) {
-        setSessionExpired(true);
+      const payload = (await res.json().catch(() => ({}))) as {
+        authorized?: boolean;
+        role?: AdminRoleName;
+        reauthRequiredForHighRisk?: boolean;
+        code?: string;
+        error?: string;
+      };
+
+      if (res.status === 429 || payload.code === "IP_RATE_LIMITED") {
+        setAccessDenied(true);
+        setSignInState("rate_limited");
+        setSignInErrorMessage(
+          payload.error || "Too many failed sign-in attempts. Please wait 30 minutes.",
+        );
         setRole(null);
         setCheckingAccess(false);
         return;
       }
-      if (!res.ok) {
-        setAccessDenied(true);
+
+      if (res.status === 401) {
+        setSessionExpired(true);
+        setSignInState("session_expired");
+        setSignInErrorMessage(payload.error || "Your session ended. Sign in again.");
         setRole(null);
         setCheckingAccess(false);
-        // Log rejected sign-in attempt into immutable securityEvents
+        return;
+      }
+
+      if (!res.ok) {
+        setAccessDenied(true);
+        setSignInState("no_access");
+        setSignInErrorMessage(
+          payload.error || "This Google account doesn't have admin access. Ask the owner.",
+        );
+        setRole(null);
+        setCheckingAccess(false);
         if (currentUser.emailVerified && currentUser.email) {
           const evId = `sec_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
           setDoc(doc(db, "securityEvents", evId), {
@@ -308,27 +800,31 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
         }
         return;
       }
-      const data = (await res.json()) as {
-        authorized?: boolean;
-        role?: AdminRoleName;
-        reauthRequiredForHighRisk?: boolean;
-      };
-      const resolved = normalizeRole(data.role);
-      if (!data.authorized || !resolved) {
+
+      const resolved = normalizeRole(payload.role);
+      if (!payload.authorized || !resolved) {
         setAccessDenied(true);
+        setSignInState("no_access");
+        setSignInErrorMessage("This Google account doesn't have admin access. Ask the owner.");
         setRole(null);
       } else {
         setAccessDenied(false);
         setSessionExpired(false);
+        setSignInState("ok");
+        setSignInErrorMessage("");
         setRole(resolved);
-        setNeedsReauthForHighRisk(Boolean(data.reauthRequiredForHighRisk));
+        setNeedsReauthForHighRisk(Boolean(payload.reauthRequiredForHighRisk));
+        setLastUpdatedAt(Date.now());
       }
     } catch {
       if (currentUser.email === PRIMARY_ADMIN_EMAIL && currentUser.emailVerified) {
         setRole("owner");
         setAccessDenied(false);
+        setSignInState("ok");
       } else {
         setAccessDenied(true);
+        setSignInState("signin_failed");
+        setSignInErrorMessage("Could not reach session server.");
         setRole(null);
       }
     } finally {
@@ -340,6 +836,74 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
     void verifyAdminSession();
   }, [verifyAdminSession, store.user?.uid]);
 
+  const signInWithGoogleAdmin = useCallback(async () => {
+    setSignInErrorMessage("");
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      if (!cred.user.emailVerified) {
+        setSignInState("signin_failed");
+        setSignInErrorMessage("A verified Google email address is required.");
+        return;
+      }
+      await verifyAdminSession();
+    } catch (err) {
+      const code = (err as { code?: string })?.code || "";
+      if (code === "auth/popup-blocked") {
+        setSignInState("popup_blocked");
+        setSignInErrorMessage(
+          "Your browser blocked the Google sign-in popup. Allow popups for this domain and try again.",
+        );
+      } else if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+        setSignInState("signin_failed");
+        setSignInErrorMessage("Sign-in popup was closed before completing.");
+      } else {
+        setSignInState("signin_failed");
+        setSignInErrorMessage("Google sign-in failed. Please try again.");
+      }
+    }
+  }, [verifyAdminSession]);
+
+  const signOutAdmin = useCallback(async () => {
+    try {
+      await fetch("/api/admin/logout", {
+        method: "POST",
+        credentials: "include",
+        headers: { "X-Requested-With": "XMLHttpRequest" },
+      });
+    } catch {
+      /* ignore */
+    }
+    try {
+      channelRef.current?.postMessage({ type: "SIGN_OUT" });
+    } catch {
+      /* ignore */
+    }
+    setRole(null);
+    setSessionExpired(false);
+    setAccessDenied(false);
+    setSignInState("idle");
+    await store.signOutUser();
+  }, [store]);
+
+  // Cross-tab sign-out sync via BroadcastChannel
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const ch = new BroadcastChannel("ctrlbuild-admin-auth");
+    channelRef.current = ch;
+    ch.onmessage = (ev) => {
+      if (ev.data?.type === "SIGN_OUT") {
+        setRole(null);
+        setSessionExpired(true);
+        setSignInState("session_expired");
+        setSignInErrorMessage("You signed out in another tab.");
+      }
+    };
+    return () => {
+      ch.close();
+      channelRef.current = null;
+    };
+  }, []);
+
   const performReauth = useCallback(async (): Promise<boolean> => {
     const currentUser = auth.currentUser;
     if (!currentUser) return false;
@@ -348,7 +912,7 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       await currentUser.getIdToken(true);
       await verifyAdminSession();
       setReauthPromptOpen(false);
-      store.toast("Re-authentication verified for 30 minutes.", "success");
+      store.toast("Google re-authentication verified for 30 minutes.", "success");
       return true;
     } catch {
       store.toast("Google re-authentication was cancelled or failed.", "error");
@@ -368,25 +932,111 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
     return true;
   }, []);
 
+  // Unified server fetch with automatic step-up reauth popup & retry without losing form state
+  const adminFetch = useCallback(
+    async <T,>(
+      url: string,
+      init: RequestInit = {},
+      allowRetry = true,
+    ): Promise<{ ok: boolean; status: number; data: T & { error?: string; code?: string; lockedBy?: string; remote?: unknown } }> => {
+      const exec = async () => {
+        const token = auth.currentUser ? await auth.currentUser.getIdToken() : null;
+        const headers: Record<string, string> = {
+          "X-Requested-With": "XMLHttpRequest",
+          ...(init.body ? { "Content-Type": "application/json" } : {}),
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...((init.headers as Record<string, string>) || {}),
+        };
+        const res = await fetch(url, {
+          ...init,
+          credentials: "include",
+          headers,
+        });
+        const data = (await res.json().catch(() => ({}))) as T & {
+          error?: string;
+          code?: string;
+          lockedBy?: string;
+          remote?: unknown;
+        };
+        return { res, data };
+      };
+
+      const { res, data } = await exec();
+
+      if (res.status === 401 && data.code === "REAUTH_REQUIRED" && allowRetry) {
+        setNeedsReauthForHighRisk(true);
+        const ok = await performReauth();
+        if (ok) {
+          return adminFetch<T>(url, init, false);
+        }
+        return { ok: false, status: 401, data };
+      }
+
+      if (res.status === 401 && data.code === "SESSION_EXPIRED") {
+        setSessionExpired(true);
+        setSignInState("session_expired");
+        setSignInErrorMessage(data.error || "Your session ended. Sign in again.");
+      }
+
+      if (res.status === 409 && data.code === "VERSION_CONFLICT" && data.remote) {
+        setConflict({
+          entityLabel: "Record Conflict",
+          remoteJson: JSON.stringify(data.remote, null, 2),
+          localJson: typeof init.body === "string" ? init.body : "{}",
+          onReload: () => {
+            setConflict(null);
+            setLastUpdatedAt(Date.now());
+          },
+        });
+      }
+
+      if (res.ok) {
+        setLastUpdatedAt(Date.now());
+      }
+
+      return { ok: res.ok, status: res.status, data };
+    },
+    [performReauth],
+  );
+
   const refreshHealth = useCallback(async () => {
     if (!role) return;
     try {
       const token = await store.getIdToken();
       if (!token) return;
       const r = await fetch("/api/admin/health", {
+        credentials: "include",
         headers: { Authorization: `Bearer ${token}` },
       });
       if (r.ok) {
         setServerHealth(await r.json());
+        setLastUpdatedAt(Date.now());
       }
     } catch {
       /* ignore */
     }
   }, [role, store]);
 
+  const refreshDashboard = useCallback(async () => {
+    await refreshHealth();
+    setLastUpdatedAt(Date.now());
+  }, [refreshHealth]);
+
+  // 60-second visibility-aware health & status refresh
   useEffect(() => {
-    if (role) void refreshHealth();
+    if (!role) return;
+    void refreshHealth();
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void refreshHealth();
+      }
+    }, 60_000);
+    return () => window.clearInterval(id);
   }, [role, refreshHealth]);
+
+  const versionSkew = Boolean(
+    serverHealth?.buildVersion && serverHealth.buildVersion !== ADMIN_CLIENT_BUILD_VERSION,
+  );
 
   // Real-time listeners strictly scoped to current verified RBAC role
   useEffect(() => {
@@ -397,14 +1047,30 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       onSnapshot(doc(db, "config", "summit"), (snap) => {
         if (snap.exists()) {
           setConfig({ ...DEFAULT_EXT_CONFIG, ...(snap.data() as Partial<ExtendedSummitConfig>) });
+          setLastUpdatedAt(Date.now());
         }
       }),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, "notifications"), orderBy("createdAt", "desc"), limit(30)),
+        (snap) => {
+          setNotifications(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<AdminNotificationRecord, "id">),
+            })),
+          );
+        },
+      ),
     );
 
     if (can(role, "attendees_view")) {
       unsubs.push(
         onSnapshot(collection(db, "registrations"), (snap) => {
           setAttendees(snap.docs.map((d) => d.data() as AdminRegistrationExtended));
+          setLastUpdatedAt(Date.now());
         }),
       );
       unsubs.push(
@@ -420,6 +1086,7 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       unsubs.push(
         onSnapshot(collection(db, "orders"), (snap) => {
           setOrders(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, "id">) })));
+          setLastUpdatedAt(Date.now());
         }),
       );
     }
@@ -440,6 +1107,38 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
             map[d.id] = { id: d.id, ...(d.data() as Omit<SponsorFinanceRecord, "id">) };
           });
           setSponsorFinance(map);
+        }),
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, "reconciliationRuns"), orderBy("createdAt", "desc"), limit(30)),
+          (snap) => {
+            setReconciliationRuns(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReconciliationRunRecord, "id">) })),
+            );
+          },
+        ),
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, "settlements"), orderBy("settledDate", "desc"), limit(60)),
+          (snap) => {
+            setSettlements(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SettlementRecord, "id">) })),
+            );
+          },
+        ),
+      );
+    }
+
+    if (role === "owner" || role === "ops") {
+      unsubs.push(
+        onSnapshot(collection(db, "talentContacts"), (snap) => {
+          const map: Record<string, TalentContactRecord> = {};
+          snap.docs.forEach((d) => {
+            map[d.id] = { id: d.id, ...(d.data() as Omit<TalentContactRecord, "id">) };
+          });
+          setTalentContacts(map);
         }),
       );
     }
@@ -468,15 +1167,13 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
             const existingMap = new Map(
               snap.docs.map((d) => [d.id, { id: d.id, ...(d.data() as Omit<ContentBlockRecord, "id">) }]),
             );
-            setContentBlocks(
-              DEFAULT_CONTENT_BLOCKS.map((def) => existingMap.get(def.key) || def),
-            );
+            setContentBlocks(DEFAULT_CONTENT_BLOCKS.map((def) => existingMap.get(def.key) || def));
           }
         }),
       );
       unsubs.push(
         onSnapshot(
-          query(collection(db, "contentVersions"), orderBy("createdAt", "desc"), limit(50)),
+          query(collection(db, "contentVersions"), orderBy("createdAt", "desc"), limit(80)),
           (snap) => {
             setContentVersions(
               snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ContentVersionRecord, "id">) })),
@@ -502,9 +1199,16 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
           if (snap.exists()) setVaultPro(snap.data() as ExtendedVaultPro);
         }),
       );
+      unsubs.push(
+        onSnapshot(collection(db, "vaultLinkMeta"), (snap) => {
+          setVaultLinkMeta(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<VaultLinkMetaRecord, "id">) })),
+          );
+        }),
+      );
     }
 
-    if (can(role, "email_templates")) {
+    if (can(role, "email_templates") || can(role, "email_send_segment")) {
       unsubs.push(
         onSnapshot(collection(db, "emailTemplates"), (snap) => {
           if (!snap.empty) {
@@ -513,6 +1217,13 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
             );
             setEmailTemplates(DEFAULT_EMAIL_TEMPLATES.map((d) => map.get(d.key) || d));
           }
+        }),
+      );
+      unsubs.push(
+        onSnapshot(collection(db, "emailReminders"), (snap) => {
+          setEmailReminders(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<EmailReminderRecord, "id">) })),
+          );
         }),
       );
     }
@@ -527,6 +1238,47 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
             );
           },
         ),
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, "emailQueue"), orderBy("createdAt", "desc"), limit(150)),
+          (snap) => {
+            setEmailQueue(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<EmailQueueRecord, "id">) })),
+            );
+          },
+        ),
+      );
+    }
+
+    if (can(role, "attendees_view")) {
+      unsubs.push(
+        onSnapshot(collection(db, "countryLeads"), (snap) => {
+          setCountryLeads(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CountryLeadRecord, "id">) })),
+          );
+        }),
+      );
+    }
+
+    if (role === "owner" || role === "ops") {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, "dataRequests"), orderBy("createdAt", "desc"), limit(100)),
+          (snap) => {
+            setDataRequests(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DataRequestRecord, "id">) })),
+            );
+          },
+        ),
+      );
+    }
+
+    if (role === "owner" || role === "finance") {
+      unsubs.push(
+        onSnapshot(doc(db, "settings", "payout"), (snap) => {
+          if (snap.exists()) setPayoutSettings(snap.data() as PayoutSettingsRecord);
+        }),
       );
     }
 
@@ -577,7 +1329,9 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
         onSnapshot(
           query(collection(db, "auditLogs"), orderBy("createdAt", "desc"), limit(150)),
           (snap) => {
-            setAuditLogs(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLogRecord, "id">) })));
+            setAuditLogs(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLogRecord, "id">) })),
+            );
           },
         ),
       );
@@ -591,7 +1345,9 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
             limit(60),
           ),
           (snap) => {
-            setAuditLogs(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLogRecord, "id">) })));
+            setAuditLogs(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLogRecord, "id">) })),
+            );
           },
         ),
       );
@@ -599,6 +1355,437 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
 
     return () => unsubs.forEach((u) => u());
   }, [role]);
+
+  // Notifications
+  const acknowledgeNotification = useCallback(async (id: string) => {
+    const email = auth.currentUser?.email?.toLowerCase();
+    if (!email) return;
+    const item = notifications.find((n) => n.id === id);
+    const existingAck = item?.acknowledgedBy || [];
+    if (existingAck.includes(email)) return;
+    await updateDoc(doc(db, "notifications", id), {
+      acknowledgedBy: [...existingAck.slice(-18), email],
+      acknowledgedAt: new Date().toISOString(),
+    });
+  }, [notifications]);
+
+  const acknowledgeAllNotifications = useCallback(async () => {
+    const email = auth.currentUser?.email?.toLowerCase();
+    if (!email) return;
+    const batch = writeBatch(db);
+    let count = 0;
+    for (const n of notifications) {
+      const acks = n.acknowledgedBy || [];
+      if (!acks.includes(email)) {
+        batch.update(doc(db, "notifications", n.id), {
+          acknowledgedBy: [...acks.slice(-18), email],
+          acknowledgedAt: new Date().toISOString(),
+        });
+        count += 1;
+      }
+    }
+    if (count > 0) await batch.commit();
+  }, [notifications]);
+
+  const createNotification = useCallback(
+    async (n: {
+      title: string;
+      body: string;
+      severity: "info" | "warning" | "critical";
+      targetScreen?: AdminNotificationRecord["targetScreen"];
+    }) => {
+      if (!role) return;
+      const nid = `not_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      await setDoc(doc(db, "notifications", nid), {
+        title: n.title.slice(0, 140),
+        body: n.body.slice(0, 400),
+        severity: n.severity,
+        ...(n.targetScreen ? { targetScreen: n.targetScreen } : {}),
+        acknowledgedBy: [],
+        createdAt: serverTimestamp(),
+      });
+    },
+    [role],
+  );
+
+  // Batch 1 Server Actions
+  const searchAdminServer = useCallback(
+    async (q: string): Promise<SearchResultsPayload> => {
+      const empty: SearchResultsPayload = {
+        attendees: [],
+        orders: [],
+        sponsors: [],
+        speakers: [],
+        content: [],
+      };
+      if (!q.trim()) return empty;
+      const { ok, data } = await adminFetch<SearchResultsPayload>(
+        `/api/admin/search?q=${encodeURIComponent(q.trim())}`,
+      );
+      return ok ? data : empty;
+    },
+    [adminFetch],
+  );
+
+  const transitionPhaseServer = useCallback(
+    async (params: {
+      nextPhase: Phase;
+      confirmWord: string;
+      reason?: string;
+      overrideReason?: string;
+    }): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok: boolean }>("/api/admin/phase/transition", {
+        method: "POST",
+        body: JSON.stringify({
+          ...params,
+          expectedVersion: config.version,
+        }),
+      });
+      if (!ok) {
+        store.toast(data.error || "Phase transition blocked.", "error");
+        return false;
+      }
+      store.toast(`Summit transitioned to ${params.nextPhase.toUpperCase()}.`, "success");
+      return true;
+    },
+    [adminFetch, config.version, store],
+  );
+
+  const schedulePhaseServer = useCallback(
+    async (params: {
+      scheduledPhase: Phase;
+      scheduledPhaseAt: string;
+      scheduledTopicsAt: string;
+      cancel?: boolean;
+    }): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok: boolean }>("/api/admin/phase/schedule", {
+        method: "POST",
+        body: JSON.stringify({
+          ...params,
+          expectedVersion: config.version,
+        }),
+      });
+      if (!ok) {
+        store.toast(data.error || "Could not update schedule.", "error");
+        return false;
+      }
+      store.toast(params.cancel ? "Scheduled transition cancelled." : "Transition schedule saved.", "success");
+      return true;
+    },
+    [adminFetch, config.version, store],
+  );
+
+  const toggleManualGuardServer = useCallback(
+    async (guardId: string, checked: boolean): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok: boolean }>("/api/admin/phase/manual-guard", {
+        method: "POST",
+        body: JSON.stringify({ guardId, checked }),
+      });
+      if (!ok) {
+        store.toast(data.error || "Could not save manual checklist state.", "error");
+        return false;
+      }
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const toggleFlagServer = useCallback(
+    async (
+      flag:
+        | "maintenance"
+        | "maintenanceKeepAccess"
+        | "paymentsEnabled"
+        | "freeRegistrationEnabled"
+        | "waitlistEnabled"
+        | "showSponsorForm",
+      value: boolean,
+      reason = "",
+    ): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok: boolean }>("/api/admin/flags", {
+        method: "POST",
+        body: JSON.stringify({
+          flag,
+          value,
+          reason,
+          expectedVersion: config.version,
+        }),
+      });
+      if (!ok) {
+        store.toast(data.error || "Could not toggle flag.", "error");
+        return false;
+      }
+      store.toast(`Updated ${flag} and logged to audit trail.`, "success");
+      return true;
+    },
+    [adminFetch, config.version, store],
+  );
+
+  const releaseSectionServer = useCallback(
+    async (
+      target: "topics" | "speakers",
+      value: boolean,
+      emailWaitlist = false,
+      reason = "",
+    ): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok: boolean }>("/api/admin/releases", {
+        method: "POST",
+        body: JSON.stringify({
+          target,
+          value,
+          emailWaitlist,
+          reason,
+          expectedVersion: config.version,
+        }),
+      });
+      if (!ok) {
+        store.toast(data.error || "Release guard blocked this action.", "error");
+        return false;
+      }
+      store.toast(
+        value
+          ? `${target === "topics" ? "Programme" : "Speakers"} released publicly.`
+          : `${target === "topics" ? "Programme" : "Speakers"} hidden.`,
+        "success",
+      );
+      return true;
+    },
+    [adminFetch, config.version, store],
+  );
+
+  const savePricingServer = useCallback(
+    async (payload: {
+      standardEarlyPrice: number;
+      standardRegularPrice: number;
+      proEarlyPrice: number;
+      proRegularPrice: number;
+      freeCap: number;
+      standardCap: number;
+      proCap: number;
+      earlyBirdHours: number;
+      earlyBirdAudience: string;
+      earlyBirdStartsAt: string;
+      earlyBirdEndsAt: string;
+      upgradeRule: UpgradeRule;
+      reason: string;
+    }): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok: boolean }>("/api/admin/pricing", {
+        method: "PUT",
+        body: JSON.stringify({
+          ...payload,
+          expectedVersion: config.version,
+        }),
+      });
+      if (!ok) {
+        store.toast(data.error || "Failed to update pricing.", "error");
+        return false;
+      }
+      store.toast("Pricing & seat inventory saved and audited.", "success");
+      return true;
+    },
+    [adminFetch, config.version, store],
+  );
+
+  const adjustCounterServer = useCallback(
+    async (
+      counterKey: "freeSeatsRemaining" | "standardEbRemaining" | "proEbRemaining",
+      delta: number,
+      reason: string,
+    ): Promise<{ ok: boolean; previousValue?: number; nextValue?: number }> => {
+      const { ok, data } = await adminFetch<{
+        ok: boolean;
+        previousValue?: number;
+        nextValue?: number;
+      }>("/api/admin/counters/adjust", {
+        method: "POST",
+        body: JSON.stringify({
+          counterKey,
+          delta,
+          reason,
+          expectedVersion: config.version,
+        }),
+      });
+      if (!ok) {
+        store.toast(data.error || "Failed to adjust counter.", "error");
+        return { ok: false };
+      }
+      store.toast(
+        `Counter ${counterKey}: ${data.previousValue} -> ${data.nextValue}.`,
+        "success",
+      );
+      return { ok: true, previousValue: data.previousValue, nextValue: data.nextValue };
+    },
+    [adminFetch, config.version, store],
+  );
+
+  const reconcileCountersServer = useCallback(
+    async (apply: boolean, confirmWord?: string): Promise<{ ok: boolean; report?: ReconcileRow[] }> => {
+      const { ok, data } = await adminFetch<{ ok: boolean; report?: ReconcileRow[] }>(
+        "/api/admin/counters/reconcile",
+        {
+          method: "POST",
+          body: JSON.stringify({ apply, confirmWord }),
+        },
+      );
+      if (!ok) {
+        store.toast(data.error || "Reconciliation check failed.", "error");
+        return { ok: false };
+      }
+      if (apply) {
+        store.toast("Counters reconciled to active registrations & holds.", "success");
+      }
+      return { ok: true, report: data.report };
+    },
+    [adminFetch, store],
+  );
+
+  const releaseHoldServer = useCallback(
+    async (orderId: string): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok: boolean }>("/api/admin/holds/release", {
+        method: "POST",
+        body: JSON.stringify({ orderId }),
+      });
+      if (!ok) {
+        store.toast(data.error || "Could not release hold.", "error");
+        return false;
+      }
+      store.toast("Pending seat hold released.", "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const saveContentDraftServer = useCallback(
+    async (
+      block: ContentBlockRecord,
+      takeOverLock = false,
+    ): Promise<{ ok: boolean; savedAt?: string; version?: number; softLockedBy?: string }> => {
+      const { ok, status, data } = await adminFetch<{
+        ok: boolean;
+        savedAt?: string;
+        version?: number;
+      }>(`/api/admin/content/${encodeURIComponent(block.key)}/draft`, {
+        method: "PUT",
+        body: JSON.stringify({
+          section: block.section,
+          label: block.label,
+          draftValue: block.draftValue,
+          publishedValue: block.publishedValue,
+          draftVariants: block.draftVariants || {},
+          publishedVariants: block.publishedVariants || {},
+          charLimit: block.charLimit || 200,
+          allowedPlaceholders: block.allowedPlaceholders || [],
+          version: block.version || 1,
+          expectedVersion: block.version,
+          lastChangeNote: block.lastChangeNote || "Draft autosave",
+          takeOverLock,
+        }),
+      });
+      if (status === 409 && data.code === "SOFT_LOCKED") {
+        return { ok: false, softLockedBy: data.lockedBy || "another editor" };
+      }
+      if (!ok) {
+        store.toast(data.error || "Could not save draft.", "error");
+        return { ok: false };
+      }
+      return { ok: true, savedAt: data.savedAt, version: data.version };
+    },
+    [adminFetch, store],
+  );
+
+  const publishContentServer = useCallback(
+    async (block: ContentBlockRecord, changeNote: string): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok: boolean; version?: number }>(
+        `/api/admin/content/${encodeURIComponent(block.key)}/publish`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            section: block.section,
+            label: block.label,
+            draftValue: block.draftValue,
+            draftVariants: block.draftVariants || {},
+            charLimit: block.charLimit || 200,
+            allowedPlaceholders: block.allowedPlaceholders || [],
+            version: block.version || 1,
+            expectedVersion: block.version,
+            changeNote,
+          }),
+        },
+      );
+      if (!ok) {
+        store.toast(data.error || "Publish failed.", "error");
+        return false;
+      }
+      store.toast(`Published ${block.key} (v${data.version || block.version + 1}).`, "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const scheduleContentServer = useCallback(
+    async (
+      key: string,
+      scheduledAt: string,
+      cancel = false,
+      draftValue?: string,
+      draftVariants?: Record<string, string>,
+    ): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok: boolean }>(
+        `/api/admin/content/${encodeURIComponent(key)}/schedule`,
+        {
+          method: "POST",
+          body: JSON.stringify({ scheduledAt, cancel, draftValue, draftVariants }),
+        },
+      );
+      if (!ok) {
+        store.toast(data.error || "Could not schedule publish.", "error");
+        return false;
+      }
+      store.toast(cancel ? "Scheduled publish cancelled." : "Publish scheduled.", "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const discardContentDraftServer = useCallback(
+    async (block: ContentBlockRecord): Promise<boolean> => {
+      const reverted: ContentBlockRecord = {
+        ...block,
+        draftValue: block.publishedValue,
+        draftVariants: { ...(block.publishedVariants || {}) },
+        lastChangeNote: "Discarded unpublished draft edits",
+      };
+      const r = await saveContentDraftServer(reverted, true);
+      if (r.ok) {
+        store.toast("Reverted draft to published copy.", "info");
+      }
+      return r.ok;
+    },
+    [saveContentDraftServer, store],
+  );
+
+  const createPreviewTokenServer = useCallback(
+    async (params: {
+      phase: Phase;
+      status: string;
+      simEarlyRemaining?: number;
+      includeDrafts?: boolean;
+    }): Promise<string | null> => {
+      const { ok, data } = await adminFetch<{ ok: boolean; previewToken?: string }>(
+        "/api/admin/preview-token",
+        {
+          method: "POST",
+          body: JSON.stringify(params),
+        },
+      );
+      if (!ok || !data.previewToken) {
+        store.toast(data.error || "Could not create preview token.", "error");
+        return null;
+      }
+      return data.previewToken;
+    },
+    [adminFetch, store],
+  );
 
   const writeAudit = useCallback(
     async ({
@@ -695,179 +1882,50 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       delta: number,
       reason: string,
     ): Promise<boolean> => {
-      if (!can(role, "counter_adjust") || !auth.currentUser?.email) return false;
-      if (!reason.trim()) {
-        store.toast("Reason is required for counter adjustment.", "error");
-        return false;
-      }
-      try {
-        await runTransaction(db, async (tx) => {
-          const cfgRef = doc(db, "config", "summit");
-          const snap = await tx.get(cfgRef);
-          const live = snap.exists()
-            ? ({ ...DEFAULT_EXT_CONFIG, ...(snap.data() as Partial<ExtendedSummitConfig>) })
-            : DEFAULT_EXT_CONFIG;
-          const prev = Number(live[counterKey] ?? 0);
-          const next = Math.max(0, prev + delta);
-          tx.set(cfgRef, {
-            ...live,
-            [counterKey]: next,
-            version: (live.version || 1) + 1,
-            lastEditedBy: auth.currentUser!.email!,
-            updatedAt: serverTimestamp(),
-          });
-          const adjId = `adj_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-          tx.set(doc(db, "counterAdjustments", adjId), {
-            counterKey,
-            delta,
-            previousValue: prev,
-            nextValue: next,
-            reason: reason.slice(0, 300),
-            actorUid: auth.currentUser!.uid,
-            actorEmail: auth.currentUser!.email!.toLowerCase(),
-            createdAt: serverTimestamp(),
-          });
-        });
-        await writeAudit({
-          action: `adjust_counter:${counterKey}`,
-          targetCollection: "config",
-          targetId: "summit",
-          reason,
-          after: { counterKey, delta },
-        });
-        store.toast("Counter adjusted cleanly.", "success");
-        return true;
-      } catch {
-        store.toast("Failed to adjust counter.", "error");
-        return false;
-      }
+      const res = await adjustCounterServer(counterKey, delta, reason);
+      return res.ok;
     },
-    [role, store, writeAudit],
+    [adjustCounterServer],
   );
 
   const reconcileCounters = useCallback(async () => {
-    if (!can(role, "counter_adjust")) return;
-    const freeUsed = attendees.filter((a) => a.status === "free_live").length;
-    const stdUsed = attendees.filter((a) => a.status === "paid_standard" || a.status === "paid_pro").length;
-    const proUsed = attendees.filter((a) => a.status === "paid_pro").length;
-    const nextFree = Math.max(0, (config.freeCap ?? SEAT_CAPS.free) - freeUsed);
-    const nextStd = Math.max(0, (config.standardCap ?? SEAT_CAPS.standard) - stdUsed);
-    const nextPro = Math.max(0, (config.proCap ?? SEAT_CAPS.pro) - proUsed);
-
-    await updateSummitConfigAudited(
-      {
-        freeSeatsRemaining: nextFree,
-        standardEbRemaining: nextStd,
-        proEbRemaining: nextPro,
-      },
-      "reconcile_counters",
-      "One-click counter reconciliation from active registrations & verified orders",
-    );
-  }, [attendees, config.freeCap, config.proCap, config.standardCap, role, updateSummitConfigAudited]);
+    await reconcileCountersServer(true, "APPLY");
+  }, [reconcileCountersServer]);
 
   const saveContentDraft = useCallback(
     async (block: ContentBlockRecord): Promise<boolean> => {
-      if (!can(role, "content_edit") || !auth.currentUser?.email) return false;
-      try {
-        await setDoc(doc(db, "contentBlocks", block.key), {
-          key: block.key,
-          section: block.section,
-          label: block.label,
-          draftValue: block.draftValue,
-          publishedValue: block.publishedValue,
-          draftVariants: block.draftVariants || {},
-          publishedVariants: block.publishedVariants || {},
-          charLimit: block.charLimit || 200,
-          allowedPlaceholders: block.allowedPlaceholders || [],
-          version: block.version || 1,
-          lastChangeNote: block.lastChangeNote || "Draft autosave",
-          updatedBy: auth.currentUser.email,
-          updatedAt: serverTimestamp(),
-        });
-        return true;
-      } catch {
-        store.toast("Could not save content draft.", "error");
-        return false;
-      }
+      const r = await saveContentDraftServer(block, false);
+      return r.ok;
     },
-    [role, store],
+    [saveContentDraftServer],
   );
 
   const publishContentBlock = useCallback(
     async (block: ContentBlockRecord, changeNote: string): Promise<boolean> => {
-      if (!can(role, "content_publish") || !auth.currentUser?.email) return false;
-      const ref = doc(db, "contentBlocks", block.key);
-      const existingSnap = await getDoc(ref);
-      if (existingSnap.exists()) {
-        const remote = existingSnap.data() as ContentBlockRecord;
-        if ((remote.version || 1) !== block.version) {
-          setConflict({
-            entityLabel: `CMS Block: ${block.key}`,
-            remoteJson: JSON.stringify(remote, null, 2),
-            localJson: JSON.stringify(block, null, 2),
-            onReload: () => setConflict(null),
-          });
-          return false;
-        }
-      }
-      const nextVersion = (block.version || 1) + 1;
-      const batch = writeBatch(db);
-      batch.set(ref, {
-        key: block.key,
-        section: block.section,
-        label: block.label,
-        draftValue: block.draftValue,
-        publishedValue: block.draftValue,
-        draftVariants: block.draftVariants || {},
-        publishedVariants: block.draftVariants || {},
-        charLimit: block.charLimit || 200,
-        allowedPlaceholders: block.allowedPlaceholders || [],
-        version: nextVersion,
-        lastChangeNote: changeNote.slice(0, 200),
-        updatedBy: auth.currentUser.email,
-        updatedAt: serverTimestamp(),
-      });
-      const verId = `ver_${block.key}_${Date.now()}`;
-      batch.set(doc(db, "contentVersions", verId), {
-        blockKey: block.key,
-        version: nextVersion,
-        snapshot: block.draftValue,
-        variantsSnapshot: block.draftVariants || {},
-        changeNote: changeNote.slice(0, 200),
-        publishedBy: auth.currentUser.email,
-        createdAt: serverTimestamp(),
-      });
-      await batch.commit();
-      await writeAudit({
-        action: `publish_content:${block.key}`,
-        targetCollection: "contentBlocks",
-        targetId: block.key,
-        reason: changeNote,
-        before: block.publishedValue,
-        after: block.draftValue,
-      });
-      store.toast(`Published ${block.key} (v${nextVersion}).`, "success");
-      return true;
+      return publishContentServer(block, changeNote);
     },
-    [role, store, writeAudit],
+    [publishContentServer],
   );
 
   const restoreContentVersion = useCallback(
     async (blockKey: string, ver: ContentVersionRecord): Promise<boolean> => {
       const target = contentBlocks.find((b) => b.key === blockKey);
       if (!target) return false;
-      const ok = await saveContentDraft({
-        ...target,
-        draftValue: ver.snapshot,
-        draftVariants: ver.variantsSnapshot || {},
-        lastChangeNote: `Restored draft from v${ver.version}`,
-      });
-      if (ok) {
+      const r = await saveContentDraftServer(
+        {
+          ...target,
+          draftValue: ver.snapshot,
+          draftVariants: ver.variantsSnapshot || {},
+          lastChangeNote: `Restored draft from v${ver.version}`,
+        },
+        true,
+      );
+      if (r.ok) {
         store.toast(`Loaded v${ver.version} into draft editor. Click Publish to push live.`, "info");
       }
-      return ok;
+      return r.ok;
     },
-    [contentBlocks, saveContentDraft, store],
+    [contentBlocks, saveContentDraftServer, store],
   );
 
   const seedContentAndEmails = useCallback(async () => {
@@ -891,51 +1949,708 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
     store.toast("Seeded default CMS blocks and email templates.", "success");
   }, [store]);
 
-  const saveSessionAudited = useCallback(
-    async (session: SessionDoc): Promise<boolean> => {
-      if (!can(role, "programme_edit")) return false;
-      await store.saveSession(session);
-      await writeAudit({
-        action: "save_session",
-        targetCollection: "sessions",
-        targetId: session.id,
-        reason: `Updated session ${session.n} (${session.title})`,
-      });
+  // --- BATCH 2 SERVER ACTIONS: PROGRAMME, SPONSORS, ATTENDEES, ORDERS ---
+  const fetchProgrammeContextServer = useCallback(async () => {
+    const { ok, data } = await adminFetch<{
+      pendingIntakes?: Record<string, PendingSpeakerIntake>;
+    }>("/api/admin/programme/context");
+    if (ok && data.pendingIntakes) {
+      setPendingSpeakerIntakes(data.pendingIntakes);
+    }
+  }, [adminFetch]);
+
+  const saveSessionServer = useCallback(
+    async (
+      session: SessionDoc,
+      reason?: string,
+    ): Promise<{ ok: boolean; warnings?: string[] }> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean; warnings?: string[] }>(
+        "/api/admin/sessions",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            ...session,
+            expectedVersion: session.version,
+            reason,
+          }),
+        },
+      );
+      if (!ok) {
+        store.toast(data.error || "Could not save session.", "error");
+        return { ok: false };
+      }
+      if (data.warnings && data.warnings.length > 0) {
+        store.toast(`Session ${session.n} saved (${data.warnings[0]}).`, "info");
+      } else {
+        store.toast(`Session ${session.n} saved & audited.`, "success");
+      }
+      return { ok: true, warnings: data.warnings };
+    },
+    [adminFetch, store],
+  );
+
+  const deleteSessionServer = useCallback(
+    async (sessionId: string): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/sessions/${encodeURIComponent(sessionId)}`,
+        { method: "DELETE" },
+      );
+      if (!ok) {
+        store.toast(data.error || "Could not delete session.", "error");
+        return false;
+      }
+      store.toast("Session deleted.", "info");
       return true;
     },
-    [role, store, writeAudit],
+    [adminFetch, store],
+  );
+
+  const swapSessionBackupServer = useCallback(
+    async (sessionId: string, reason: string): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean; newTitle?: string }>(
+        `/api/admin/sessions/${encodeURIComponent(sessionId)}/swap-backup`,
+        { method: "POST", body: JSON.stringify({ reason }) },
+      );
+      if (!ok) {
+        store.toast(data.error || "Backup swap failed.", "error");
+        return false;
+      }
+      store.toast(`Swapped session to backup: "${data.newTitle}".`, "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const saveSpeakerServer = useCallback(
+    async (speaker: SpeakerDoc): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>("/api/admin/speakers", {
+        method: "POST",
+        body: JSON.stringify({ ...speaker, expectedVersion: speaker.version }),
+      });
+      if (!ok) {
+        store.toast(data.error || "Could not save speaker.", "error");
+        return false;
+      }
+      store.toast(`Speaker ${speaker.name} saved.`, "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const withdrawSpeakerServer = useCallback(
+    async (speakerId: string, reason: string): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/speakers/${encodeURIComponent(speakerId)}/withdraw`,
+        { method: "POST", body: JSON.stringify({ reason }) },
+      );
+      if (!ok) {
+        store.toast(data.error || "Could not withdraw speaker.", "error");
+        return false;
+      }
+      store.toast("Speaker marked withdrawn and unpublished from public site.", "info");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const createSpeakerIntakeLinkServer = useCallback(
+    async (
+      speakerId: string,
+      revoke = false,
+    ): Promise<{ ok: boolean; intakeToken?: string; expiresAt?: string; revoked?: boolean }> => {
+      const { ok, data } = await adminFetch<{
+        ok?: boolean;
+        intakeToken?: string;
+        expiresAt?: string;
+        revoked?: boolean;
+      }>(`/api/admin/speakers/${encodeURIComponent(speakerId)}/intake-link`, {
+        method: "POST",
+        body: JSON.stringify({ revoke }),
+      });
+      if (!ok) {
+        store.toast(data.error || "Could not generate intake link.", "error");
+        return { ok: false };
+      }
+      store.toast(
+        revoke ? "Speaker intake link revoked." : "30-day Speaker Intake link ready.",
+        revoke ? "info" : "success",
+      );
+      return { ok: true, intakeToken: data.intakeToken, expiresAt: data.expiresAt, revoked: data.revoked };
+    },
+    [adminFetch, store],
+  );
+
+  const applySpeakerIntakeServer = useCallback(
+    async (speakerId: string): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/speakers/${encodeURIComponent(speakerId)}/apply-intake`,
+        { method: "POST" },
+      );
+      if (!ok) {
+        store.toast(data.error || "Could not apply speaker intake.", "error");
+        return false;
+      }
+      setPendingSpeakerIntakes((prev) => {
+        const next = { ...prev };
+        delete next[speakerId];
+        return next;
+      });
+      store.toast("Applied speaker intake submission to profile.", "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const saveTalentContactServer = useCallback(
+    async (
+      talentId: string,
+      payload: { email?: string; phone?: string; releaseFileUrl?: string; notes?: string },
+    ): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/talent-contacts/${encodeURIComponent(talentId)}`,
+        { method: "POST", body: JSON.stringify(payload) },
+      );
+      if (!ok) {
+        store.toast(data.error || "Could not save private contact.", "error");
+        return false;
+      }
+      store.toast("Private talent contact saved.", "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const saveModeratorServer = useCallback(
+    async (mod: ModeratorRecord): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>("/api/admin/moderators", {
+        method: "POST",
+        body: JSON.stringify(mod),
+      });
+      if (!ok) {
+        store.toast(data.error || "Could not save moderator.", "error");
+        return false;
+      }
+      store.toast(`Moderator ${mod.name} saved.`, "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const logRunOfShowPrintServer = useCallback(async () => {
+    await adminFetch("/api/admin/run-of-show/print-log", { method: "POST" });
+  }, [adminFetch]);
+
+  const fetchSponsorsServer = useCallback(async () => {
+    const { ok, data } = await adminFetch<{
+      pendingUploads?: Record<string, PendingSponsorUpload>;
+    }>("/api/admin/sponsors");
+    if (ok && data.pendingUploads) {
+      setPendingSponsorUploads(data.pendingUploads);
+    }
+  }, [adminFetch]);
+
+  const reserveSponsorSlotServer = useCallback(
+    async (
+      sponsorId: string,
+      sessionN: string,
+      days = 14,
+    ): Promise<{ ok: boolean; reservedUntil?: string }> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean; reservedUntil?: string }>(
+        `/api/admin/sponsors/${encodeURIComponent(sponsorId)}/reserve`,
+        { method: "POST", body: JSON.stringify({ sessionN, days }) },
+      );
+      if (!ok) {
+        store.toast(data.error || "Could not reserve session slot.", "error");
+        return { ok: false };
+      }
+      store.toast(`Reserved Session ${sessionN} for ${days} days.`, "success");
+      return { ok: true, reservedUntil: data.reservedUntil };
+    },
+    [adminFetch, store],
+  );
+
+  const moveSponsorStageServer = useCallback(
+    async (
+      sponsorId: string,
+      payload: {
+        stage: SponsorCrmRecord["stage"];
+        sessionN?: string;
+        bundleSessionN?: string;
+        agreementStatus?: string;
+        declineReason?: string;
+        expectedVersion?: number;
+      },
+    ): Promise<{ ok: boolean; warning?: string }> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean; warning?: string }>(
+        `/api/admin/sponsors/${encodeURIComponent(sponsorId)}/stage`,
+        { method: "POST", body: JSON.stringify(payload) },
+      );
+      if (!ok) {
+        store.toast(data.error || "Stage gate blocked transition.", "error");
+        return { ok: false };
+      }
+      if (data.warning) {
+        store.toast(data.warning, "info");
+      } else {
+        store.toast(`Sponsor moved to ${payload.stage}.`, "success");
+      }
+      return { ok: true, warning: data.warning };
+    },
+    [adminFetch, store],
+  );
+
+  const logSponsorPaymentServer = useCallback(
+    async (
+      sponsorId: string,
+      payload: {
+        amountNgn: number;
+        paymentRef: string;
+        method: string;
+        date: string;
+        agreedAmountNgn?: number;
+      },
+    ): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/sponsors/${encodeURIComponent(sponsorId)}/payment`,
+        { method: "POST", body: JSON.stringify(payload) },
+      );
+      if (!ok) {
+        store.toast(data.error || "Could not log sponsor payment.", "error");
+        return false;
+      }
+      store.toast("Sponsor payment logged & audited.", "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const cancelSponsorServer = useCallback(
+    async (
+      sponsorId: string,
+      reason: string,
+    ): Promise<{ ok: boolean; daysUntilSummit?: number; refundableNgn?: number }> => {
+      const { ok, data } = await adminFetch<{
+        ok?: boolean;
+        daysUntilSummit?: number;
+        refundableNgn?: number;
+      }>(`/api/admin/sponsors/${encodeURIComponent(sponsorId)}/cancel`, {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+      });
+      if (!ok) {
+        store.toast(data.error || "Sponsor cancellation failed.", "error");
+        return { ok: false };
+      }
+      store.toast("Sponsor contract cancelled and session slot cleared.", "info");
+      return { ok: true, daysUntilSummit: data.daysUntilSummit, refundableNgn: data.refundableNgn };
+    },
+    [adminFetch, store],
+  );
+
+  const createSponsorUploadLinkServer = useCallback(
+    async (
+      sponsorId: string,
+      revoke = false,
+    ): Promise<{ ok: boolean; uploadToken?: string; expiresAt?: string; revoked?: boolean }> => {
+      const { ok, data } = await adminFetch<{
+        ok?: boolean;
+        uploadToken?: string;
+        expiresAt?: string;
+        revoked?: boolean;
+      }>(`/api/admin/sponsors/${encodeURIComponent(sponsorId)}/upload-link`, {
+        method: "POST",
+        body: JSON.stringify({ revoke }),
+      });
+      if (!ok) {
+        store.toast(data.error || "Could not create sponsor upload link.", "error");
+        return { ok: false };
+      }
+      store.toast(
+        revoke ? "Sponsor upload link revoked." : "30-day Sponsor Asset Upload link ready.",
+        revoke ? "info" : "success",
+      );
+      return { ok: true, uploadToken: data.uploadToken, expiresAt: data.expiresAt, revoked: data.revoked };
+    },
+    [adminFetch, store],
+  );
+
+  const reviewSponsorAssetsServer = useCallback(
+    async (
+      sponsorId: string,
+      decision: "approved" | "rejected",
+      note?: string,
+    ): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/sponsors/${encodeURIComponent(sponsorId)}/assets-review`,
+        { method: "POST", body: JSON.stringify({ decision, note }) },
+      );
+      if (!ok) {
+        store.toast(data.error || "Asset review failed.", "error");
+        return false;
+      }
+      if (decision === "approved") {
+        setPendingSponsorUploads((prev) => {
+          const next = { ...prev };
+          delete next[sponsorId];
+          return next;
+        });
+      }
+      store.toast(`Sponsor assets ${decision}.`, decision === "approved" ? "success" : "info");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const fetchAttendeesServer = useCallback(
+    async (params?: {
+      q?: string;
+      status?: string;
+      country?: string;
+      compOnly?: boolean;
+      page?: number;
+    }): Promise<{ total: number; rows: AdminRegistrationExtended[] }> => {
+      const qs = new URLSearchParams();
+      if (params?.q) qs.set("q", params.q);
+      if (params?.status) qs.set("status", params.status);
+      if (params?.country) qs.set("country", params.country);
+      if (params?.compOnly) qs.set("compOnly", "1");
+      if (params?.page) qs.set("page", String(params.page));
+      const { ok, data } = await adminFetch<{
+        total?: number;
+        rows?: AdminRegistrationExtended[];
+      }>(`/api/admin/attendees?${qs.toString()}`);
+      return ok ? { total: data.total || 0, rows: data.rows || [] } : { total: 0, rows: [] };
+    },
+    [adminFetch],
+  );
+
+  const revealAttendeeEmailServer = useCallback(
+    async (uid: string, reason = "Support lookup"): Promise<string | null> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean; email?: string }>(
+        `/api/admin/attendees/${encodeURIComponent(uid)}/reveal-email`,
+        { method: "POST", body: JSON.stringify({ reason }) },
+      );
+      if (!ok || !data.email) {
+        store.toast(data.error || "Could not reveal email.", "error");
+        return null;
+      }
+      return data.email;
+    },
+    [adminFetch, store],
+  );
+
+  const grantCompPassServer = useCallback(
+    async (
+      uid: string,
+      payload: {
+        compType: string;
+        compTier: "paid_standard" | "paid_pro";
+        compLinkedId?: string;
+        compLinkedLabel?: string;
+        reason: string;
+        overrideCap?: boolean;
+      },
+    ): Promise<{ ok: boolean; capExceeded?: boolean }> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean; capExceeded?: boolean }>(
+        `/api/admin/attendees/${encodeURIComponent(uid)}/comp`,
+        { method: "POST", body: JSON.stringify(payload) },
+      );
+      if (!ok) {
+        store.toast(data.error || "Could not grant comp pass.", "error");
+        return { ok: false, capExceeded: Boolean(data.capExceeded) };
+      }
+      store.toast("Comp pass granted (zero Early Bird seat impact).", "success");
+      return { ok: true };
+    },
+    [adminFetch, store],
+  );
+
+  const revokeCompPassServer = useCallback(
+    async (uid: string, reason: string): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/attendees/${encodeURIComponent(uid)}/revoke-comp`,
+        { method: "POST", body: JSON.stringify({ reason }) },
+      );
+      if (!ok) {
+        store.toast(data.error || "Could not revoke comp pass.", "error");
+        return false;
+      }
+      store.toast("Comp pass revoked.", "info");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const changeAttendeeEmailServer = useCallback(
+    async (uid: string, newEmail: string, reason?: string): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/attendees/${encodeURIComponent(uid)}/change-email`,
+        { method: "POST", body: JSON.stringify({ newEmail, reason }) },
+      );
+      if (!ok) {
+        store.toast(data.error || "Email change failed.", "error");
+        return false;
+      }
+      store.toast(`Email updated to ${newEmail} (previous saved in aliases).`, "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const manualChangeTierServer = useCallback(
+    async (
+      uid: string,
+      status: "waitlisted" | "free_live" | "paid_standard" | "paid_pro",
+      reason: string,
+    ): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/attendees/${encodeURIComponent(uid)}/change-tier`,
+        { method: "POST", body: JSON.stringify({ status, reason }) },
+      );
+      if (!ok) {
+        store.toast(data.error || "Manual tier change failed.", "error");
+        return false;
+      }
+      store.toast(`Attendee tier manually changed to ${status}.`, "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const withdrawConsentServer = useCallback(
+    async (
+      uid: string,
+      payload: { updatesOptIn?: boolean; partnerShareOptIn?: boolean },
+    ): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/attendees/${encodeURIComponent(uid)}/consent-withdraw`,
+        { method: "POST", body: JSON.stringify(payload) },
+      );
+      if (!ok) {
+        store.toast(data.error || "Could not update consent preferences.", "error");
+        return false;
+      }
+      store.toast("Attendee consent preferences updated.", "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const clearOtpLockServer = useCallback(
+    async (uid: string): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/attendees/${encodeURIComponent(uid)}/clear-otp-lock`,
+        { method: "POST" },
+      );
+      if (!ok) {
+        store.toast(data.error || "Could not clear OTP lock.", "error");
+        return false;
+      }
+      store.toast("Cleared sign-in / OTP failure lock.", "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const mergeAttendeesServer = useCallback(
+    async (sourceUid: string, targetUid: string, reason: string): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>("/api/admin/attendees/merge", {
+        method: "POST",
+        body: JSON.stringify({ sourceUid, targetUid, reason }),
+      });
+      if (!ok) {
+        store.toast(data.error || "Could not merge accounts.", "error");
+        return false;
+      }
+      store.toast("Duplicate accounts merged cleanly.", "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const gdprDeleteAttendeeServer = useCallback(
+    async (uid: string, confirmWord: string, reason?: string): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/attendees/${encodeURIComponent(uid)}/delete`,
+        { method: "POST", body: JSON.stringify({ confirmWord, reason }) },
+      );
+      if (!ok) {
+        store.toast(data.error || "GDPR erasure failed.", "error");
+        return false;
+      }
+      store.toast("Attendee anonymised, orders scrubbed, and email suppressed.", "info");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const fetchOrdersServer = useCallback(
+    async (includeTest = false): Promise<OrderRecord[]> => {
+      const { ok, data } = await adminFetch<{ orders?: OrderRecord[] }>(
+        `/api/admin/orders?includeTest=${includeTest ? "1" : "0"}`,
+      );
+      return ok && data.orders ? data.orders : [];
+    },
+    [adminFetch],
+  );
+
+  const verifyOrderPaystackServer = useCallback(
+    async (orderId: string) => {
+      const { ok, data } = await adminFetch<{
+        ok?: boolean;
+        status?: string;
+        checks?: Record<string, boolean>;
+        gatewayResponse?: string;
+        feeKobo?: number;
+      }>(`/api/admin/orders/${encodeURIComponent(orderId)}/verify`, { method: "POST" });
+      if (!ok) {
+        store.toast(data.error || "Paystack verification failed.", "error");
+        return { ok: false };
+      }
+      store.toast(`Paystack verification: ${data.status} (${data.gatewayResponse}).`, "info");
+      return {
+        ok: true,
+        status: data.status,
+        checks: data.checks,
+        gatewayResponse: data.gatewayResponse,
+        feeKobo: data.feeKobo,
+      };
+    },
+    [adminFetch, store],
+  );
+
+  const resolveOrderServer = useCallback(
+    async (
+      orderId: string,
+      payload: {
+        reasonCode: string;
+        resolutionAction: "accept_confirm" | "mark_abandoned" | "mark_duplicate_void" | "keep_review";
+        note: string;
+      },
+    ): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/orders/${encodeURIComponent(orderId)}/resolve`,
+        { method: "POST", body: JSON.stringify(payload) },
+      );
+      if (!ok) {
+        store.toast(data.error || "Could not resolve order exception.", "error");
+        return false;
+      }
+      store.toast("Order exception resolved & audited.", "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const markOrderRefundedServer = useCallback(
+    async (
+      orderId: string,
+      payload: {
+        refundReference: string;
+        refundAmountNgn?: number;
+        restoreEarlyBird?: boolean;
+        reason: string;
+        confirmWord: string;
+      },
+    ): Promise<{ ok: boolean; goodwillRefund?: boolean }> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean; goodwillRefund?: boolean }>(
+        `/api/admin/orders/${encodeURIComponent(orderId)}/refund-mark`,
+        { method: "POST", body: JSON.stringify(payload) },
+      );
+      if (!ok) {
+        store.toast(data.error || "Refund marking failed.", "error");
+        return { ok: false };
+      }
+      store.toast(
+        data.goodwillRefund
+          ? "Order marked refunded (post-Sept 3 goodwill refund)."
+          : "Order marked refunded & audited.",
+        "success",
+      );
+      return { ok: true, goodwillRefund: data.goodwillRefund };
+    },
+    [adminFetch, store],
+  );
+
+  const runReconciliationServer = useCallback(
+    async (
+      fromDate: string,
+      toDate: string,
+    ): Promise<{ ok: boolean; run?: ReconciliationRunRecord; rows?: unknown[] }> => {
+      const { ok, data } = await adminFetch<ReconciliationRunRecord & { ok?: boolean; rows?: unknown[] }>(
+        "/api/admin/reconciliation/run",
+        { method: "POST", body: JSON.stringify({ fromDate, toDate }) },
+      );
+      if (!ok) {
+        store.toast(data.error || "Reconciliation failed.", "error");
+        return { ok: false };
+      }
+      store.toast(
+        `Reconciliation complete: ${data.matchedCount ?? 0} matched, ${data.discrepancyCount ?? 0} discrepancies.`,
+        (data.discrepancyCount || 0) > 0 ? "info" : "success",
+      );
+      return { ok: true, run: data, rows: data.rows };
+    },
+    [adminFetch, store],
+  );
+
+  const signOffReconciliationServer = useCallback(
+    async (runId: string): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/reconciliation/${encodeURIComponent(runId)}/signoff`,
+        { method: "POST" },
+      );
+      if (!ok) {
+        store.toast(data.error || "Sign-off failed.", "error");
+        return false;
+      }
+      store.toast("Reconciliation signed off.", "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const recordSettlementServer = useCallback(
+    async (payload: {
+      settledDate: string;
+      amountNgn: number;
+      bankReference: string;
+      notes?: string;
+    }): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>("/api/admin/settlements", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      if (!ok) {
+        store.toast(data.error || "Failed to record bank settlement.", "error");
+        return false;
+      }
+      store.toast("Bank payout recorded & audited.", "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const saveSessionAudited = useCallback(
+    async (session: SessionDoc): Promise<boolean> => {
+      const r = await saveSessionServer(session);
+      return r.ok;
+    },
+    [saveSessionServer],
   );
 
   const saveSpeakerAudited = useCallback(
     async (speaker: SpeakerDoc): Promise<boolean> => {
-      if (!can(role, "programme_edit")) return false;
-      await store.saveSpeaker(speaker);
-      await writeAudit({
-        action: "save_speaker",
-        targetCollection: "speakers",
-        targetId: speaker.id,
-        reason: `Updated speaker ${speaker.name} (Session ${speaker.session})`,
-      });
-      return true;
+      return saveSpeakerServer(speaker);
     },
-    [role, store, writeAudit],
+    [saveSpeakerServer],
   );
 
   const saveModeratorAudited = useCallback(
     async (mod: ModeratorRecord): Promise<boolean> => {
-      if (!can(role, "programme_edit")) return false;
-      const { id, ...rest } = mod;
-      await setDoc(doc(db, "moderators", id), { ...rest, updatedAt: serverTimestamp() });
-      await writeAudit({
-        action: "save_moderator",
-        targetCollection: "moderators",
-        targetId: id,
-        reason: `Updated moderator ${mod.name}`,
-      });
-      store.toast(`Moderator ${mod.name} saved.`, "success");
-      return true;
+      return saveModeratorServer(mod);
     },
-    [role, store, writeAudit],
+    [saveModeratorServer],
   );
 
   const saveSponsorAudited = useCallback(
@@ -965,20 +2680,30 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
         contactName: crm.contactName,
         email: crm.email.toLowerCase(),
         phone: crm.phone || "",
+        contacts: crm.contacts || existingData?.contacts || [],
         country: crm.country,
+        source: crm.source || existingData?.source || "inbound",
         notes: crm.notes || "",
         stage: crm.stage,
+        declineReason: crm.declineReason || existingData?.declineReason || "",
         sessionN: crm.sessionN || "",
+        bundleSessionN: crm.bundleSessionN || "",
+        reservedUntil: crm.reservedUntil || existingData?.reservedUntil || "",
         agreementStatus: crm.agreementStatus || "draft",
+        agreementFileUrl: crm.agreementFileUrl || existingData?.agreementFileUrl || "",
         paymentStatus: crm.paymentStatus || "unpaid",
+        presenterName: crm.presenterName || existingData?.presenterName || "",
+        presenterRole: crm.presenterRole || existingData?.presenterRole || "",
         assetsChecklist: crm.assetsChecklist || {},
+        assets: crm.assets || existingData?.assets || {},
         publicName: crm.publicName || crm.company,
         publicLogoUrl: crm.publicLogoUrl || "",
         publicTagline: crm.publicTagline || "",
-        showPublic: Boolean(crm.showPublic),
+        showPublic: Boolean(crm.showPublic) && (crm.stage === "signed" || crm.stage === "paid" || Boolean(crm.showPublic)),
         nextAction: crm.nextAction || "",
         nextDueDate: crm.nextDueDate || "",
-        version: ((existingData?.version || 1) + (isCreate ? 0 : 1)),
+        activities: crm.activities || existingData?.activities || [],
+        version: (existingData?.version || 1) + (isCreate ? 0 : 1),
         createdAt: existingData?.createdAt || serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -990,26 +2715,34 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
         const currentFin = sponsorFinance[sponsorId];
         batch.set(doc(db, "sponsorFinance", sponsorId), {
           sponsorId,
+          currency: finance.currency ?? currentFin?.currency ?? "NGN",
           amountNgn: Math.max(0, Math.floor(finance.amountNgn ?? currentFin?.amountNgn ?? 0)),
+          ...(finance.agreedAmountUsd !== undefined ? { agreedAmountUsd: finance.agreedAmountUsd } : currentFin?.agreedAmountUsd !== undefined ? { agreedAmountUsd: currentFin.agreedAmountUsd } : {}),
+          ...(finance.fxRate !== undefined ? { fxRate: finance.fxRate } : currentFin?.fxRate !== undefined ? { fxRate: currentFin.fxRate } : {}),
+          discountNgn: Math.max(0, Math.floor(finance.discountNgn ?? currentFin?.discountNgn ?? 0)),
+          discountReason: finance.discountReason ?? currentFin?.discountReason ?? "",
           depositNgn: Math.max(0, Math.floor(finance.depositNgn ?? currentFin?.depositNgn ?? 0)),
+          depositRequiredPct: finance.depositRequiredPct ?? currentFin?.depositRequiredPct ?? 50,
           balanceDueDate: finance.balanceDueDate ?? currentFin?.balanceDueDate ?? "2027-08-10",
           invoiceNumber:
             finance.invoiceNumber ||
             currentFin?.invoiceNumber ||
             `CTRL-2027-SP${String(sponsors.length + 1).padStart(2, "0")}`,
+          invoiceStatus: finance.invoiceStatus ?? currentFin?.invoiceStatus ?? "draft",
           paymentRef: finance.paymentRef ?? currentFin?.paymentRef ?? "",
+          payments: finance.payments ?? currentFin?.payments ?? [],
           updatedAt: serverTimestamp(),
         });
       }
 
-      // Mirror public Founding Partner badge onto assigned session automatically
       if (crm.sessionN) {
         const targetSess = store.sessions.find((s) => s.n === crm.sessionN);
         if (targetSess) {
           const { id: sessId, ...restSess } = targetSess;
           batch.set(doc(db, "sessions", sessId), {
             ...restSess,
-            partner: crm.showPublic ? crm.publicName || crm.company : "",
+            sponsorId: crm.stage === "declined" ? "" : sponsorId,
+            partner: crm.showPublic && crm.stage !== "declined" ? crm.publicName || crm.company : "",
             updatedAt: serverTimestamp(),
           });
         }
@@ -1038,7 +2771,7 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       await setDoc(ref, {
         ...(prev || {}),
         ...patch,
-        version: ((prev?.version || 1) + 1),
+        version: (prev?.version || 1) + 1,
         createdAt: prev?.createdAt || serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -1057,7 +2790,11 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
   );
 
   const updateAttendeeAudited = useCallback(
-    async (uid: string, patch: Partial<AdminRegistrationExtended>, reason: string): Promise<boolean> => {
+    async (
+      uid: string,
+      patch: Partial<AdminRegistrationExtended>,
+      reason: string,
+    ): Promise<boolean> => {
       if (!can(role, "attendees_edit") && !can(role, "orders_resolve")) return false;
       const ref = doc(db, "registrations", uid);
       const snap = await getDoc(ref);
@@ -1065,7 +2802,7 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       const prev = snap.data() as AdminRegistrationExtended;
       await updateDoc(ref, {
         ...patch,
-        version: ((prev.version || 1) + 1),
+        version: (prev.version || 1) + 1,
         updatedAt: serverTimestamp(),
       });
       await writeAudit({
@@ -1181,18 +2918,14 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       text: string;
       segment?: string;
     }) => {
-      const token = await store.getIdToken();
-      if (!token) return { ok: false };
-      const r = await fetch("/api/admin/send-email", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
+      const { ok, data } = await adminFetch<{ ok?: boolean; deliveredCount?: number }>(
+        "/api/admin/send-email",
+        {
+          method: "POST",
+          body: JSON.stringify({ mode, to, subject, text }),
         },
-        body: JSON.stringify({ mode, to, subject, text }),
-      });
-      const data = (await r.json()) as { ok?: boolean; deliveredCount?: number; error?: string };
-      if (!r.ok || !data.ok) {
+      );
+      if (!ok || !data.ok) {
         store.toast(data.error || "Email dispatch failed.", "error");
         return { ok: false };
       }
@@ -1214,50 +2947,56 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
         targetId: segment || mode,
         reason: `${mode} email to ${data.deliveredCount || to.length} recipients: ${subject}`,
       });
-      store.toast(`Dispatched to ${data.deliveredCount || to.length} recipient(s).`, "success");
+      store.toast(`Dispatched email (${data.deliveredCount || to.length} recipient(s)).`, "success");
       return { ok: true, deliveredCount: data.deliveredCount };
     },
-    [store, writeAudit],
+    [adminFetch, store, writeAudit],
   );
 
   const addSuppression = useCallback(
     async (email: string, reason: EmailSuppressionRecord["reason"]) => {
       if (!can(role, "kill_switches") || !auth.currentUser?.email) return;
-      const supId = `sup_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      await setDoc(doc(db, "emailSuppression", supId), {
+      const id = `sup_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      await setDoc(doc(db, "emailSuppression", id), {
         email: email.trim().toLowerCase(),
         reason,
         addedBy: auth.currentUser.email.toLowerCase(),
         createdAt: serverTimestamp(),
       });
-      store.toast("Added to email suppression list.", "success");
+      await writeAudit({
+        action: "add_suppression",
+        targetCollection: "emailSuppression",
+        targetId: id,
+        reason: `Suppressed ${email} (${reason})`,
+      });
+      store.toast(`${email} added to suppression list.`, "info");
     },
-    [role, store],
+    [role, store, writeAudit],
   );
 
   const savePoll = useCallback(
     async (poll: Omit<PollAggregateRecord, "id"> & { id?: string }) => {
-      if (!can(role, "programme_view") || !auth.currentUser?.email) return;
-      const pollId = poll.id || `poll_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      await setDoc(doc(db, "polls", pollId), {
-        title: poll.title.slice(0, 160),
-        sessionN: poll.sessionN.slice(0, 16),
+      if (!can(role, "programme_edit") && !can(role, "kill_switches")) return;
+      const id = poll.id || `poll_${Date.now()}`;
+      await setDoc(doc(db, "polls", id), {
+        title: poll.title,
+        sessionN: poll.sessionN,
         questionBankKey: poll.questionBankKey || "",
         responsesCount: poll.responsesCount,
-        options: poll.options.slice(0, 20),
+        options: poll.options,
         counts: poll.counts,
-        headlineFindings: poll.headlineFindings.slice(0, 1500),
-        uploadedBy: auth.currentUser.email,
+        headlineFindings: poll.headlineFindings,
+        uploadedBy: auth.currentUser?.email || "admin",
         createdAt: poll.createdAt || serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
       await writeAudit({
-        action: "save_poll",
+        action: "save_poll_aggregate",
         targetCollection: "polls",
-        targetId: pollId,
-        reason: `Saved poll '${poll.title}'`,
+        targetId: id,
+        reason: `Saved poll '${poll.title}' (S${poll.sessionN})`,
       });
-      store.toast("Poll data saved.", "success");
+      store.toast("Poll results saved.", "success");
     },
     [role, store, writeAudit],
   );
@@ -1266,7 +3005,6 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
     async (id: string, checked: boolean) => {
       if (!can(role, "kill_switches") || !auth.currentUser?.email) return;
       const next = { ...runbookChecks, [id]: checked };
-      setRunbookChecks(next);
       await setDoc(doc(db, "runbooks", "live"), {
         checks: next,
         updatedBy: auth.currentUser.email,
@@ -1279,9 +3017,11 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
   const saveView = useCallback(
     async (view: Omit<SavedViewRecord, "id" | "createdBy">) => {
       if (!auth.currentUser) return;
-      const id = `vw_${Date.now()}`;
+      const id = `view_${Date.now()}`;
       await setDoc(doc(db, "savedViews", id), {
-        ...view,
+        name: view.name.slice(0, 80),
+        scope: view.scope,
+        filters: view.filters,
         createdBy: auth.currentUser.uid,
         createdAt: serverTimestamp(),
       });
@@ -1290,13 +3030,9 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
     [store],
   );
 
-  const deleteView = useCallback(
-    async (id: string) => {
-      await deleteDoc(doc(db, "savedViews", id));
-      store.toast("View deleted.", "info");
-    },
-    [store],
-  );
+  const deleteView = useCallback(async (id: string) => {
+    await deleteDoc(doc(db, "savedViews", id));
+  }, []);
 
   const saveAdminUser = useCallback(
     async (
@@ -1305,56 +3041,46 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       name: string,
       targetRole: AdminRoleName,
       twoFaRequired: boolean,
+      active = true,
     ): Promise<boolean> => {
-      if (!can(role, "roles_settings") || !auth.currentUser) return false;
-      const ok = await requireRecentAuth();
-      if (!ok) return false;
-      await setDoc(doc(db, "admins", targetUid.trim()), {
-        uid: targetUid.trim(),
-        email: targetEmail.trim().toLowerCase(),
-        name: name.trim().slice(0, 120),
-        role: targetRole,
-        twoFaRequired,
-        addedBy: auth.currentUser.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      await writeAudit({
-        action: "assign_admin_role",
-        targetCollection: "admins",
-        targetId: targetUid.trim(),
-        reason: `Assigned role ${targetRole} to ${targetEmail}`,
-      });
-      store.toast(`Assigned ${targetRole} role to ${targetEmail}.`, "success");
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        "/api/admin/settings/admin-users/save",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            uid: targetUid.trim(),
+            email: targetEmail.trim().toLowerCase(),
+            name: name.trim(),
+            role: targetRole,
+            twoFaRequired,
+            active,
+          }),
+        },
+      );
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Failed to update admin user.", "error");
+        return false;
+      }
+      store.toast(`Saved ${targetEmail} (${targetRole}).`, "success");
       return true;
     },
-    [requireRecentAuth, role, store, writeAudit],
+    [adminFetch, store],
   );
 
   const removeAdminUser = useCallback(
     async (targetUid: string): Promise<boolean> => {
-      if (!can(role, "roles_settings")) return false;
-      const ok = await requireRecentAuth();
-      if (!ok) return false;
-      const activeOwners = store.adminRoles.filter(
-        (r) => r.role === "admin" || (r as unknown as AdminUserRecord).role === "owner",
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/settings/admin-users/${encodeURIComponent(targetUid)}`,
+        { method: "DELETE" },
       );
-      const targetIsOwner = activeOwners.some((o) => o.uid === targetUid);
-      if (targetIsOwner && activeOwners.length <= 1 && !store.isPrimaryAdmin) {
-        store.toast("Cannot revoke the last active Owner.", "error");
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Failed to remove admin user.", "error");
         return false;
       }
-      await deleteDoc(doc(db, "admins", targetUid));
-      await writeAudit({
-        action: "revoke_admin_role",
-        targetCollection: "admins",
-        targetId: targetUid,
-        reason: "Level 3 confirmed admin role revocation",
-      });
       store.toast("Admin access revoked.", "info");
       return true;
     },
-    [requireRecentAuth, role, store, writeAudit],
+    [adminFetch, store],
   );
 
   const updateInquiryAdminAudited = useCallback(
@@ -1383,22 +3109,624 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
     [store, writeAudit],
   );
 
+  // --- Batch 3 Server Actions ---
+  const saveVaultAllServer = useCallback(
+    async (payload: {
+      links: Record<string, { url?: string; visibleFrom?: string; visibleFromAt?: string }>;
+      streamNote: string;
+      zoomPasscode: string;
+      roundtableSchedule: string;
+      certificateNote: string;
+      notifyPaidOnRotate?: boolean;
+      reason?: string;
+    }) => {
+      const { ok, data } = await adminFetch<{ ok?: boolean; notifiedCount?: number }>(
+        "/api/admin/vault/save",
+        { method: "POST", body: JSON.stringify(payload) },
+      );
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Failed to save Links Vault.", "error");
+        return { ok: false };
+      }
+      store.toast(
+        data.notifiedCount
+          ? `Links Vault saved and ${data.notifiedCount} paid attendees queued.`
+          : "Links Vault saved.",
+        "success",
+      );
+      return { ok: true, notifiedCount: data.notifiedCount };
+    },
+    [adminFetch, store],
+  );
+
+  const revealZoomPasscodeServer = useCallback(async () => {
+    const { ok, data } = await adminFetch<{ ok?: boolean; zoomPasscode?: string }>(
+      "/api/admin/vault/reveal-passcode",
+      { method: "POST" },
+    );
+    if (!ok || !data.ok) {
+      store.toast(data.error || "Could not reveal passcode.", "error");
+      return null;
+    }
+    return data.zoomPasscode ?? "";
+  }, [adminFetch, store]);
+
+  const testVaultAsTierServer = useCallback(
+    async (phaseOverride?: string) => {
+      const { ok, data } = await adminFetch<VaultTestSimulationResult & { ok?: boolean }>(
+        "/api/admin/vault/test-tier",
+        { method: "POST", body: JSON.stringify({ phaseOverride }) },
+      );
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Entitlement simulation failed.", "error");
+        return null;
+      }
+      store.toast(
+        data.passedAssertions
+          ? "Tier link simulation passed all entitlement assertions."
+          : "Entitlement assertion warning detected.",
+        data.passedAssertions ? "success" : "error",
+      );
+      return data;
+    },
+    [adminFetch, store],
+  );
+
+  const bulkCheckVaultLinksServer = useCallback(async () => {
+    const { ok, data } = await adminFetch<{
+      ok?: boolean;
+      results?: { key: string; url: string; ok: boolean; status: string }[];
+    }>("/api/admin/vault/check-links", { method: "POST" });
+    if (!ok || !data.ok) {
+      store.toast(data.error || "Bulk link check failed.", "error");
+      return null;
+    }
+    store.toast("Advisory link check complete.", "info");
+    return data.results || [];
+  }, [adminFetch, store]);
+
+  const saveEmailTemplateServer = useCallback(
+    async (tpl: EmailTemplateRecord) => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        "/api/admin/email/templates/save",
+        { method: "POST", body: JSON.stringify(tpl) },
+      );
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Failed to save email template.", "error");
+        return false;
+      }
+      store.toast(`Template '${tpl.name}' saved.`, "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const enqueueEmailServer = useCallback(
+    async (payload: {
+      mode: "test" | "single" | "campaign";
+      templateKey: string;
+      category: "transactional" | "marketing";
+      subject: string;
+      body: string;
+      segment?: string;
+      recipients?: {
+        uid?: string;
+        email: string;
+        displayName?: string;
+        tier?: string;
+        updatesOptIn?: boolean;
+        anonymised?: boolean;
+      }[];
+      scheduledFor?: string;
+      stagedWarmup?: boolean;
+      reason?: string;
+    }) => {
+      const { ok, data } = await adminFetch<{
+        ok?: boolean;
+        queuedCount?: number;
+        suppressedCount?: number;
+        skippedConsentCount?: number;
+      }>("/api/admin/email/queue/enqueue", { method: "POST", body: JSON.stringify(payload) });
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Email queue failed.", "error");
+        return { ok: false };
+      }
+      store.toast(
+        `Queued ${data.queuedCount ?? 0} email(s) (${data.suppressedCount ?? 0} suppressed, ${data.skippedConsentCount ?? 0} skipped no-consent).`,
+        "success",
+      );
+      return { ok: true, ...data };
+    },
+    [adminFetch, store],
+  );
+
+  const processEmailQueueServer = useCallback(async () => {
+    const { ok, data } = await adminFetch<{
+      ok?: boolean;
+      processed?: number;
+      sent?: number;
+      failed?: number;
+    }>("/api/admin/email/queue/process", { method: "POST" });
+    if (!ok || !data.ok) {
+      store.toast(data.error || "Queue processor failed.", "error");
+      return { ok: false };
+    }
+    store.toast(`Processed ${data.processed ?? 0} item(s): ${data.sent ?? 0} sent, ${data.failed ?? 0} failed.`, "info");
+    return { ok: true, ...data };
+  }, [adminFetch, store]);
+
+  const retryEmailQueueServer = useCallback(
+    async (id: string) => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/email/queue/${encodeURIComponent(id)}/retry`,
+        { method: "POST" },
+      );
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Retry failed.", "error");
+        return false;
+      }
+      store.toast("Email re-queued for immediate delivery.", "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const regenerateRemindersServer = useCallback(async () => {
+    const { ok, data } = await adminFetch<{ ok?: boolean }>(
+      "/api/admin/email/reminders/regenerate",
+      { method: "POST" },
+    );
+    if (!ok || !data.ok) {
+      store.toast(data.error || "Failed to regenerate reminders.", "error");
+      return false;
+    }
+    store.toast("Generated 9 reminder schedules (48h/24h/1h for Build Day, Day 1 & Day 2).", "success");
+    return true;
+  }, [adminFetch, store]);
+
+  const toggleReminderServer = useCallback(
+    async (id: string, paused: boolean) => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/email/reminders/${encodeURIComponent(id)}/toggle`,
+        { method: "POST", body: JSON.stringify({ paused }) },
+      );
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Failed to toggle reminder.", "error");
+        return false;
+      }
+      store.toast(paused ? "Reminder paused." : "Reminder scheduled.", "info");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const addSuppressionServer = useCallback(
+    async (email: string, reason: EmailSuppressionRecord["reason"], note?: string) => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        "/api/admin/email/suppression/add",
+        { method: "POST", body: JSON.stringify({ email, reason, note }) },
+      );
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Failed to add suppression.", "error");
+        return false;
+      }
+      store.toast("Address added to suppression list.", "info");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const removeSuppressionServer = useCallback(
+    async (id: string, reason: string) => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        "/api/admin/email/suppression/remove",
+        { method: "POST", body: JSON.stringify({ id, reason }) },
+      );
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Failed to remove suppression.", "error");
+        return false;
+      }
+      store.toast("Address removed from suppression list.", "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const mergeStudiosServer = useCallback(
+    async (targetName: string, variantNames: string[]) => {
+      const { ok, data } = await adminFetch<{ ok?: boolean; updatedCount?: number }>(
+        "/api/admin/studios/merge",
+        { method: "POST", body: JSON.stringify({ targetName, variantNames }) },
+      );
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Failed to merge studio variants.", "error");
+        return false;
+      }
+      store.toast(`Merged into '${targetName}' (${data.updatedCount ?? 0} passes updated).`, "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const approveStudioServer = useCallback(
+    async (payload: {
+      studioId?: string;
+      name: string;
+      city: string;
+      country: string;
+      logoUrl?: string;
+      wallOrder?: number;
+      variantNames?: string[];
+    }) => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        "/api/admin/studios/approve",
+        { method: "POST", body: JSON.stringify(payload) },
+      );
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Studio approval blocked.", "error");
+        return false;
+      }
+      store.toast(`Studio '${payload.name}' approved for the Participating Studios wall.`, "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const rejectStudioServer = useCallback(
+    async (payload: {
+      studioId?: string;
+      name: string;
+      city: string;
+      country: string;
+      seatCount: number;
+      rejectionReason: string;
+    }) => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        "/api/admin/studios/reject",
+        { method: "POST", body: JSON.stringify(payload) },
+      );
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Failed to reject studio.", "error");
+        return false;
+      }
+      store.toast(`Studio '${payload.name}' marked rejected.`, "info");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const reorderStudiosServer = useCallback(
+    async (orderedIds: string[]) => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        "/api/admin/studios/reorder",
+        { method: "POST", body: JSON.stringify({ orderedIds }) },
+      );
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Failed to save studio wall order.", "error");
+        return false;
+      }
+      store.toast("Studio wall order updated.", "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const approveCountryLeadServer = useCallback(
+    async (payload: {
+      inquiryId?: string;
+      uid?: string;
+      name: string;
+      email: string;
+      country: string;
+      city?: string;
+    }) => {
+      const { ok, data } = await adminFetch<{
+        ok?: boolean;
+        refCode?: string;
+        compGranted?: boolean;
+      }>("/api/admin/country-leads/approve", { method: "POST", body: JSON.stringify(payload) });
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Could not approve Country Lead.", "error");
+        return { ok: false };
+      }
+      store.toast(
+        `Approved ${payload.name} (${payload.country}) · Code: ${data.refCode}${data.compGranted ? " · Pro Comp Pass active" : ""}`,
+        "success",
+      );
+      return { ok: true, refCode: data.refCode, compGranted: data.compGranted };
+    },
+    [adminFetch, store],
+  );
+
+  const updateCountryLeadServer = useCallback(
+    async (
+      id: string,
+      payload: {
+        status?: "applied" | "active" | "inactive";
+        agreementStatus?: "pending" | "sent" | "accepted";
+        nominations?: CountryLeadRecord["nominations"];
+        checkInNotes?: string;
+        reason?: string;
+      },
+    ) => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/country-leads/${encodeURIComponent(id)}/update`,
+        { method: "POST", body: JSON.stringify(payload) },
+      );
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Failed to update Country Lead.", "error");
+        return false;
+      }
+      store.toast("Country Lead updated.", "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const issueLeadCertificateServer = useCallback(
+    async (id: string) => {
+      const token = await store.getIdToken();
+      const res = await fetch(`/api/admin/country-leads/${encodeURIComponent(id)}/certificate`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "X-Requested-With": "XMLHttpRequest",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        store.toast(err.error || "Certificate issuance blocked.", "error");
+        return false;
+      }
+      const html = await res.text();
+      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `country-lead-certificate-${id}.html`;
+      a.click();
+      URL.revokeObjectURL(url);
+      store.toast("Verifiable Country Lead certificate generated & downloaded.", "success");
+      return true;
+    },
+    [store],
+  );
+
+  const importPollAggregateServer = useCallback(
+    async (payload: {
+      title: string;
+      sessionN: string;
+      questionBankKey?: string;
+      options: string[];
+      counts: Record<string, number>;
+      peakAttendance?: number;
+      tierBreakdown?: Record<string, Record<string, number>>;
+      headlineFindings: string;
+      rawSourceName?: string;
+      allowDuplicate?: boolean;
+    }) => {
+      const { ok, data } = await adminFetch<{ ok?: boolean; duplicateOfId?: string }>(
+        "/api/admin/polls/import",
+        { method: "POST", body: JSON.stringify(payload) },
+      );
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Failed to import poll.", "error");
+        return { ok: false, duplicateOfId: data.duplicateOfId };
+      }
+      store.toast("Aggregated poll saved (participant PII discarded).", "success");
+      return { ok: true };
+    },
+    [adminFetch, store],
+  );
+
+  const updatePollFindingsServer = useCallback(
+    async (
+      id: string,
+      payload: { headlineFindings?: string; questionBankKey?: string; peakAttendance?: number },
+    ) => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/polls/${encodeURIComponent(id)}/update`,
+        { method: "POST", body: JSON.stringify(payload) },
+      );
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Failed to update poll.", "error");
+        return false;
+      }
+      store.toast("Poll findings updated.", "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const deletePollServer = useCallback(
+    async (id: string) => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/polls/${encodeURIComponent(id)}`,
+        { method: "DELETE" },
+      );
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Failed to delete poll.", "error");
+        return false;
+      }
+      store.toast("Poll entry deleted.", "info");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const savePayoutSettingsServer = useCallback(
+    async (payload: PayoutSettingsRecord) => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        "/api/admin/settings/payout",
+        { method: "POST", body: JSON.stringify(payload) },
+      );
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Failed to save payout details.", "error");
+        return false;
+      }
+      store.toast("Payout & invoicing bank details updated.", "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const testIntegrationsServer = useCallback(async () => {
+    const { ok, data } = await adminFetch<{
+      ok?: boolean;
+      checks?: { name: string; configured: boolean; ok: boolean; detail: string }[];
+    }>("/api/admin/settings/integrations/test", { method: "POST" });
+    if (!ok || !data.ok) {
+      store.toast(data.error || "Integration check failed.", "error");
+      return null;
+    }
+    store.toast("Live integration diagnostics completed.", "info");
+    return data.checks || [];
+  }, [adminFetch, store]);
+
+  const saveDataRequestServer = useCallback(
+    async (payload: Partial<DataRequestRecord> & { email: string }) => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        "/api/admin/settings/data-requests/save",
+        { method: "POST", body: JSON.stringify(payload) },
+      );
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Failed to save data request.", "error");
+        return false;
+      }
+      store.toast("Data request saved.", "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const rotateSigningSecretServer = useCallback(async () => {
+    const { ok, data } = await adminFetch<{ ok?: boolean; sessionSigningKeyVersion?: number }>(
+      "/api/admin/settings/danger/rotate-secret",
+      { method: "POST" },
+    );
+    if (!ok || !data.ok) {
+      store.toast(data.error || "Secret rotation failed.", "error");
+      return false;
+    }
+    store.toast(
+      `Session signing key rotated to v${data.sessionSigningKeyVersion}. Other sessions invalidated.`,
+      "success",
+    );
+    return true;
+  }, [adminFetch, store]);
+
+  const clearStagingDataServer = useCallback(async () => {
+    const { ok, data } = await adminFetch<{ ok?: boolean; deletedCount?: number }>(
+      "/api/admin/settings/danger/clear-staging",
+      { method: "POST" },
+    );
+    if (!ok || !data.ok) {
+      store.toast(data.error || "Failed to clear staging data.", "error");
+      return false;
+    }
+    store.toast(`Cleared ${data.deletedCount ?? 0} staging test record(s).`, "info");
+    return true;
+  }, [adminFetch, store]);
+
+  const exportFullBackupServer = useCallback(async () => {
+    const token = await store.getIdToken();
+    const res = await fetch("/api/admin/settings/danger/backup", {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "X-Requested-With": "XMLHttpRequest",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      if (res.status === 401 && err && (err as { code?: string }).code === "REAUTH_REQUIRED") {
+        setReauthPromptOpen(true);
+      }
+      store.toast(err.error || "Full JSON backup export failed.", "error");
+      return false;
+    }
+    const jsonText = await res.text();
+    const blob = new Blob([jsonText], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `ctrlbuild-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    store.toast("Full JSON backup downloaded and timestamped.", "success");
+    return true;
+  }, [store]);
+
+  const exportAuditCsvServer = useCallback(
+    async (filters: {
+      actor?: string;
+      action?: string;
+      targetCollection?: string;
+      severity?: string;
+      fromDate?: string;
+      toDate?: string;
+    }) => {
+      const token = await store.getIdToken();
+      const res = await fetch("/api/admin/audit/export", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(filters),
+      });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        store.toast(err.error || "Audit export failed.", "error");
+        return false;
+      }
+      const csv = await res.text();
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `ctrlbuild-audit-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      store.toast("Audit log CSV exported.", "success");
+      return true;
+    },
+    [store],
+  );
+
   const value = useMemo<AdminConsoleContextValue>(
     () => ({
       checkingAccess,
       accessDenied,
       sessionExpired,
+      signInState,
+      signInErrorMessage,
       needsReauthForHighRisk,
       role,
       reauthPromptOpen,
       setReauthPromptOpen,
       performReauth,
       requireRecentAuth,
+      signInWithGoogleAdmin,
+      signOutAdmin,
       serverHealth,
+      versionSkew,
+      isOnline,
+      lastUpdatedAt,
+      refreshDashboard,
       config,
       sessions: store.sessions,
       speakers: store.speakers,
       moderators,
+      talentContacts,
+      pendingSpeakerIntakes,
+      pendingSponsorUploads,
+      reconciliationRuns,
+      settlements,
       studios: store.studios,
       attendees,
       orders,
@@ -1414,6 +3742,7 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       savedViews,
       runbookChecks,
       auditLogs,
+      notifications,
       inquiries: store.adminInquiries,
       adminUsers: store.adminRoles as unknown as AdminUserRecord[],
       referralsList,
@@ -1421,12 +3750,36 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       vaultFree,
       vaultStandard,
       vaultPro,
+      vaultLinkMeta,
+      emailQueue,
+      emailReminders,
+      countryLeads,
+      payoutSettings,
+      dataRequests,
       conflict,
       dismissConflict: () => setConflict(null),
       globalSearch,
       setGlobalSearch,
       liveModeOverride,
       setLiveModeOverride,
+      acknowledgeNotification,
+      acknowledgeAllNotifications,
+      createNotification,
+      searchAdminServer,
+      transitionPhaseServer,
+      schedulePhaseServer,
+      toggleManualGuardServer,
+      toggleFlagServer,
+      releaseSectionServer,
+      savePricingServer,
+      adjustCounterServer,
+      reconcileCountersServer,
+      releaseHoldServer,
+      saveContentDraftServer,
+      publishContentServer,
+      scheduleContentServer,
+      discardContentDraftServer,
+      createPreviewTokenServer,
       writeAudit,
       updateSummitConfigAudited,
       adjustCounterOwner,
@@ -1438,6 +3791,41 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       saveSessionAudited,
       saveSpeakerAudited,
       saveModeratorAudited,
+      fetchProgrammeContextServer,
+      saveSessionServer,
+      deleteSessionServer,
+      swapSessionBackupServer,
+      saveSpeakerServer,
+      withdrawSpeakerServer,
+      createSpeakerIntakeLinkServer,
+      applySpeakerIntakeServer,
+      saveTalentContactServer,
+      saveModeratorServer,
+      logRunOfShowPrintServer,
+      fetchSponsorsServer,
+      reserveSponsorSlotServer,
+      moveSponsorStageServer,
+      logSponsorPaymentServer,
+      cancelSponsorServer,
+      createSponsorUploadLinkServer,
+      reviewSponsorAssetsServer,
+      fetchAttendeesServer,
+      revealAttendeeEmailServer,
+      grantCompPassServer,
+      revokeCompPassServer,
+      changeAttendeeEmailServer,
+      manualChangeTierServer,
+      withdrawConsentServer,
+      clearOtpLockServer,
+      mergeAttendeesServer,
+      gdprDeleteAttendeeServer,
+      fetchOrdersServer,
+      verifyOrderPaystackServer,
+      resolveOrderServer,
+      markOrderRefundedServer,
+      runReconciliationServer,
+      signOffReconciliationServer,
+      recordSettlementServer,
       saveSponsorAudited,
       updateOrderAudited,
       updateAttendeeAudited,
@@ -1455,58 +3843,174 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       updateInquiryAdminAudited,
       saveStudioAudited,
       refreshHealth,
+      saveVaultAllServer,
+      revealZoomPasscodeServer,
+      testVaultAsTierServer,
+      bulkCheckVaultLinksServer,
+      saveEmailTemplateServer,
+      enqueueEmailServer,
+      processEmailQueueServer,
+      retryEmailQueueServer,
+      regenerateRemindersServer,
+      toggleReminderServer,
+      addSuppressionServer,
+      removeSuppressionServer,
+      mergeStudiosServer,
+      approveStudioServer,
+      rejectStudioServer,
+      reorderStudiosServer,
+      approveCountryLeadServer,
+      updateCountryLeadServer,
+      issueLeadCertificateServer,
+      importPollAggregateServer,
+      updatePollFindingsServer,
+      deletePollServer,
+      savePayoutSettingsServer,
+      testIntegrationsServer,
+      saveDataRequestServer,
+      rotateSigningSecretServer,
+      clearStagingDataServer,
+      exportFullBackupServer,
+      exportAuditCsvServer,
     }),
     [
       accessDenied,
+      acknowledgeAllNotifications,
+      acknowledgeNotification,
       addSuppression,
+      addSuppressionServer,
       adjustCounterOwner,
+      adjustCounterServer,
+      applySpeakerIntakeServer,
+      approveCountryLeadServer,
+      approveStudioServer,
       attendees,
       auditLogs,
+      bulkCheckVaultLinksServer,
+      cancelSponsorServer,
+      changeAttendeeEmailServer,
       checkingAccess,
+      clearOtpLockServer,
+      clearStagingDataServer,
       config,
       conflict,
       contentBlocks,
       contentVersions,
       counterAdjustments,
+      countryLeads,
+      createNotification,
+      createPreviewTokenServer,
+      createSpeakerIntakeLinkServer,
+      createSponsorUploadLinkServer,
+      dataRequests,
+      deletePollServer,
+      deleteSessionServer,
       deleteView,
+      discardContentDraftServer,
       emailCampaigns,
+      emailQueue,
+      emailReminders,
       emailSuppression,
       emailTemplates,
+      enqueueEmailServer,
+      exportAuditCsvServer,
+      exportFullBackupServer,
+      fetchAttendeesServer,
+      fetchOrdersServer,
+      fetchProgrammeContextServer,
+      fetchSponsorsServer,
       gdprAnonymiseAttendee,
+      gdprDeleteAttendeeServer,
       globalSearch,
+      grantCompPassServer,
+      importPollAggregateServer,
+      isOnline,
+      issueLeadCertificateServer,
+      lastUpdatedAt,
       liveModeOverride,
+      logRunOfShowPrintServer,
+      logSponsorPaymentServer,
+      manualChangeTierServer,
+      markOrderRefundedServer,
+      mergeAttendeesServer,
+      mergeStudiosServer,
       moderators,
+      moveSponsorStageServer,
       needsReauthForHighRisk,
       nextEditionCount,
+      notifications,
       orders,
+      payoutSettings,
+      pendingSpeakerIntakes,
+      pendingSponsorUploads,
       performReauth,
       polls,
+      processEmailQueueServer,
       publishContentBlock,
+      publishContentServer,
       reauthPromptOpen,
       reconcileCounters,
+      reconcileCountersServer,
+      reconciliationRuns,
+      recordSettlementServer,
       referralsList,
+      refreshDashboard,
       refreshHealth,
+      regenerateRemindersServer,
+      rejectStudioServer,
+      releaseHoldServer,
+      releaseSectionServer,
       removeAdminUser,
+      removeSuppressionServer,
+      reorderStudiosServer,
       requireRecentAuth,
+      reserveSponsorSlotServer,
+      resolveOrderServer,
       restoreContentVersion,
+      retryEmailQueueServer,
+      revealAttendeeEmailServer,
+      revealZoomPasscodeServer,
+      reviewSponsorAssetsServer,
+      revokeCompPassServer,
       role,
+      rotateSigningSecretServer,
+      runReconciliationServer,
       runbookChecks,
       saveAdminUser,
       saveContentDraft,
+      saveContentDraftServer,
+      saveDataRequestServer,
       saveEmailTemplate,
+      saveEmailTemplateServer,
       saveLinksVault,
       saveModeratorAudited,
+      saveModeratorServer,
+      savePayoutSettingsServer,
       savePoll,
+      savePricingServer,
       saveSessionAudited,
+      saveSessionServer,
       saveSpeakerAudited,
+      saveSpeakerServer,
       saveSponsorAudited,
       saveStudioAudited,
+      saveTalentContactServer,
+      saveVaultAllServer,
       saveView,
       savedViews,
+      scheduleContentServer,
+      schedulePhaseServer,
+      searchAdminServer,
       seedContentAndEmails,
       sendAdminEmail,
       serverHealth,
       sessionExpired,
+      settlements,
+      signInErrorMessage,
+      signInState,
+      signInWithGoogleAdmin,
+      signOffReconciliationServer,
+      signOutAdmin,
       sponsorFinance,
       sponsors,
       store.adminInquiries,
@@ -1514,13 +4018,29 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       store.sessions,
       store.speakers,
       store.studios,
+      swapSessionBackupServer,
+      talentContacts,
+      testIntegrationsServer,
+      testVaultAsTierServer,
+      toggleFlagServer,
+      toggleManualGuardServer,
+      toggleReminderServer,
+      toggleRunbookCheck,
+      transitionPhaseServer,
       updateAttendeeAudited,
+      updateCountryLeadServer,
       updateInquiryAdminAudited,
       updateOrderAudited,
+      updatePollFindingsServer,
       updateSummitConfigAudited,
       vaultFree,
+      vaultLinkMeta,
       vaultPro,
       vaultStandard,
+      verifyOrderPaystackServer,
+      versionSkew,
+      withdrawConsentServer,
+      withdrawSpeakerServer,
       writeAudit,
     ],
   );

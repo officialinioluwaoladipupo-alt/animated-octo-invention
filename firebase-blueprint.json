@@ -47,6 +47,22 @@
         "lastBackupAt": { "type": "string", "maxLength": 64 },
         "lastWebhookAt": { "type": "string", "maxLength": 64 },
         "lastCronRunAt": { "type": "string", "maxLength": 64 },
+        "lastHealthCheckAt": { "type": "string", "maxLength": 64 },
+        "earlyBirdStartsAt": { "type": "string", "maxLength": 64 },
+        "earlyBirdEndsAt": { "type": "string", "maxLength": 64 },
+        "upgradeRule": { "type": "string", "enum": ["pro_minus_paid", "pro_minus_current_std", "full_pro"] },
+        "manualGuards": { "type": "object" },
+        "killSwitchChangedAt": { "type": "object" },
+        "publishedContentVersion": { "type": "number" },
+        "lastLinksTestAt": { "type": "string", "maxLength": 64 },
+        "lastLinksTestSummary": { "type": "string", "maxLength": 300 },
+        "reconciliationTime": { "type": "string", "maxLength": 32 },
+        "retentionReviewDate": { "type": "string", "maxLength": 64 },
+        "privacyEffectiveDate": { "type": "string", "maxLength": 64 },
+        "termsEffectiveDate": { "type": "string", "maxLength": 64 },
+        "reconsentRequired": { "type": "boolean" },
+        "emailQueuePaused": { "type": "boolean" },
+        "sessionSigningKeyVersion": { "type": "number" },
         "version": { "type": "number" },
         "lastEditedBy": { "type": "string", "maxLength": 160 },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -121,21 +137,34 @@
     },
     "SessionItem": {
       "title": "SessionItem",
-      "description": "Main summit session managed in the Admin Console.",
+      "description": "Main summit and Build Day session managed in the Admin Console.",
       "type": "object",
       "properties": {
         "n": { "type": "string", "maxLength": 8 },
         "title": { "type": "string", "maxLength": 160 },
         "body": { "type": "string", "maxLength": 600 },
+        "shortDescription": { "type": "string", "maxLength": 220 },
+        "longDescription": { "type": "string", "maxLength": 1000 },
+        "track": { "type": "string", "maxLength": 80 },
         "stack": { "type": "array" },
         "partner": { "type": "string", "maxLength": 120 },
-        "day": { "type": "string", "enum": ["Day 1", "Day 2"] },
+        "sponsorId": { "type": "string", "maxLength": 128 },
+        "sponsorWalkthroughStart": { "type": "number" },
+        "day": { "type": "string", "enum": ["Build Day", "Day 1", "Day 2"] },
         "startTimeWat": { "type": "string", "maxLength": 16 },
         "endTimeWat": { "type": "string", "maxLength": 16 },
+        "durationMin": { "type": "number" },
+        "speakerIds": { "type": "array" },
+        "moderatorId": { "type": "string", "maxLength": 128 },
         "africanAngle": { "type": "string", "maxLength": 600 },
         "walkthroughNote": { "type": "string", "maxLength": 200 },
         "backupTopic": { "type": "string", "maxLength": 200 },
+        "backupDescription": { "type": "string", "maxLength": 400 },
         "moderatorName": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "segments": { "type": "array" },
+        "dayOfChecklist": { "type": "object" },
+        "topicHistory": { "type": "array" },
         "isPublished": { "type": "boolean" },
         "order": { "type": "number" },
         "version": { "type": "number" },
@@ -154,14 +183,29 @@
         "role": { "type": "string", "maxLength": 120 },
         "firm": { "type": "string", "maxLength": 120 },
         "location": { "type": "string", "maxLength": 120 },
-        "bio": { "type": "string", "maxLength": 500 },
+        "bio": { "type": "string", "maxLength": 600 },
         "photoUrl": { "type": "string", "maxLength": 500 },
+        "socials": { "type": "string", "maxLength": 200 },
+        "roles": { "type": "array" },
         "status": {
           "type": "string",
-          "enum": ["invited", "confirmed", "slides_received", "release_signed"]
+          "enum": [
+            "shortlisted",
+            "invited",
+            "confirmed",
+            "details_received",
+            "ready",
+            "declined",
+            "reserve",
+            "withdrawn",
+            "slides_received",
+            "release_signed"
+          ]
         },
         "isReserve": { "type": "boolean" },
         "checklist": { "type": "object" },
+        "intakeTokenRevoked": { "type": "boolean" },
+        "withdrawnReason": { "type": "string", "maxLength": 200 },
         "isPublished": { "type": "boolean" },
         "order": { "type": "number" },
         "version": { "type": "number" },
@@ -187,18 +231,36 @@
       "type": "object",
       "properties": {
         "session": { "type": "string", "maxLength": 8 },
+        "sessions": { "type": "array" },
         "name": { "type": "string", "maxLength": 120 },
         "role": { "type": "string", "maxLength": 120 },
         "firm": { "type": "string", "maxLength": 120 },
         "location": { "type": "string", "maxLength": 120 },
-        "bio": { "type": "string", "maxLength": 500 },
+        "bio": { "type": "string", "maxLength": 600 },
         "photoUrl": { "type": "string", "maxLength": 500 },
         "cueSheetUrl": { "type": "string", "maxLength": 500 },
+        "checklist": { "type": "object" },
+        "status": { "type": "string", "maxLength": 32 },
         "isPublished": { "type": "boolean" },
         "order": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["session", "name", "role", "firm", "location", "bio", "photoUrl", "cueSheetUrl", "isPublished", "order", "updatedAt"]
+    },
+    "TalentContact": {
+      "title": "TalentContact",
+      "description": "Internal speaker & moderator contact details, release files, and timeline notes restricted to Owner & Ops.",
+      "type": "object",
+      "properties": {
+        "talentId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "releaseFileUrl": { "type": "string", "maxLength": 500 },
+        "notes": { "type": "string", "maxLength": 1200 },
+        "timeline": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["talentId", "updatedAt"]
     },
     "ParticipatingStudio": {
       "title": "ParticipatingStudio",
@@ -206,10 +268,17 @@
       "type": "object",
       "properties": {
         "name": { "type": "string", "maxLength": 120 },
+        "canonicalKey": { "type": "string", "maxLength": 120 },
         "city": { "type": "string", "maxLength": 80 },
         "country": { "type": "string", "maxLength": 80 },
         "seatCount": { "type": "number" },
         "approved": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "rejectionReason": { "type": "string", "maxLength": 300 },
+        "logoUrl": { "type": "string", "maxLength": 500 },
+        "wallOrder": { "type": "number" },
+        "variantNames": { "type": "array" },
+        "fraudWarnings": { "type": "array" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "city", "country", "seatCount", "approved", "updatedAt"]
@@ -246,7 +315,18 @@
         "updatesOptIn": { "type": "boolean" },
         "partnerShareOptIn": { "type": "boolean" },
         "compType": { "type": "string", "maxLength": 32 },
+        "compTier": { "type": "string", "maxLength": 24 },
+        "compLinkedId": { "type": "string", "maxLength": 128 },
+        "compLinkedLabel": { "type": "string", "maxLength": 120 },
         "compReason": { "type": "string", "maxLength": 300 },
+        "emailAliases": { "type": "array" },
+        "marketingConsentAt": { "type": "string", "maxLength": 64 },
+        "partnerConsentAt": { "type": "string", "maxLength": 64 },
+        "mergedIntoUid": { "type": "string", "maxLength": 128 },
+        "lastOtpAt": { "type": "string", "maxLength": 64 },
+        "otpFailedCount": { "type": "number" },
+        "otpLockedUntil": { "type": "string", "maxLength": 64 },
+        "timeline": { "type": "array" },
         "adminNote": { "type": "string", "maxLength": 500 },
         "anonymised": { "type": "boolean" },
         "version": { "type": "number" },
@@ -288,8 +368,20 @@
         },
         "reviewReason": { "type": "string", "maxLength": 300 },
         "refundReference": { "type": "string", "maxLength": 128 },
+        "refundAmountNgn": { "type": "number" },
+        "goodwillRefund": { "type": "boolean" },
+        "confirmationSource": { "type": "string", "enum": ["webhook", "return_page", "reconciliation", "manual"] },
+        "channel": { "type": "string", "maxLength": 40 },
+        "paidAt": { "type": "string", "maxLength": 64 },
+        "webhookSignatureValid": { "type": "boolean" },
+        "disputeStatus": { "type": "string", "enum": ["none", "pending", "won", "lost"] },
+        "events": { "type": "array" },
         "adminNote": { "type": "string", "maxLength": 400 },
         "paystackRaw": { "type": "string", "maxLength": 4000 },
+        "feeKobo": { "type": "number" },
+        "holdExpiresAt": { "type": "string", "maxLength": 64 },
+        "smokeTest": { "type": "boolean" },
+        "mode": { "type": "string", "enum": ["live", "sandbox"] },
         "version": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -302,19 +394,35 @@
       "type": "object",
       "properties": {
         "company": { "type": "string", "maxLength": 140 },
+        "legalName": { "type": "string", "maxLength": 160 },
+        "website": { "type": "string", "maxLength": 300 },
+        "category": { "type": "string", "maxLength": 40 },
         "contactName": { "type": "string", "maxLength": 120 },
         "email": { "type": "string", "format": "email", "maxLength": 160 },
         "phone": { "type": "string", "maxLength": 40 },
         "country": { "type": "string", "maxLength": 80 },
+        "source": { "type": "string", "maxLength": 64 },
+        "presenterName": { "type": "string", "maxLength": 120 },
+        "presenterRole": { "type": "string", "maxLength": 120 },
         "notes": { "type": "string", "maxLength": 1200 },
         "stage": {
           "type": "string",
-          "enum": ["prospect", "contacted", "call_booked", "proposal_sent", "signed", "paid"]
+          "enum": ["prospect", "contacted", "call_booked", "proposal_sent", "signed", "paid", "declined", "on_hold"]
         },
+        "declineReason": { "type": "string", "maxLength": 240 },
         "sessionN": { "type": "string", "maxLength": 8 },
+        "bundleSessionN": { "type": "string", "maxLength": 8 },
+        "reservedUntil": { "type": "string", "maxLength": 64 },
+        "reservedBy": { "type": "string", "maxLength": 160 },
         "agreementStatus": { "type": "string", "maxLength": 32 },
+        "agreementFileUrl": { "type": "string", "maxLength": 500 },
         "paymentStatus": { "type": "string", "maxLength": 32 },
         "assetsChecklist": { "type": "object" },
+        "assets": { "type": "object" },
+        "contacts": { "type": "array" },
+        "activities": { "type": "array" },
+        "compGrantedCount": { "type": "number" },
+        "uploadTokenRevoked": { "type": "boolean" },
         "publicName": { "type": "string", "maxLength": 140 },
         "publicLogoUrl": { "type": "string", "maxLength": 500 },
         "publicTagline": { "type": "string", "maxLength": 220 },
@@ -329,18 +437,62 @@
     },
     "SponsorFinance": {
       "title": "SponsorFinance",
-      "description": "Confidential sponsor amounts, deposits, and invoice numbers restricted to Owner & Finance.",
+      "description": "Confidential sponsor amounts, deposits, FX rates, payments, and invoice numbers restricted to Owner & Finance.",
       "type": "object",
       "properties": {
         "sponsorId": { "type": "string", "maxLength": 128 },
+        "currency": { "type": "string", "enum": ["NGN", "USD"] },
         "amountNgn": { "type": "number" },
+        "agreedAmountUsd": { "type": "number" },
+        "fxRate": { "type": "number" },
+        "discountNgn": { "type": "number" },
+        "discountReason": { "type": "string", "maxLength": 200 },
         "depositNgn": { "type": "number" },
+        "depositRequiredPct": { "type": "number" },
+        "depositDueDate": { "type": "string", "maxLength": 32 },
         "balanceDueDate": { "type": "string", "maxLength": 32 },
         "invoiceNumber": { "type": "string", "maxLength": 40 },
+        "invoiceStatus": { "type": "string", "enum": ["draft", "sent", "part_paid", "paid", "overdue", "cancelled"] },
         "paymentRef": { "type": "string", "maxLength": 128 },
+        "payments": { "type": "array" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["sponsorId", "amountNgn", "depositNgn", "invoiceNumber", "updatedAt"]
+    },
+    "ReconciliationRun": {
+      "title": "ReconciliationRun",
+      "description": "Daily or on-demand Paystack vs orders reconciliation run restricted to Owner & Finance.",
+      "type": "object",
+      "properties": {
+        "fromDate": { "type": "string", "maxLength": 32 },
+        "toDate": { "type": "string", "maxLength": 32 },
+        "paystackGrossNgn": { "type": "number" },
+        "paystackFeesNgn": { "type": "number" },
+        "paystackNetNgn": { "type": "number" },
+        "ordersGrossNgn": { "type": "number" },
+        "matchedCount": { "type": "number" },
+        "discrepancyCount": { "type": "number" },
+        "rowsJson": { "type": "string", "maxLength": 8000 },
+        "signedOffBy": { "type": "string", "maxLength": 160 },
+        "signedOffAt": { "type": "string", "maxLength": 64 },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromDate", "toDate", "paystackGrossNgn", "ordersGrossNgn", "matchedCount", "discrepancyCount", "createdBy", "createdAt"]
+    },
+    "SettlementRecord": {
+      "title": "SettlementRecord",
+      "description": "Bank settlement payouts recorded by Finance for comparison with Paystack net settled totals.",
+      "type": "object",
+      "properties": {
+        "settledDate": { "type": "string", "maxLength": 32 },
+        "amountNgn": { "type": "number" },
+        "bankReference": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "recordedBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["settledDate", "amountNgn", "bankReference", "recordedBy", "createdAt"]
     },
     "ContentBlock": {
       "title": "ContentBlock",
@@ -359,6 +511,13 @@
         "version": { "type": "number" },
         "lastChangeNote": { "type": "string", "maxLength": 200 },
         "updatedBy": { "type": "string", "maxLength": 160 },
+        "lockedBy": { "type": "string", "maxLength": 160 },
+        "lockedAt": { "type": "string", "maxLength": 64 },
+        "scheduledAt": { "type": "string", "maxLength": 64 },
+        "scheduledBy": { "type": "string", "maxLength": 160 },
+        "scheduledValue": { "type": "string", "maxLength": 2000 },
+        "scheduledVariants": { "type": "object" },
+        "variantMode": { "type": "string", "maxLength": 32 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["key", "section", "label", "draftValue", "publishedValue", "version", "updatedAt"]
@@ -380,13 +539,18 @@
     },
     "EmailTemplate": {
       "title": "EmailTemplate",
-      "description": "Transactional and reminder email templates editable in the console.",
+      "description": "Transactional and marketing email templates editable in the console.",
       "type": "object",
       "properties": {
         "key": { "type": "string", "maxLength": 80 },
         "name": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "enum": ["transactional", "marketing"] },
         "subject": { "type": "string", "maxLength": 200 },
+        "preheader": { "type": "string", "maxLength": 120 },
         "body": { "type": "string", "maxLength": 5000 },
+        "version": { "type": "number" },
+        "lastChangeNote": { "type": "string", "maxLength": 200 },
+        "versionsJson": { "type": "string", "maxLength": 4000 },
         "paused": { "type": "boolean" },
         "updatedBy": { "type": "string", "maxLength": 160 },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -410,27 +574,170 @@
     },
     "EmailSuppression": {
       "title": "EmailSuppression",
-      "description": "Suppressed email addresses for bounce, unsubscribe, or GDPR erasure.",
+      "description": "Suppressed email addresses for bounce, unsubscribe, complaint, or GDPR erasure.",
       "type": "object",
       "properties": {
         "email": { "type": "string", "format": "email", "maxLength": 160 },
-        "reason": { "type": "string", "enum": ["bounce", "unsubscribe", "gdpr_erase", "manual"] },
+        "reason": {
+          "type": "string",
+          "enum": ["bounce", "unsubscribe", "unsubscribed", "bounced", "complaint", "deleted", "gdpr_erase", "manual"]
+        },
+        "note": { "type": "string", "maxLength": 300 },
         "addedBy": { "type": "string", "maxLength": 160 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["email", "reason", "addedBy", "createdAt"]
     },
+    "VaultLinkMeta": {
+      "title": "VaultLinkMeta",
+      "description": "Per-link release phase metadata, reachability checks, and change tracking for Links Vault.",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "maxLength": 64 },
+        "label": { "type": "string", "maxLength": 120 },
+        "tierMin": { "type": "string", "enum": ["free", "standard", "pro"] },
+        "url": { "type": "string", "maxLength": 500 },
+        "visibleFrom": { "type": "string", "enum": ["open", "live", "after"] },
+        "visibleFromAt": { "type": "string", "maxLength": 64 },
+        "visibleTo": { "type": "string", "maxLength": 120 },
+        "lastChangedBy": { "type": "string", "maxLength": 160 },
+        "lastChangedAt": { "type": "string", "maxLength": 64 },
+        "lastCheckedOk": { "type": "boolean" },
+        "lastCheckedStatus": { "type": "string", "maxLength": 80 },
+        "lastCheckedAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["key", "label", "tierMin", "visibleFrom", "updatedAt"]
+    },
+    "EmailQueueItem": {
+      "title": "EmailQueueItem",
+      "description": "Queued transactional and marketing email dispatches with idempotency keys and retry state.",
+      "type": "object",
+      "properties": {
+        "templateKey": { "type": "string", "maxLength": 80 },
+        "category": { "type": "string", "enum": ["transactional", "marketing"] },
+        "subject": { "type": "string", "maxLength": 200 },
+        "body": { "type": "string", "maxLength": 5000 },
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "recipientEmail": { "type": "string", "maxLength": 160 },
+        "maskedEmail": { "type": "string", "maxLength": 160 },
+        "status": {
+          "type": "string",
+          "enum": ["queued", "sending", "sent", "failed", "suppressed", "skipped_no_consent"]
+        },
+        "idempotencyKey": { "type": "string", "maxLength": 160 },
+        "campaignId": { "type": "string", "maxLength": 80 },
+        "attempts": { "type": "number" },
+        "lastError": { "type": "string", "maxLength": 300 },
+        "scheduledFor": { "type": "string", "maxLength": 64 },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "templateKey",
+        "category",
+        "subject",
+        "maskedEmail",
+        "status",
+        "idempotencyKey",
+        "attempts",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EmailReminder": {
+      "title": "EmailReminder",
+      "description": "Auto-generated 48h, 24h, and 1h reminders for Build Day and Summit Days 1-2.",
+      "type": "object",
+      "properties": {
+        "eventKey": { "type": "string", "enum": ["build_day", "day1", "day2"] },
+        "offsetHours": { "type": "number" },
+        "label": { "type": "string", "maxLength": 120 },
+        "templateKey": { "type": "string", "maxLength": 80 },
+        "sendAtIso": { "type": "string", "maxLength": 64 },
+        "sendAtWat": { "type": "string", "maxLength": 64 },
+        "paused": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["scheduled", "paused", "sent"] },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventKey", "offsetHours", "label", "templateKey", "sendAtIso", "sendAtWat", "paused", "status", "updatedAt"]
+    },
+    "CountryLead": {
+      "title": "CountryLead",
+      "description": "Approved Country Lead roster (one lead per country) with immutable refCode, Pro comp tracking, nominations, and certificates.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "country": { "type": "string", "maxLength": 80 },
+        "city": { "type": "string", "maxLength": 80 },
+        "refCode": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^[A-Z0-9_]+$" },
+        "status": { "type": "string", "enum": ["applied", "active", "inactive"] },
+        "agreementStatus": { "type": "string", "enum": ["pending", "sent", "accepted"] },
+        "compAttendeeUid": { "type": "string", "maxLength": 128 },
+        "compGranted": { "type": "boolean" },
+        "nominations": { "type": "array" },
+        "checkInNotes": { "type": "string", "maxLength": 1200 },
+        "certificateId": { "type": "string", "maxLength": 64 },
+        "certificateIssuedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "email", "country", "refCode", "status", "agreementStatus", "createdAt", "updatedAt"]
+    },
+    "PayoutSettings": {
+      "title": "PayoutSettings",
+      "description": "Confidential bank payout & sponsor invoicing details restricted to Owner (edit) and Finance (view).",
+      "type": "object",
+      "properties": {
+        "bankName": { "type": "string", "maxLength": 120 },
+        "accountName": { "type": "string", "maxLength": 120 },
+        "accountNumber": { "type": "string", "maxLength": 40 },
+        "sortCode": { "type": "string", "maxLength": 40 },
+        "swiftCode": { "type": "string", "maxLength": 40 },
+        "invoiceNotes": { "type": "string", "maxLength": 400 },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bankName", "accountName", "accountNumber", "updatedAt"]
+    },
+    "DataRequest": {
+      "title": "DataRequest",
+      "description": "Attendee data access, correction, and deletion (DSAR) inbox with 30-day statutory SLA.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "attendeeUid": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["access", "correction", "deletion"] },
+        "status": { "type": "string", "enum": ["open", "in_progress", "completed"] },
+        "dueDate": { "type": "string", "maxLength": 32 },
+        "assignedTo": { "type": "string", "maxLength": 160 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "type", "status", "dueDate", "createdAt", "updatedAt"]
+    },
     "PollAggregate": {
       "title": "PollAggregate",
-      "description": "Uploaded Zoom poll results mapped to the summit report question bank.",
+      "description": "Anonymized Zoom poll results mapped to the summit report question bank.",
       "type": "object",
       "properties": {
         "title": { "type": "string", "maxLength": 160 },
         "sessionN": { "type": "string", "maxLength": 16 },
         "questionBankKey": { "type": "string", "maxLength": 80 },
         "responsesCount": { "type": "number" },
+        "peakAttendance": { "type": "number" },
         "options": { "type": "array" },
         "counts": { "type": "object" },
+        "tierBreakdownJson": { "type": "string", "maxLength": 4000 },
+        "isDuplicate": { "type": "boolean" },
+        "duplicateOfId": { "type": "string", "maxLength": 128 },
+        "rawSourceName": { "type": "string", "maxLength": 120 },
         "headlineFindings": { "type": "string", "maxLength": 1500 },
         "uploadedBy": { "type": "string", "maxLength": 160 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -492,6 +799,10 @@
         "reason": { "type": "string", "maxLength": 400 },
         "beforeJson": { "type": "string", "maxLength": 4000 },
         "afterJson": { "type": "string", "maxLength": 4000 },
+        "severity": { "type": "string", "enum": ["info", "warning", "high_risk"] },
+        "ip": { "type": "string", "maxLength": 64 },
+        "userAgent": { "type": "string", "maxLength": 240 },
+        "requestId": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["actorUid", "actorEmail", "actorRole", "action", "targetCollection", "targetId", "reason", "createdAt"]
@@ -513,7 +824,7 @@
       "description": "Public referral code index mapping a code to a referrer UID without exposing PII.",
       "type": "object",
       "properties": {
-        "code": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^[A-Z0-9]+$" },
+        "code": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^[A-Z0-9_]+$" },
         "uid": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -526,7 +837,7 @@
       "properties": {
         "referredUid": { "type": "string", "maxLength": 128 },
         "referrerUid": { "type": "string", "maxLength": 128 },
-        "code": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^[A-Z0-9]+$" },
+        "code": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^[A-Z0-9_]+$" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["referredUid", "referrerUid", "code", "createdAt"]
@@ -564,11 +875,28 @@
         "name": { "type": "string", "maxLength": 120 },
         "role": { "type": "string", "enum": ["owner", "editor", "ops", "finance", "support", "admin"] },
         "twoFaRequired": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "lastLoginAt": { "type": "string", "maxLength": 64 },
         "addedBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "role", "addedBy", "createdAt"]
+    },
+    "AdminNotification": {
+      "title": "AdminNotification",
+      "description": "Operational notifications surfaced in the admin header bell.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 140 },
+        "body": { "type": "string", "maxLength": 400 },
+        "severity": { "type": "string", "enum": ["info", "warning", "critical"] },
+        "targetScreen": { "type": "string", "maxLength": 40 },
+        "acknowledgedBy": { "type": "array" },
+        "acknowledgedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "body", "severity", "createdAt"]
     },
     "NextEditionSubscriber": {
       "title": "NextEditionSubscriber",
@@ -598,6 +926,10 @@
       "schema": { "$ref": "#/entities/VaultPro" },
       "description": "Roundtable, Builder Directory, and full report links for Pro pass holders."
     },
+    "/vaultLinkMeta/{linkKey}": {
+      "schema": { "$ref": "#/entities/VaultLinkMeta" },
+      "description": "Per-link release window metadata, HTTPS status checks, and change audit references."
+    },
     "/sessions/{sessionId}": {
       "schema": { "$ref": "#/entities/SessionItem" },
       "description": "Main summit session items managed by Admin Console."
@@ -610,9 +942,25 @@
       "schema": { "$ref": "#/entities/ModeratorItem" },
       "description": "Moderator assignments and cue sheet references."
     },
+    "/talentContacts/{talentId}": {
+      "schema": { "$ref": "#/entities/TalentContact" },
+      "description": "Private speaker and moderator contact info restricted to Owner & Ops."
+    },
     "/studios/{studioId}": {
       "schema": { "$ref": "#/entities/ParticipatingStudio" },
       "description": "Approved participating studios shown on the Passes section wall."
+    },
+    "/countryLeads/{leadId}": {
+      "schema": { "$ref": "#/entities/CountryLead" },
+      "description": "Approved Country Leads roster, immutable referral codes, nominations, and certificates."
+    },
+    "/settings/{docId}": {
+      "schema": { "$ref": "#/entities/PayoutSettings" },
+      "description": "Restricted Owner/Finance payout & sponsor invoicing bank details (docId: payout)."
+    },
+    "/dataRequests/{reqId}": {
+      "schema": { "$ref": "#/entities/DataRequest" },
+      "description": "30-day statutory attendee data access, correction, and deletion requests."
     },
     "/registrations/{uid}": {
       "schema": { "$ref": "#/entities/Registration" },
@@ -621,6 +969,14 @@
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/OrderRecord" },
       "description": "Paystack order ledger and review queue."
+    },
+    "/reconciliationRuns/{runId}": {
+      "schema": { "$ref": "#/entities/ReconciliationRun" },
+      "description": "Paystack vs orders reconciliation runs restricted to Owner & Finance."
+    },
+    "/settlements/{settlementId}": {
+      "schema": { "$ref": "#/entities/SettlementRecord" },
+      "description": "Bank payout settlement log restricted to Owner & Finance."
     },
     "/sponsors/{sponsorId}": {
       "schema": { "$ref": "#/entities/SponsorCRM" },
@@ -641,6 +997,14 @@
     "/emailTemplates/{key}": {
       "schema": { "$ref": "#/entities/EmailTemplate" },
       "description": "Editable email and reminder templates."
+    },
+    "/emailQueue/{itemId}": {
+      "schema": { "$ref": "#/entities/EmailQueueItem" },
+      "description": "Queued transactional and campaign emails with idempotency keys and retry tracking."
+    },
+    "/emailReminders/{remId}": {
+      "schema": { "$ref": "#/entities/EmailReminder" },
+      "description": "Auto-generated 48h, 24h, and 1h Build Day and Summit reminders."
     },
     "/emailCampaigns/{campaignId}": {
       "schema": { "$ref": "#/entities/EmailCampaign" },
@@ -689,6 +1053,10 @@
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminRole" },
       "description": "Delegated admin users and RBAC role claims."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AdminNotification" },
+      "description": "Admin header bell notifications and acknowledgements."
     },
     "/nextEdition/{docId}": {
       "schema": { "$ref": "#/entities/NextEditionSubscriber" },

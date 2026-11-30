@@ -1,8 +1,8 @@
 import { Component, useEffect, useRef, type ReactNode } from "react";
+import { AdminConsole } from "./admin/AdminConsole";
 import { PRICES, tierName, type PaidTier } from "./config";
-import { FlowProvider } from "./flow";
+import { FlowProvider, useFlow } from "./flow";
 import { SummitProvider, useSummit } from "./store";
-import { AdminCms } from "./components/AdminCms";
 import { Faq } from "./components/Faq";
 import { FlowDialog } from "./components/FlowDialog";
 import { CookieNotice, Footer } from "./components/Footer";
@@ -12,6 +12,7 @@ import { Partners } from "./components/Partners";
 import { Passes } from "./components/Passes";
 import { Programme } from "./components/Programme";
 import { ProgrammeShowcase } from "./components/ProgrammeShowcase";
+import { PublicIntakePortal } from "./components/PublicIntakePortal";
 import { Speakers } from "./components/Speakers";
 import { Thesis } from "./components/Thesis";
 import { Toasts } from "./components/Toasts";
@@ -141,33 +142,112 @@ function PaystackReturnHandler() {
   return null;
 }
 
+function PublicSite() {
+  const store = useSummit();
+  const { open } = useFlow();
+  const hasPreviewQuery =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("preview") === "1";
+  const isPreview = hasPreviewQuery || Boolean(store.previewInfo);
+
+  if (store.configFlags.maintenance && !isPreview) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#121212] p-6 text-white">
+        <div className="w-full max-w-[520px] border border-[#383838] bg-white p-7 text-black">
+          <p className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
+            [CTRL] + BUILD // MAINTENANCE
+          </p>
+          <h1 className="mt-2 font-jost text-[32px] leading-tight font-medium">
+            We&apos;re updating [CTRL] + BUILD right now.
+          </h1>
+          <p className="mt-3 font-switzer text-[15px] leading-relaxed text-black/80">
+            The public site is temporarily paused for live updates. Please check back in a few
+            minutes or email{" "}
+            <a href={`mailto:${store.contactEmail}`} className="underline">
+              {store.contactEmail}
+            </a>
+            .
+          </p>
+          {store.configFlags.maintenanceKeepAccess ? (
+            <Button
+              type="button"
+              onClick={() => open({ kind: "lookup" })}
+              className="mt-5 w-full"
+            >
+              My pass &amp; vault access
+            </Button>
+          ) : null}
+        </div>
+        <FlowDialog />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-screen flex-col bg-white">
+      {isPreview ? (
+        <div className="sticky top-0 z-[60] flex flex-wrap items-center justify-between gap-2 border-b border-black bg-[#6408cd] px-4 py-2 text-white">
+          <span className="font-space-mono text-[12px] font-bold uppercase">
+            ADMIN PREVIEW MODE ({store.phase.toUpperCase()}
+            {store.previewInfo ? ` · VISITOR: ${store.previewInfo.status.toUpperCase()}` : ""})
+          </span>
+          <a
+            href="/admin"
+            className="bg-black px-3 py-1 font-space-mono text-[12px] font-bold uppercase text-[#e2ff51]"
+          >
+            Back to Console
+          </a>
+        </div>
+      ) : null}
+      <Header />
+      <div className="flex flex-1 flex-col">
+        <main>
+          <Hero />
+          <Thesis />
+          <ProgrammeShowcase />
+          <Programme />
+          <VaultSection />
+          <Passes />
+          <Speakers />
+          <Partners />
+          <Faq />
+        </main>
+        <Footer />
+      </div>
+      <CookieNotice />
+      <FlowDialog />
+    </div>
+  );
+}
+
 export default function App() {
+  const isAdminRoute =
+    typeof window !== "undefined" && window.location.pathname.startsWith("/admin");
+  const searchParams =
+    typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+  const speakerIntakeToken = searchParams?.get("speakerIntake")?.trim() || "";
+  const sponsorUploadToken = searchParams?.get("sponsorUpload")?.trim() || "";
+
+  if (speakerIntakeToken) {
+    return <PublicIntakePortal mode="speaker" token={speakerIntakeToken} />;
+  }
+  if (sponsorUploadToken) {
+    return <PublicIntakePortal mode="sponsor" token={sponsorUploadToken} />;
+  }
+
   return (
     <ErrorBoundary>
       <SummitProvider>
         <FlowProvider>
-          <PaystackReturnHandler />
-          <div className="flex min-h-screen flex-col bg-white">
-            <Header />
-            <div className="flex flex-1 flex-col">
-              <main>
-                <Hero />
-                <Thesis />
-                <ProgrammeShowcase />
-                <Programme />
-                <VaultSection />
-                <Passes />
-                <Speakers />
-                <Partners />
-                <Faq />
-              </main>
-              <Footer />
-            </div>
-            <CookieNotice />
-            <FlowDialog />
-            <AdminCms />
-            <Toasts />
-          </div>
+          {isAdminRoute ? (
+            <AdminConsole />
+          ) : (
+            <>
+              <PaystackReturnHandler />
+              <PublicSite />
+            </>
+          )}
+          <Toasts />
         </FlowProvider>
       </SummitProvider>
     </ErrorBoundary>

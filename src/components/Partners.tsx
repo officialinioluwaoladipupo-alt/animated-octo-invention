@@ -121,7 +121,7 @@ function Panel({
 }
 
 export function Partners() {
-  const { topicsReleased, speakersReleased, phase, sessions } = useSummit();
+  const { topicsReleased, speakersReleased, phase, sessions, configFlags } = useSummit();
 
   let num = 3;
   if (topicsReleased) num += 1;
@@ -158,36 +158,44 @@ export function Partners() {
         ) : null}
       </div>
 
-      <div className="flex flex-col items-stretch lg:flex-row">
-        <Panel
-          title="Founding Partners"
-          cta="Become a founding partner"
-          body="Each session has one founding partner who shows a product for 10 minutes. Every sponsored session is labelled on the programme and on screen."
-          extra={[
-            "One founding partner per session",
-            "10-minute labelled walkthrough",
-            "Builder Directory & post-summit inclusion",
-          ]}
-          inquiryKind="partner"
-          accent="#e5b5ff"
-          shade="#C79FF5"
-          blobClass="-top-[18%] right-[2%] h-[72%] w-[86%] rotate-[-6deg]"
-        />
-        <Panel
-          title="Country Leads"
-          cta="Apply as a country lead"
-          body="Country Leads connect their local AEC community to one pan-African stage across Africa."
-          extra={[
-            "Local meet-ups around the summit",
-            "Speaker and session nominations",
-            "A named lead per country",
-          ]}
-          inquiryKind="country_lead"
-          accent="#e2ff51"
-          shade="#BFED53"
-          blobClass="-top-[14%] right-[-4%] h-[78%] w-[92%] rotate-[8deg]"
-        />
-      </div>
+      {configFlags.showSponsorForm ? (
+        <div className="flex flex-col items-stretch lg:flex-row">
+          <Panel
+            title="Founding Partners"
+            cta="Become a founding partner"
+            body="Each session has one founding partner who shows a product for 10 minutes. Every sponsored session is labelled on the programme and on screen."
+            extra={[
+              "One founding partner per session",
+              "10-minute labelled walkthrough",
+              "Builder Directory & post-summit inclusion",
+            ]}
+            inquiryKind="partner"
+            accent="#e5b5ff"
+            shade="#C79FF5"
+            blobClass="-top-[18%] right-[2%] h-[72%] w-[86%] rotate-[-6deg]"
+          />
+          <Panel
+            title="Country Leads"
+            cta="Apply as a country lead"
+            body="Country Leads connect their local AEC community to one pan-African stage across Africa."
+            extra={[
+              "Local meet-ups around the summit",
+              "Speaker and session nominations",
+              "A named lead per country",
+            ]}
+            inquiryKind="country_lead"
+            accent="#e2ff51"
+            shade="#BFED53"
+            blobClass="-top-[14%] right-[-4%] h-[78%] w-[92%] rotate-[8deg]"
+          />
+        </div>
+      ) : (
+        <div className="border-t border-black/10 bg-[#f6f6f6] px-4 py-8 md:px-8 lg:px-[30px]">
+          <p className="font-space-mono text-[13px] uppercase text-black/70">
+            Partner and Country Lead applications are currently paused.
+          </p>
+        </div>
+      )}
     </section>
   );
 }

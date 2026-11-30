@@ -55,9 +55,23 @@ export interface SummitConfigDoc {
   buildDayDate: string;
   summitDate: string;
   refundCutoff: string;
+  transferCutoff?: string;
   contactEmail: string;
   liveSessionN?: string;
   liveBreakTime?: string;
+  maintenance?: boolean;
+  maintenanceKeepAccess?: boolean;
+  paymentsEnabled?: boolean;
+  freeRegistrationEnabled?: boolean;
+  waitlistEnabled?: boolean;
+  showSponsorForm?: boolean;
+  standardEarlyPrice?: number;
+  standardRegularPrice?: number;
+  proEarlyPrice?: number;
+  proRegularPrice?: number;
+  freeCap?: number;
+  standardCap?: number;
+  proCap?: number;
 }
 
 export interface VaultFreeDoc {
@@ -86,15 +100,38 @@ export interface SessionDoc {
   n: string;
   title: string;
   body: string;
+  shortDescription?: string;
+  longDescription?: string;
+  track?: string;
   stack: string[];
   partner?: string;
-  day?: "Day 1" | "Day 2";
+  sponsorId?: string;
+  sponsorWalkthroughStart?: number;
+  day?: "Build Day" | "Day 1" | "Day 2";
   startTimeWat?: string;
   endTimeWat?: string;
+  durationMin?: number;
+  speakerIds?: string[];
+  moderatorId?: string;
   africanAngle?: string;
   walkthroughNote?: string;
+  backupTopic?: string;
+  backupDescription?: string;
+  moderatorName?: string;
+  notes?: string;
+  segments?: { title: string; minutes: number; track: string; speakerName?: string }[];
+  dayOfChecklist?: Record<string, boolean>;
+  topicHistory?: {
+    previousTitle: string;
+    previousDescription: string;
+    newTitle: string;
+    reason: string;
+    swappedBy: string;
+    swappedAt: string;
+  }[];
   isPublished: boolean;
   order: number;
+  version?: number;
 }
 
 export interface SpeakerDoc {
@@ -107,8 +144,35 @@ export interface SpeakerDoc {
   location: string;
   bio: string;
   photoUrl: string;
+  socials?: string;
+  roles?: string[];
+  status?:
+    | "shortlisted"
+    | "invited"
+    | "confirmed"
+    | "details_received"
+    | "ready"
+    | "declined"
+    | "reserve"
+    | "withdrawn"
+    | "slides_received"
+    | "release_signed";
+  isReserve?: boolean;
+  withdrawnReason?: string;
+  intakeTokenRevoked?: boolean;
+  checklist?: {
+    invited?: boolean;
+    confirmed?: boolean;
+    bio?: boolean;
+    headshot?: boolean;
+    releaseForm?: boolean;
+    tearDownSlide?: boolean;
+    techCheck?: boolean;
+    compSent?: boolean;
+  };
   isPublished: boolean;
   order: number;
+  version?: number;
 }
 
 export interface StudioDoc {
@@ -184,9 +248,23 @@ const DEFAULT_CONFIG: SummitConfigDoc = {
   buildDayDate: DATES.buildDay,
   summitDate: DATES.summit,
   refundCutoff: DATES.refundCutoff,
+  transferCutoff: "10 September 2027",
   contactEmail: CONTACT_EMAIL,
   liveSessionN: "01",
   liveBreakTime: "13:30 WAT",
+  maintenance: false,
+  maintenanceKeepAccess: true,
+  paymentsEnabled: true,
+  freeRegistrationEnabled: true,
+  waitlistEnabled: true,
+  showSponsorForm: true,
+  standardEarlyPrice: PRICES.standard.early,
+  standardRegularPrice: PRICES.standard.regular,
+  proEarlyPrice: PRICES.pro.early,
+  proRegularPrice: PRICES.pro.regular,
+  freeCap: SEAT_CAPS.free,
+  standardCap: SEAT_CAPS.standard,
+  proCap: SEAT_CAPS.pro,
 };
 
 const DEFAULT_VAULT_FREE: VaultFreeDoc = {
@@ -309,6 +387,12 @@ export interface Store {
   isAdmin: boolean;
   isPrimaryAdmin: boolean;
   configExists: boolean;
+  previewInfo: {
+    phase: Phase;
+    status: string;
+    simEarlyRemaining?: number;
+    exp?: number;
+  } | null;
   phase: Phase;
   topicsReleased: boolean;
   speakersReleased: boolean;
@@ -322,6 +406,20 @@ export interface Store {
   liveSessionN: string;
   liveBreakTime: string;
   totalSeats: number;
+  configFlags: {
+    maintenance: boolean;
+    maintenanceKeepAccess: boolean;
+    paymentsEnabled: boolean;
+    freeRegistrationEnabled: boolean;
+    waitlistEnabled: boolean;
+    showSponsorForm: boolean;
+  };
+  seatCaps: {
+    free: number;
+    standard: number;
+    pro: number;
+  };
+  regularPriceFor: (tier: PaidTier) => number;
   attendee: AttendeeView;
   sessions: SessionDoc[];
   speakers: SpeakerDoc[];
@@ -392,9 +490,16 @@ export function SummitProvider({ children }: { children: ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [hasDelegatedAdmin, setHasDelegatedAdmin] = useState(false);
+  const [delegatedRole, setDelegatedRole] = useState<string | null>(null);
 
   const [config, setConfig] = useState<SummitConfigDoc>(DEFAULT_CONFIG);
   const [configExists, setConfigExists] = useState(false);
+  const [previewInfo, setPreviewInfo] = useState<{
+    phase: Phase;
+    status: string;
+    simEarlyRemaining?: number;
+    exp?: number;
+  } | null>(null);
   const [sessions, setSessions] = useState<SessionDoc[]>(DEFAULT_SESSIONS);
   const [speakers, setSpeakers] = useState<SpeakerDoc[]>(DEFAULT_SPEAKERS);
   const [studios, setStudios] = useState<StudioDoc[]>([]);
@@ -444,6 +549,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       setAuthReady(true);
       if (!nextUser) {
         setHasDelegatedAdmin(false);
+        setDelegatedRole(null);
         setRegistration(null);
         setReferralCount(0);
         setMyInquiries([]);
@@ -462,17 +568,28 @@ export function SummitProvider({ children }: { children: ReactNode }) {
     user && user.emailVerified && user.email === PRIMARY_ADMIN_EMAIL,
   );
   const isAdmin = isPrimaryAdmin || hasDelegatedAdmin;
+  const effectiveRole = isPrimaryAdmin ? "owner" : delegatedRole === "admin" ? "owner" : delegatedRole;
+  const canReadDraftProgramme =
+    effectiveRole === "owner" || effectiveRole === "editor" || effectiveRole === "ops";
+  const canReadOpsInquiries = effectiveRole === "owner" || effectiveRole === "ops";
 
   // Check delegated admin record
   useEffect(() => {
     if (!authReady || !user || !user.emailVerified || isPrimaryAdmin) {
       setHasDelegatedAdmin(false);
+      setDelegatedRole(null);
       return;
     }
     const adminRef = doc(db, "admins", user.uid);
     getDoc(adminRef)
-      .then((snap) => setHasDelegatedAdmin(snap.exists()))
-      .catch(() => setHasDelegatedAdmin(false));
+      .then((snap) => {
+        setHasDelegatedAdmin(snap.exists());
+        setDelegatedRole(snap.exists() ? ((snap.data() as { role?: string }).role || "owner") : null);
+      })
+      .catch(() => {
+        setHasDelegatedAdmin(false);
+        setDelegatedRole(null);
+      });
   }, [authReady, isPrimaryAdmin, user]);
 
   // Public /config/summit listener
@@ -495,10 +612,45 @@ export function SummitProvider({ children }: { children: ReactNode }) {
     );
   }, [authReady]);
 
-  // Sessions listener (all for primary admin, published only for public)
+  // Signed admin preview token support (?previewToken=...)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const token = new URLSearchParams(window.location.search).get("previewToken")?.trim();
+    if (!token) return;
+    let active = true;
+    fetch(`/api/public/content?previewToken=${encodeURIComponent(token)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: {
+        preview?: {
+          phase?: string;
+          status?: string;
+          simEarlyRemaining?: number;
+          exp?: number;
+        } | null;
+      } | null) => {
+        if (!active || !data?.preview?.phase) return;
+        const p = data.preview.phase;
+        if (p === "waitlist" || p === "open" || p === "live" || p === "after") {
+          setPreviewInfo({
+            phase: p,
+            status: data.preview.status || "new",
+            simEarlyRemaining: data.preview.simEarlyRemaining,
+            exp: data.preview.exp,
+          });
+        }
+      })
+      .catch(() => {
+        /* ignore invalid preview token */
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Sessions listener (all for owner/editor/ops, published only for public)
   useEffect(() => {
     if (!authReady) return;
-    const q = isPrimaryAdmin
+    const q = canReadDraftProgramme
       ? query(collection(db, "sessions"))
       : query(collection(db, "sessions"), where("isPublished", "==", true));
     return onSnapshot(
@@ -515,12 +667,12 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       },
       (err) => handleFirestoreError(err, OperationType.LIST, "sessions"),
     );
-  }, [authReady, configExists, isPrimaryAdmin]);
+  }, [authReady, canReadDraftProgramme, configExists]);
 
   // Speakers listener
   useEffect(() => {
     if (!authReady) return;
-    const q = isPrimaryAdmin
+    const q = canReadDraftProgramme
       ? query(collection(db, "speakers"))
       : query(collection(db, "speakers"), where("isPublished", "==", true));
     return onSnapshot(
@@ -537,12 +689,12 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       },
       (err) => handleFirestoreError(err, OperationType.LIST, "speakers"),
     );
-  }, [authReady, configExists, isPrimaryAdmin]);
+  }, [authReady, canReadDraftProgramme, configExists]);
 
   // Participating Studios wall listener
   useEffect(() => {
     if (!authReady) return;
-    const q = isPrimaryAdmin
+    const q = canReadDraftProgramme
       ? query(collection(db, "studios"))
       : query(collection(db, "studios"), where("approved", "==", true));
     return onSnapshot(
@@ -555,7 +707,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       },
       (err) => handleFirestoreError(err, OperationType.LIST, "studios"),
     );
-  }, [authReady, isPrimaryAdmin]);
+  }, [authReady, canReadDraftProgramme]);
 
   // Authenticated user's own registration, referrals, and inquiries
   useEffect(() => {
@@ -652,11 +804,26 @@ export function SummitProvider({ children }: { children: ReactNode }) {
     return () => unsubs.forEach((u) => u());
   }, [authReady, isAdmin, status, user]);
 
-  // Primary Admin CMS collection listeners
+  // Admin inquiries listener for owner & ops
+  useEffect(() => {
+    if (!authReady || !canReadOpsInquiries) {
+      setAdminInquiries([]);
+      return;
+    }
+    return onSnapshot(
+      collection(db, "inquiries"),
+      (snap) =>
+        setAdminInquiries(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InquiryDoc, "id">) })),
+        ),
+      (err) => handleFirestoreError(err, OperationType.LIST, "inquiries"),
+    );
+  }, [authReady, canReadOpsInquiries]);
+
+  // Primary Owner CMS collection listeners
   useEffect(() => {
     if (!authReady || !isPrimaryAdmin) {
       setAdminRegistrations([]);
-      setAdminInquiries([]);
       setAdminRoles([]);
       return;
     }
@@ -666,14 +833,6 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       (snap) => setAdminRegistrations(snap.docs.map((d) => d.data() as RegistrationDoc)),
       (err) => handleFirestoreError(err, OperationType.LIST, "registrations"),
     );
-    const u2 = onSnapshot(
-      collection(db, "inquiries"),
-      (snap) =>
-        setAdminInquiries(
-          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InquiryDoc, "id">) })),
-        ),
-      (err) => handleFirestoreError(err, OperationType.LIST, "inquiries"),
-    );
     const u3 = onSnapshot(
       collection(db, "admins"),
       (snap) => setAdminRoles(snap.docs.map((d) => d.data() as AdminRoleDoc)),
@@ -682,12 +841,30 @@ export function SummitProvider({ children }: { children: ReactNode }) {
 
     return () => {
       u1();
-      u2();
       u3();
     };
   }, [authReady, isPrimaryAdmin]);
 
+  const effectivePhase: Phase = previewInfo ? previewInfo.phase : config.phase;
+  const previewMappedStatus: UserStatus | null = useMemo(() => {
+    if (!previewInfo) return null;
+    if (previewInfo.status === "waitlisted") return "waitlisted";
+    if (previewInfo.status === "free") return "free_live";
+    if (previewInfo.status === "paid") return "paid_standard";
+    return "unregistered";
+  }, [previewInfo]);
+
   const attendee = useMemo<AttendeeView>(() => {
+    if (previewMappedStatus) {
+      return {
+        ...EMPTY_ATTENDEE,
+        email: user?.email || "preview@ctrlbuild.ng",
+        displayName: user?.displayName || "Preview Visitor",
+        status: previewMappedStatus,
+        isWaitlisted: previewMappedStatus === "waitlisted" || previewMappedStatus === "paid_standard",
+        amountPaidNgn: previewMappedStatus === "paid_standard" ? (config.standardEarlyPrice ?? PRICES.standard.early) : 0,
+      };
+    }
     if (!user) return EMPTY_ATTENDEE;
     if (!registration) {
       return {
@@ -713,7 +890,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       updatesOptIn: Boolean(registration.updatesOptIn),
       partnerShareOptIn: Boolean(registration.partnerShareOptIn),
     };
-  }, [referralCount, registration, user]);
+  }, [config.standardEarlyPrice, previewMappedStatus, referralCount, registration, user]);
 
   const signInWithGoogle = useCallback(async (): Promise<User | null> => {
     try {
@@ -749,22 +926,44 @@ export function SummitProvider({ children }: { children: ReactNode }) {
     [config.proEbRemaining, config.standardEbRemaining],
   );
 
+  const regularPriceFor = useCallback(
+    (tier: PaidTier) =>
+      tier === "standard"
+        ? (config.standardRegularPrice ?? PRICES.standard.regular)
+        : (config.proRegularPrice ?? PRICES.pro.regular),
+    [config.proRegularPrice, config.standardRegularPrice],
+  );
+
   const priceFor = useCallback(
     (tier: PaidTier) => {
-      if (config.phase === "waitlist") return null;
+      if (effectivePhase === "waitlist") return null;
       const earlyBird =
-        config.phase === "open" &&
+        effectivePhase === "open" &&
         attendee.isWaitlisted &&
         earlySeatsLeft(tier) > 0;
-      const amount = earlyBird ? PRICES[tier].early : PRICES[tier].regular;
+      const earlyPrice =
+        tier === "standard"
+          ? (config.standardEarlyPrice ?? PRICES.standard.early)
+          : (config.proEarlyPrice ?? PRICES.pro.early);
+      const regPrice = regularPriceFor(tier);
+      const amount = earlyBird ? earlyPrice : regPrice;
       const priorPaid =
         tier === "pro" && attendee.status === "paid_standard"
-          ? Math.max(PRICES.standard.early, attendee.amountPaidNgn)
+          ? Math.max(config.standardEarlyPrice ?? PRICES.standard.early, attendee.amountPaidNgn)
           : 0;
       const upgradeDelta = priorPaid > 0 ? Math.max(1000, amount - priorPaid) : amount;
       return { amount, upgradeDelta, earlyBird };
     },
-    [attendee.amountPaidNgn, attendee.isWaitlisted, attendee.status, config.phase, earlySeatsLeft],
+    [
+      attendee.amountPaidNgn,
+      attendee.isWaitlisted,
+      attendee.status,
+      config.proEarlyPrice,
+      config.standardEarlyPrice,
+      earlySeatsLeft,
+      effectivePhase,
+      regularPriceFor,
+    ],
   );
 
   const resolveReferrerUid = useCallback(
@@ -785,6 +984,10 @@ export function SummitProvider({ children }: { children: ReactNode }) {
 
   const joinWaitlist = useCallback(
     async (profile: AttendeeProfileInput): Promise<boolean> => {
+      if (config.waitlistEnabled === false) {
+        toast("Waitlist registration is currently paused.", "error");
+        return false;
+      }
       const currentUser = auth.currentUser;
       if (!currentUser || !currentUser.email || !currentUser.emailVerified) {
         toast("Please sign in with Google first.", "error");
@@ -871,6 +1074,10 @@ export function SummitProvider({ children }: { children: ReactNode }) {
 
   const registerFree = useCallback(
     async (profile: AttendeeProfileInput): Promise<"ok" | "sold_out" | "error"> => {
+      if (config.freeRegistrationEnabled === false) {
+        toast("Free live seat registration is currently paused.", "error");
+        return "error";
+      }
       const currentUser = auth.currentUser;
       if (!currentUser || !currentUser.email || !currentUser.emailVerified) {
         toast("Please sign in with Google first.", "error");
@@ -1072,6 +1279,23 @@ export function SummitProvider({ children }: { children: ReactNode }) {
               });
             }
           }
+
+          const orderId = paymentReference.replace(/[^a-zA-Z0-9_.\-]/g, "_").slice(0, 128);
+          const isUpgradeOrder =
+            tier === "pro" &&
+            regSnap.exists() &&
+            (regSnap.data() as RegistrationDoc).status === "paid_standard";
+          tx.set(doc(db, "orders", orderId), {
+            reference: paymentReference.slice(0, 128),
+            uid,
+            email: cleanEmail,
+            tier,
+            priceType: isUpgradeOrder ? "upgrade" : earlyBird ? "early" : "regular",
+            amountNgn: Math.max(0, Math.floor(totalNgn)),
+            status: "paid",
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
         });
         return true;
       } catch (err) {
@@ -1280,6 +1504,12 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       if (rest.walkthroughNote && rest.walkthroughNote.trim()) {
         payload.walkthroughNote = rest.walkthroughNote.trim().slice(0, 200);
       }
+      if (rest.backupTopic && rest.backupTopic.trim()) {
+        payload.backupTopic = rest.backupTopic.trim().slice(0, 200);
+      }
+      if (rest.moderatorName && rest.moderatorName.trim()) {
+        payload.moderatorName = rest.moderatorName.trim().slice(0, 120);
+      }
       try {
         await setDoc(doc(db, "sessions", id), payload);
         toast(`Session ${rest.n} saved.`, "success");
@@ -1307,11 +1537,24 @@ export function SummitProvider({ children }: { children: ReactNode }) {
     async (speaker: SpeakerDoc) => {
       if (!isAdmin) return;
       const { id, ...rest } = speaker;
+      const payload: Record<string, unknown> = {
+        session: rest.session,
+        focus: rest.focus,
+        name: rest.name,
+        role: rest.role,
+        firm: rest.firm,
+        location: rest.location,
+        bio: rest.bio,
+        photoUrl: rest.photoUrl,
+        isPublished: rest.isPublished,
+        order: rest.order,
+        updatedAt: serverTimestamp(),
+      };
+      if (rest.status) payload.status = rest.status;
+      if (typeof rest.isReserve === "boolean") payload.isReserve = rest.isReserve;
+      if (rest.checklist) payload.checklist = rest.checklist;
       try {
-        await setDoc(doc(db, "speakers", id), {
-          ...rest,
-          updatedAt: serverTimestamp(),
-        });
+        await setDoc(doc(db, "speakers", id), payload);
         toast(`Speaker ${rest.name} saved.`, "success");
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `speakers/${id}`);
@@ -1454,7 +1697,8 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       isAdmin,
       isPrimaryAdmin,
       configExists,
-      phase: config.phase,
+      previewInfo,
+      phase: effectivePhase,
       topicsReleased: config.topicsReleased,
       speakersReleased: config.speakersReleased,
       freeSeatsRemaining: config.freeSeatsRemaining,
@@ -1467,7 +1711,23 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       liveSessionN: config.liveSessionN || "01",
       liveBreakTime: config.liveBreakTime || "13:30 WAT",
       totalSeats:
-        config.freeSeatsRemaining + config.standardEbRemaining + config.proEbRemaining,
+        previewInfo && typeof previewInfo.simEarlyRemaining === "number"
+          ? previewInfo.simEarlyRemaining
+          : config.freeSeatsRemaining + config.standardEbRemaining + config.proEbRemaining,
+      configFlags: {
+        maintenance: Boolean(config.maintenance),
+        maintenanceKeepAccess: config.maintenanceKeepAccess !== false,
+        paymentsEnabled: config.paymentsEnabled !== false,
+        freeRegistrationEnabled: config.freeRegistrationEnabled !== false,
+        waitlistEnabled: config.waitlistEnabled !== false,
+        showSponsorForm: config.showSponsorForm !== false,
+      },
+      seatCaps: {
+        free: config.freeCap ?? SEAT_CAPS.free,
+        standard: config.standardCap ?? SEAT_CAPS.standard,
+        pro: config.proCap ?? SEAT_CAPS.pro,
+      },
+      regularPriceFor,
       attendee,
       sessions,
       speakers,
@@ -1525,14 +1785,17 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       deleteStudio,
       dismissToast,
       earlySeatsLeft,
+      effectivePhase,
       getIdToken,
       isAdmin,
       isPrimaryAdmin,
       joinWaitlist,
       myInquiries,
       pendingRefCode,
+      previewInfo,
       priceFor,
       registerFree,
+      regularPriceFor,
       removeAdminRole,
       requestRefund,
       saveSession,
