@@ -911,6 +911,14 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
         return null;
       }
+      if (code === "auth/unauthorized-domain") {
+        const host = typeof window !== "undefined" ? window.location.hostname : "this domain";
+        toast(
+          `Sign-in blocked: add "${host}" to Firebase Authentication Authorized domains.`,
+          "error",
+        );
+        return null;
+      }
       toast("Google sign-in could not complete. Allow popups for this site and try again.", "error");
       return null;
     }

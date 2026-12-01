@@ -22,6 +22,7 @@ import {
   Card,
   SectionHeader,
   StatusPill,
+  TabBar,
   type ConfirmSpec,
 } from "../components/AdminUi";
 
@@ -151,6 +152,7 @@ export function ContentCmsScreen({
   const [generatingPreview, setGeneratingPreview] = useState(false);
 
   // Publish & schedule
+  const [workspaceTab, setWorkspaceTab] = useState<"editor" | "preview" | "history">("editor");
   const [showDiffPublish, setShowDiffPublish] = useState(false);
   const [publishNote, setPublishNote] = useState("");
   const [publishing, setPublishing] = useState(false);
@@ -456,24 +458,28 @@ export function ContentCmsScreen({
   return (
     <div className="space-y-6">
       <SectionHeader
-        kicker="Console // Content CMS"
-        title="Live Copy, Variants & Publishing"
-        subtitle="13-rule live linter, phase × status matrix, 2-second draft autosave, and signed 1-hour previews."
+        kicker="Event & Site · Site Copy"
+        title="Site Copy & Publishing"
+        subtitle="Edit copy blocks, preview how they look for each phase, and publish safely with automatic draft saves."
         actions={
           <button
             type="button"
             onClick={() => admin.seedContentAndEmails()}
             className={ADMIN_BTN_OUTLINE}
           >
-            Sync Defaults to Firestore
+            Sync Defaults
           </button>
         }
       />
 
-      {/* Filter & Key Picker Strip */}
-      <div className="grid gap-4 lg:grid-cols-[270px_minmax(0,1fr)]">
+      {/* Filter & Key Picker + Clean Tabbed Workspace */}
+      <div className="grid gap-5 lg:grid-cols-[270px_minmax(0,1fr)]">
         {/* Left Key List */}
-        <Card title="Content Keys" kicker={`${filteredBlocks.length} of ${contentBlocks.length}`} className="h-fit">
+        <Card
+          title="Content Keys"
+          kicker={`${filteredBlocks.length} of ${contentBlocks.length}`}
+          className="h-fit"
+        >
           <div className="space-y-2.5">
             <input
               type="search"
@@ -482,12 +488,12 @@ export function ContentCmsScreen({
               placeholder="Search key or copy…"
               className={ADMIN_INPUT}
             />
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-1 rounded-md border border-black/10 bg-[#fafafa] p-1">
               {(
                 [
                   { id: "all", label: "All" },
                   { id: "drafts", label: "Drafts" },
-                  { id: "needs_variants", label: "Needs variants" },
+                  { id: "needs_variants", label: "Variants" },
                   { id: "scheduled", label: "Scheduled" },
                 ] as const
               ).map((f) => (
@@ -495,10 +501,10 @@ export function ContentCmsScreen({
                   key={f.id}
                   type="button"
                   onClick={() => setFilterMode(f.id)}
-                  className={`cursor-pointer border px-2 py-1 font-space-mono text-[11px] uppercase ${
+                  className={`cursor-pointer rounded px-2 py-1 font-space-grotesk text-[11px] font-semibold transition-colors ${
                     filterMode === f.id
-                      ? "border-[#6408cd] bg-[#6408cd] text-white"
-                      : "border-black/20 bg-[#f6f6f6] text-black hover:bg-black/5"
+                      ? "bg-[#121212] text-[#e2ff51]"
+                      : "text-black/65 hover:text-black"
                   }`}
                 >
                   {f.label}
@@ -506,25 +512,28 @@ export function ContentCmsScreen({
               ))}
             </div>
 
-            <div className="max-h-[540px] space-y-1.5 overflow-y-auto pr-1">
+            <div className="max-h-[560px] space-y-1.5 overflow-y-auto pr-1">
               {filteredBlocks.map((blk) => {
                 const blkHasDraft =
                   blk.draftValue !== blk.publishedValue ||
                   JSON.stringify(blk.draftVariants || {}) !== JSON.stringify(blk.publishedVariants || {});
+                const isSelected = blk.key === activeBlock.key;
                 return (
                   <button
                     key={blk.key}
                     type="button"
                     onClick={() => handleSelectBlock(blk.key)}
-                    className={`flex w-full cursor-pointer items-center justify-between gap-2 border px-3 py-2 text-left font-space-mono text-[12px] ${
-                      blk.key === activeBlock.key
-                        ? "border-[#6408cd] bg-[#f4ebff] font-bold text-[#6408cd]"
-                        : "border-black/15 bg-white text-black hover:bg-[#f6f6f6]"
+                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border px-3 py-2 text-left transition-colors ${
+                      isSelected
+                        ? "border-[#6408cd]/40 bg-[#f4ebff] font-semibold text-[#6408cd]"
+                        : "border-black/10 bg-white text-black hover:bg-[#fafafa]"
                     }`}
                   >
                     <div className="min-w-0">
-                      <p className="truncate">{blk.key}</p>
-                      <p className="truncate text-[11px] font-normal text-black/55">{blk.section}</p>
+                      <p className="truncate font-space-mono text-[12px]">{blk.key}</p>
+                      <p className="truncate font-switzer text-[11px] font-normal text-black/55">
+                        {blk.section}
+                      </p>
                     </div>
                     <div className="flex shrink-0 flex-col items-end gap-1">
                       {blkHasDraft ? <StatusPill tone="amber">Draft</StatusPill> : null}
@@ -537,17 +546,16 @@ export function ContentCmsScreen({
           </div>
         </Card>
 
-        {/* Main 40 / 60 Split Workspace + Publish + History */}
+        {/* Right Workspace */}
         <div className="space-y-4">
-          {/* Soft Lock Banner */}
           {lockedByDisplay ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-amber-700 bg-amber-50 px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3">
               <div>
-                <p className="font-space-mono text-[12px] font-bold uppercase text-amber-900">
-                  Soft Lock Active
+                <p className="font-space-grotesk text-[13px] font-semibold text-amber-900">
+                  Soft lock active
                 </p>
                 <p className="font-switzer text-[13px] text-amber-950">
-                  Currently being edited by <strong>{lockedByDisplay}</strong> (locked within the last 5 minutes).
+                  Currently being edited by <strong>{lockedByDisplay}</strong> (within the last 5 minutes).
                 </p>
               </div>
               <button
@@ -560,30 +568,75 @@ export function ContentCmsScreen({
             </div>
           ) : null}
 
-          {/* 40 / 60 Editor + Simulated Live Preview */}
-          <div className="grid gap-4 xl:grid-cols-12">
-            {/* LEFT 40% (5 cols on XL): Editor + Matrix + Linter */}
-            <div className="space-y-4 xl:col-span-5">
+          <TabBar
+            tabs={[
+              { id: "editor" as const, label: "Copy & Variants" },
+              {
+                id: "preview" as const,
+                label: "Preview & Publish",
+                count: blockers.length > 0 ? `${blockers.length} blocker` : hasUnpublishedDraft ? "Draft" : undefined,
+              },
+              {
+                id: "history" as const,
+                label: "Schedule & History",
+                count: blockVersions.length || undefined,
+              },
+            ]}
+            active={workspaceTab}
+            onChange={setWorkspaceTab}
+            right={
+              <div className="flex flex-wrap items-center gap-1.5">
+                {blockers.length > 0 ? (
+                  <StatusPill tone="red">{blockers.length} lint blocker</StatusPill>
+                ) : (
+                  <StatusPill tone="green">Lint clear</StatusPill>
+                )}
+                {hasUnpublishedDraft ? (
+                  <StatusPill tone="amber">Unpublished draft</StatusPill>
+                ) : (
+                  <StatusPill tone="neutral">Live v{activeBlock.version}</StatusPill>
+                )}
+              </div>
+            }
+          />
+
+          {/* TAB 1: COPY & VARIANTS */}
+          {workspaceTab === "editor" ? (
+            <div className="space-y-4">
               <Card
                 title={activeBlock.label}
                 kicker={`Section: ${activeBlock.section} · v${activeBlock.version}`}
                 right={
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {hasUnpublishedDraft ? <StatusPill tone="amber">Unpublished</StatusPill> : <StatusPill tone="green">Synced</StatusPill>}
-                    {activeBlock.scheduledAt ? <StatusPill tone="purple">Scheduled</StatusPill> : null}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-switzer text-[12px] text-black/55">
+                      {savingDraft
+                        ? "Saving draft…"
+                        : dirty
+                          ? "Autosaves in 2s…"
+                          : lastAutosaved
+                            ? `Saved ${lastAutosaved}`
+                            : activeBlock.lastChangeNote || "Ready"}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={savingDraft}
+                      onClick={() => saveDraft(false)}
+                      className={ADMIN_BTN_OUTLINE}
+                    >
+                      Save Draft
+                    </button>
                   </div>
                 }
               >
                 <div className="space-y-4">
-                  {/* Primary Field */}
                   <div>
                     <div className="flex items-center justify-between gap-2">
-                      <label className="font-space-mono text-[12px] font-bold uppercase text-black/75">
-                        Global Default Headline / Copy
+                      <label className="font-space-grotesk text-[13px] font-semibold text-black/80">
+                        Global Default Copy
                       </label>
                       <span
                         className={`font-space-mono text-[12px] ${
-                          overCharLimit ? "font-bold text-red-700" : "text-black/60"
+                          overCharLimit ? "font-bold text-red-700" : "text-black/55"
                         }`}
                       >
                         {draftMain.length} / {activeBlock.charLimit || 200}
@@ -598,198 +651,240 @@ export function ContentCmsScreen({
                         setDraftMain(e.target.value);
                         setDirty(true);
                       }}
-                      className={`${ADMIN_INPUT} mt-1`}
+                      className={`${ADMIN_INPUT} mt-1.5`}
                     />
                   </div>
 
-                  {/* Toolbar: Placeholder Inserter + Clean Spaces */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 border border-black/15 bg-[#f8f8f8] px-3 py-2">
+                  {/* Compact Token Toolbar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-black/10 bg-[#fafafa] px-3 py-2">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-space-mono text-[11px] uppercase text-black/65">
-                        Tokens:
-                      </span>
+                      <span className="font-switzer text-[12px] text-black/55">Insert token:</span>
                       {allowed.length > 0 ? (
                         allowed.map((ph) => (
                           <button
                             key={ph}
                             type="button"
                             onClick={() => insertPlaceholder(ph)}
-                            className="cursor-pointer border border-[#6408cd]/40 bg-white px-2 py-0.5 font-space-mono text-[12px] text-[#6408cd] hover:bg-[#f4ebff]"
+                            className="cursor-pointer rounded border border-[#6408cd]/25 bg-white px-2 py-0.5 font-space-mono text-[12px] text-[#6408cd] hover:bg-[#f4ebff]"
                           >
                             {ph}
                           </button>
                         ))
                       ) : (
-                        <span className="font-space-mono text-[11px] text-black/50">None</span>
+                        <span className="font-switzer text-[12px] text-black/45">None for this block</span>
                       )}
                     </div>
                     <button
                       type="button"
                       onClick={cleanAllSpaces}
-                      className="cursor-pointer border border-black/25 bg-white px-2.5 py-1 font-space-mono text-[11px] font-bold uppercase text-black hover:bg-black hover:text-white"
+                      className={ADMIN_BTN_OUTLINE}
                     >
                       Clean spaces
                     </button>
                   </div>
 
-                  {/* Phase x Status Matrix Grid */}
-                  <div className="border-t border-black/15 pt-3">
-                    <div className="mb-2 flex items-center justify-between">
-                      <p className="font-space-mono text-[12px] font-bold uppercase text-black/80">
-                        Phase × Status Variant Matrix
+                  {lintIssues.length > 0 ? (
+                    <div className="space-y-1.5 rounded-lg border border-black/10 bg-[#fafafa] p-3">
+                      <p className="font-space-grotesk text-[12px] font-semibold text-black/75">
+                        Content checks ({blockers.length} blockers · {warnings.length} warnings)
                       </p>
-                      <span className="font-space-mono text-[11px] text-black/60">
-                        Click cell to override
-                      </span>
-                    </div>
-                    <div className="overflow-x-auto">
-                      <table className="w-full border-collapse font-space-mono text-[11px]">
-                        <thead>
-                          <tr>
-                            <th className="border border-black/15 bg-[#f4f4f4] px-2 py-1.5 text-left uppercase">
-                              Status \ Phase
-                            </th>
-                            {CMS_VARIANT_PHASES.map((ph) => (
-                              <th
-                                key={ph}
-                                className="border border-black/15 bg-[#f4f4f4] px-2 py-1.5 text-center uppercase"
-                              >
-                                {ph}
-                              </th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {CMS_VARIANT_STATUSES.map((st) => (
-                            <tr key={st.id}>
-                              <td className="border border-black/15 bg-[#fafafa] px-2 py-1.5 font-bold">
-                                {st.label}
-                              </td>
-                              {CMS_VARIANT_PHASES.map((ph) => {
-                                const cell = resolveMatrixCell(
-                                  activeBlock,
-                                  draftMain,
-                                  draftVariants,
-                                  ph,
-                                  st.id,
-                                );
-                                const isActiveCell =
-                                  selectedCell.phase === ph && selectedCell.status === st.id;
-                                return (
-                                  <td
-                                    key={`${ph}_${st.id}`}
-                                    className={`border border-black/15 p-1 text-center ${
-                                      isActiveCell ? "bg-[#f4ebff] ring-2 ring-[#6408cd]" : ""
-                                    }`}
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setSelectedCell({ phase: ph, status: st.id });
-                                        setSimPhase(ph);
-                                        if (st.id !== "default") {
-                                          setSimStatus(st.id as SimStatus);
-                                        }
-                                      }}
-                                      className="w-full cursor-pointer px-1 py-1 text-center"
-                                    >
-                                      <span
-                                        className={`inline-block px-1.5 py-0.5 text-[10px] uppercase ${
-                                          cell.source === "custom"
-                                            ? "bg-[#6408cd] text-white"
-                                            : cell.source === "phase_default"
-                                              ? "bg-amber-100 text-amber-900"
-                                              : "bg-black/5 text-black/60"
-                                        }`}
-                                      >
-                                        {cell.source === "custom"
-                                          ? "Custom"
-                                          : cell.source === "phase_default"
-                                            ? "Phase def."
-                                            : "Global"}
-                                      </span>
-                                    </button>
-                                  </td>
-                                );
-                              })}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    {/* Selected Cell Override Box */}
-                    <div className="mt-3 border border-[#6408cd]/30 bg-[#f4ebff]/35 p-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
-                          Cell: {selectedCell.phase} · {selectedCell.status} ({activeCellState.storageKey})
-                        </span>
-                        <StatusPill
-                          tone={
-                            activeCellState.source === "custom"
-                              ? "purple"
-                              : activeCellState.source === "phase_default"
-                                ? "amber"
-                                : "neutral"
-                          }
+                      {lintIssues.map((issue, idx) => (
+                        <p
+                          key={idx}
+                          className={`font-switzer text-[12px] ${
+                            issue.severity === "blocker"
+                              ? "font-medium text-red-700"
+                              : issue.severity === "warning"
+                                ? "text-amber-800"
+                                : "text-[#6408cd]"
+                          }`}
                         >
-                          {activeCellState.source === "custom"
-                            ? "Custom override"
+                          [{issue.severity}] {issue.scope}: {issue.message}
+                        </p>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/10 pt-3">
+                    {hasUnpublishedDraft ? (
+                      <button
+                        type="button"
+                        onClick={handleDiscardDraft}
+                        className={ADMIN_BTN_DANGER}
+                      >
+                        Discard draft
+                      </button>
+                    ) : (
+                      <span className="font-switzer text-[12px] text-black/50">
+                        Draft matches live copy.
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setWorkspaceTab("preview")}
+                      className={ADMIN_BTN_PRIMARY}
+                    >
+                      Preview &amp; Publish →
+                    </button>
+                  </div>
+                </div>
+              </Card>
+
+              {/* Collapsible Phase × Status Variants Matrix */}
+              <Card
+                title="Phase × Visitor Status Overrides"
+                kicker="Optional per-phase overrides"
+                collapsible
+                defaultOpen={activeBlock.key === "faq" || Object.keys(draftVariants).length > 0}
+              >
+                <div className="space-y-4">
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse font-space-mono text-[11px]">
+                      <thead>
+                        <tr>
+                          <th className="border border-black/10 bg-[#fafafa] px-2 py-1.5 text-left text-black/65">
+                            Status \ Phase
+                          </th>
+                          {CMS_VARIANT_PHASES.map((ph) => (
+                            <th
+                              key={ph}
+                              className="border border-black/10 bg-[#fafafa] px-2 py-1.5 text-center uppercase text-black/65"
+                            >
+                              {ph}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {CMS_VARIANT_STATUSES.map((st) => (
+                          <tr key={st.id}>
+                            <td className="border border-black/10 bg-[#fafafa] px-2 py-1.5 font-semibold">
+                              {st.label}
+                            </td>
+                            {CMS_VARIANT_PHASES.map((ph) => {
+                              const cell = resolveMatrixCell(
+                                activeBlock,
+                                draftMain,
+                                draftVariants,
+                                ph,
+                                st.id,
+                              );
+                              const isActiveCell =
+                                selectedCell.phase === ph && selectedCell.status === st.id;
+                              return (
+                                <td
+                                  key={`${ph}_${st.id}`}
+                                  className={`border border-black/10 p-1 text-center ${
+                                    isActiveCell ? "bg-[#f4ebff] ring-1 ring-[#6408cd]" : ""
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedCell({ phase: ph, status: st.id });
+                                      setSimPhase(ph);
+                                      if (st.id !== "default") {
+                                        setSimStatus(st.id as SimStatus);
+                                      }
+                                    }}
+                                    className="w-full cursor-pointer px-1 py-1 text-center"
+                                  >
+                                    <span
+                                      className={`inline-block rounded px-1.5 py-0.5 text-[10px] uppercase ${
+                                        cell.source === "custom"
+                                          ? "bg-[#6408cd] text-white"
+                                          : cell.source === "phase_default"
+                                            ? "bg-amber-100 text-amber-900"
+                                            : "bg-black/5 text-black/60"
+                                      }`}
+                                    >
+                                      {cell.source === "custom"
+                                        ? "Custom"
+                                        : cell.source === "phase_default"
+                                          ? "Phase def."
+                                          : "Global"}
+                                    </span>
+                                  </button>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Selected Cell Override Box */}
+                  <div className="rounded-lg border border-[#6408cd]/20 bg-[#f4ebff]/35 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-space-mono text-[12px] font-semibold text-[#6408cd]">
+                        Cell: {selectedCell.phase} · {selectedCell.status} ({activeCellState.storageKey})
+                      </span>
+                      <StatusPill
+                        tone={
+                          activeCellState.source === "custom"
+                            ? "purple"
                             : activeCellState.source === "phase_default"
-                              ? `Inherited from ${selectedCell.phase}.default`
-                              : "Inherited from global.default"}
-                        </StatusPill>
-                      </div>
-                      <textarea
-                        rows={2}
-                        value={draftVariants[activeCellState.storageKey] ?? ""}
-                        placeholder={`Leave blank to inherit (${activeCellState.value.slice(0, 75)}…)`}
-                        onPaste={(e) =>
-                          handlePasteSanitized(
-                            e,
-                            (next) =>
-                              setDraftVariants((prev) => ({
-                                ...prev,
-                                [activeCellState.storageKey]: next,
-                              })),
-                            draftVariants[activeCellState.storageKey] ?? "",
-                          )
+                              ? "amber"
+                              : "neutral"
                         }
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setDraftVariants((prev) => ({
-                            ...prev,
-                            [activeCellState.storageKey]: val,
-                          }));
+                      >
+                        {activeCellState.source === "custom"
+                          ? "Custom override"
+                          : activeCellState.source === "phase_default"
+                            ? `Inherited from ${selectedCell.phase}.default`
+                            : "Inherited from global.default"}
+                      </StatusPill>
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={draftVariants[activeCellState.storageKey] ?? ""}
+                      placeholder={`Leave blank to inherit (${activeCellState.value.slice(0, 75)}…)`}
+                      onPaste={(e) =>
+                        handlePasteSanitized(
+                          e,
+                          (next) =>
+                            setDraftVariants((prev) => ({
+                              ...prev,
+                              [activeCellState.storageKey]: next,
+                            })),
+                          draftVariants[activeCellState.storageKey] ?? "",
+                        )
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setDraftVariants((prev) => ({
+                          ...prev,
+                          [activeCellState.storageKey]: val,
+                        }));
+                        setDirty(true);
+                      }}
+                      className={`${ADMIN_INPUT} mt-2`}
+                    />
+                    {draftVariants[activeCellState.storageKey] ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftVariants((prev) => {
+                            const next = { ...prev };
+                            delete next[activeCellState.storageKey];
+                            return next;
+                          });
                           setDirty(true);
                         }}
-                        className={`${ADMIN_INPUT} mt-2`}
-                      />
-                      {draftVariants[activeCellState.storageKey] ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDraftVariants((prev) => {
-                              const next = { ...prev };
-                              delete next[activeCellState.storageKey];
-                              return next;
-                            });
-                            setDirty(true);
-                          }}
-                          className="mt-1.5 cursor-pointer font-space-mono text-[11px] uppercase text-red-700 underline"
-                        >
-                          Clear override & inherit fallback
-                        </button>
-                      ) : null}
-                    </div>
+                        className="mt-1.5 cursor-pointer font-switzer text-[12px] font-medium text-red-700 underline"
+                      >
+                        Clear override &amp; inherit fallback
+                      </button>
+                    ) : null}
                   </div>
 
                   {/* Structured FAQ Q&A Editor when key === 'faq' */}
                   {activeBlock.key === "faq" ? (
-                    <div className="space-y-3 border-t border-black/15 pt-3">
+                    <div className="space-y-3 border-t border-black/10 pt-3">
                       <div className="flex items-center justify-between">
-                        <p className="font-space-mono text-[12px] font-bold uppercase text-black/80">
-                          FAQ Question & Answer List ({faqEntries.length} / 12)
+                        <p className="font-space-grotesk text-[13px] font-semibold text-black/80">
+                          FAQ Question &amp; Answer List ({faqEntries.length} / 12)
                         </p>
                         {faqEntries.length < 12 ? (
                           <button
@@ -810,7 +905,7 @@ export function ContentCmsScreen({
                         ) : null}
                       </div>
                       {faqEntries.map((item) => (
-                        <div key={item.key} className="space-y-2 border border-black/20 bg-[#fafafa] p-3">
+                        <div key={item.key} className="space-y-2 rounded-lg border border-black/10 bg-[#fafafa] p-3">
                           <div className="flex items-center justify-between">
                             <span className="font-space-mono text-[11px] font-bold uppercase text-[#6408cd]">
                               {item.key}
@@ -825,7 +920,7 @@ export function ContentCmsScreen({
                                 });
                                 setDirty(true);
                               }}
-                              className="cursor-pointer font-space-mono text-[11px] uppercase text-red-700 underline"
+                              className="cursor-pointer font-switzer text-[12px] text-red-700 underline"
                             >
                               Remove
                             </button>
@@ -870,15 +965,13 @@ export function ContentCmsScreen({
 
                   {/* Existing Structured Variant Keys (non-FAQ) */}
                   {activeBlock.key !== "faq" && Object.keys(draftVariants).length > 0 ? (
-                    <div className="space-y-3 border-t border-black/15 pt-3">
-                      <p className="font-space-mono text-[12px] font-bold uppercase text-black/75">
-                        All Stored Sub-Copy & Variant Fields
+                    <div className="space-y-3 border-t border-black/10 pt-3">
+                      <p className="font-space-grotesk text-[13px] font-semibold text-black/80">
+                        Stored Sub-Copy &amp; Variant Fields
                       </p>
                       {Object.entries(draftVariants).map(([vKey, vVal]) => (
                         <label key={vKey} className="block">
-                          <span className="font-space-mono text-[12px] uppercase text-[#6408cd]">
-                            {vKey}
-                          </span>
+                          <span className="font-space-mono text-[12px] text-[#6408cd]">{vKey}</span>
                           <textarea
                             rows={2}
                             value={vVal}
@@ -899,108 +992,44 @@ export function ContentCmsScreen({
                       ))}
                     </div>
                   ) : null}
-
-                  {/* Save / Autosave / Discard Bar */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/15 pt-3">
-                    <span className="font-space-mono text-[12px] text-black/70">
-                      {savingDraft
-                        ? "Saving draft…"
-                        : dirty
-                          ? "Unsaved edits (autosaves in 2s)…"
-                          : lastAutosaved
-                            ? `Draft saved ${lastAutosaved}`
-                            : `Last note: ${activeBlock.lastChangeNote || "—"}`}
-                    </span>
-                    <div className="flex flex-wrap gap-2">
-                      {hasUnpublishedDraft ? (
-                        <button
-                          type="button"
-                          onClick={handleDiscardDraft}
-                          className={ADMIN_BTN_DANGER}
-                        >
-                          Discard draft
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        disabled={savingDraft}
-                        onClick={() => saveDraft(false)}
-                        className={ADMIN_BTN_OUTLINE}
-                      >
-                        Save Draft Now
-                      </button>
-                    </div>
-                  </div>
                 </div>
               </Card>
-
-              {/* 13-Rule Lint Panel */}
-              <Card
-                title="Live Content Linter (13 Rules)"
-                kicker={
-                  blockers.length > 0
-                    ? `${blockers.length} Blocker(s) · Publish disabled`
-                    : `${warnings.length} Warning(s) · ${infos.length} Info`
-                }
-              >
-                {lintIssues.length === 0 ? (
-                  <p className="font-space-mono text-[12px] text-emerald-800">
-                    ✓ All 13 lint rules passed cleanly. Ready to preview & publish.
-                  </p>
-                ) : (
-                  <div className="space-y-2 font-space-mono text-[12px]">
-                    {blockers.map((issue, idx) => (
-                      <div key={`b-${idx}`} className="border-2 border-red-600 bg-red-50 p-2.5 text-red-900">
-                        <span className="font-bold uppercase">[BLOCKER · {issue.scope}] </span>
-                        {issue.message}
-                      </div>
-                    ))}
-                    {warnings.map((issue, idx) => (
-                      <div key={`w-${idx}`} className="border border-amber-700/50 bg-amber-50 p-2.5 text-amber-950">
-                        <span className="font-bold uppercase">[WARNING · {issue.scope}] </span>
-                        {issue.message}
-                      </div>
-                    ))}
-                    {infos.map((issue, idx) => (
-                      <div key={`i-${idx}`} className="border border-[#6408cd]/35 bg-[#f4ebff] p-2.5 text-[#6408cd]">
-                        <span className="font-bold uppercase">[INFO · {issue.scope}] </span>
-                        {issue.message}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </Card>
             </div>
+          ) : null}
 
-            {/* RIGHT 60% (7 cols on XL): Simulated Visitor Preview + Publish + Schedule */}
-            <div className="space-y-4 xl:col-span-7">
+          {/* TAB 2: PREVIEW & PUBLISH */}
+          {workspaceTab === "preview" ? (
+            <div className="space-y-4">
               <Card
                 title="Live Visitor Simulation Preview"
                 kicker="Simulated Phase × Visitor Status × Early Seats"
                 right={
-                  <div className="flex items-center gap-2">
+                  <div className="inline-flex rounded-md border border-black/10 bg-[#fafafa] p-0.5">
                     <button
                       type="button"
                       onClick={() => setPreviewDevice("desktop")}
-                      className={previewDevice === "desktop" ? ADMIN_BTN_PRIMARY : ADMIN_BTN_OUTLINE}
+                      className={`cursor-pointer rounded px-2.5 py-1 font-space-grotesk text-[12px] font-semibold ${
+                        previewDevice === "desktop" ? "bg-[#121212] text-[#e2ff51]" : "text-black/65"
+                      }`}
                     >
                       Desktop
                     </button>
                     <button
                       type="button"
                       onClick={() => setPreviewDevice("mobile")}
-                      className={previewDevice === "mobile" ? ADMIN_BTN_PRIMARY : ADMIN_BTN_OUTLINE}
+                      className={`cursor-pointer rounded px-2.5 py-1 font-space-grotesk text-[12px] font-semibold ${
+                        previewDevice === "mobile" ? "bg-[#121212] text-[#e2ff51]" : "text-black/65"
+                      }`}
                     >
-                      Mobile (375px)
+                      375px Mobile
                     </button>
                   </div>
                 }
               >
                 <div className="space-y-4">
-                  {/* Simulator Controls */}
                   <div className="grid gap-3 sm:grid-cols-3">
                     <label className="block">
-                      <span className="font-space-mono text-[11px] font-bold uppercase text-black/70">
+                      <span className="font-switzer text-[12px] font-medium text-black/65">
                         Simulated Phase
                       </span>
                       <select
@@ -1015,7 +1044,7 @@ export function ContentCmsScreen({
                       </select>
                     </label>
                     <label className="block">
-                      <span className="font-space-mono text-[11px] font-bold uppercase text-black/70">
+                      <span className="font-switzer text-[12px] font-medium text-black/65">
                         Visitor Status
                       </span>
                       <select
@@ -1030,7 +1059,7 @@ export function ContentCmsScreen({
                       </select>
                     </label>
                     <label className="block">
-                      <span className="font-space-mono text-[11px] font-bold uppercase text-black/70">
+                      <span className="font-switzer text-[12px] font-medium text-black/65">
                         Early Seats Left
                       </span>
                       <input
@@ -1044,29 +1073,28 @@ export function ContentCmsScreen({
                     </label>
                   </div>
 
-                  {/* Preview Canvas */}
-                  <div className="border border-black/25 bg-[#121212] p-5 text-white">
+                  <div className="rounded-lg bg-[#121212] p-5 text-white">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="font-space-mono text-[12px] uppercase text-[#e2ff51]">
+                      <p className="font-space-mono text-[11px] uppercase text-[#e2ff51]">
                         {simPhase.toUpperCase()} · {simStatus.toUpperCase()} · {previewDevice.toUpperCase()}
                       </p>
-                      <span className="font-space-mono text-[11px] text-white/70">
+                      <span className="font-space-mono text-[11px] text-white/65">
                         Source: {simPreviewResolved.source}
                       </span>
                     </div>
                     <div
-                      className={`mt-3 border border-black bg-[#FAF8F4] p-5 text-[#121212] ${
+                      className={`mt-3 rounded-md bg-[#FAF8F4] p-5 text-[#121212] ${
                         previewDevice === "mobile" ? "mx-auto max-w-[345px]" : "w-full"
                       }`}
                     >
                       <p className="font-space-mono text-[11px] uppercase tracking-wide text-[#6408cd]">
-                        {draftVariants.kicker || `01 // ${activeBlock.section.toUpperCase()}`}
+                        {draftVariants.kicker || `${activeBlock.section.toUpperCase()}`}
                       </p>
-                      <h3 className="mt-2 font-jost text-[26px] leading-[1.15] font-medium tracking-[-0.5px]">
+                      <h3 className="mt-2 font-jost text-[24px] leading-[1.15] font-medium tracking-[-0.5px]">
                         {previewHeadline}
                       </h3>
                       {previewSub ? (
-                        <p className="mt-2.5 font-switzer text-[15px] leading-relaxed text-black/80">
+                        <p className="mt-2 font-switzer text-[14px] leading-relaxed text-black/80">
                           {previewSub}
                         </p>
                       ) : null}
@@ -1087,13 +1115,12 @@ export function ContentCmsScreen({
                     </div>
                   </div>
 
-                  {/* Signed 1-Hour Full-Site Preview Link */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 border border-black/15 bg-[#f8f8f8] p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-black/10 bg-[#fafafa] p-3.5">
                     <div>
-                      <p className="font-space-mono text-[12px] font-bold uppercase text-black">
+                      <p className="font-space-grotesk text-[13px] font-semibold text-black">
                         Shareable 1-Hour Full-Site Preview Link
                       </p>
-                      <p className="font-switzer text-[13px] text-black/70">
+                      <p className="font-switzer text-[12px] text-black/65">
                         Generates a signed token showing this phase &amp; draft copy on the live public shell.
                       </p>
                     </div>
@@ -1103,12 +1130,12 @@ export function ContentCmsScreen({
                       onClick={handleGeneratePreviewLink}
                       className={ADMIN_BTN_OUTLINE}
                     >
-                      {generatingPreview ? "Generating…" : "Generate 1h Preview Link"}
+                      {generatingPreview ? "Generating…" : "Generate 1h Link"}
                     </button>
                   </div>
 
                   {previewUrl ? (
-                    <div className="flex flex-wrap items-center justify-between gap-2 border border-[#6408cd] bg-[#f4ebff] px-3 py-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#6408cd]/30 bg-[#f4ebff] px-3.5 py-2.5">
                       <code className="max-w-[420px] truncate font-space-mono text-[12px] text-[#6408cd]">
                         {previewUrl}
                       </code>
@@ -1141,15 +1168,14 @@ export function ContentCmsScreen({
                 </div>
               </Card>
 
-              {/* Diff & Publish + Schedule Publish */}
-              <Card title="Publish & Schedule" kicker="Atomic Live Release">
+              <Card title="Publish Live" kicker="Atomic Release">
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-space-mono text-[12px] text-black/75">
+                    <span className="font-switzer text-[13px] text-black/75">
                       {hasHardBlocker
-                        ? "Resolve all red linter blockers before publishing or scheduling."
+                        ? "Resolve all red linter blockers before publishing."
                         : hasUnpublishedDraft
-                          ? "Draft differs from published copy."
+                          ? "Draft differs from published copy and is ready to review."
                           : "Draft matches currently live copy."}
                     </span>
                     {canPublish ? (
@@ -1159,24 +1185,24 @@ export function ContentCmsScreen({
                         onClick={() => setShowDiffPublish((s) => !s)}
                         className={ADMIN_BTN_PRIMARY}
                       >
-                        {showDiffPublish ? "Hide Diff & Publish" : "Diff & Publish"}
+                        {showDiffPublish ? "Hide Diff" : "Review Diff & Publish"}
                       </button>
                     ) : null}
                   </div>
 
                   {showDiffPublish ? (
-                    <div className="space-y-3 border-2 border-[#6408cd] bg-[#f4ebff]/50 p-4">
-                      <p className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
+                    <div className="space-y-3 rounded-lg border border-[#6408cd]/30 bg-[#f4ebff]/40 p-4">
+                      <p className="font-space-grotesk text-[13px] font-semibold text-[#6408cd]">
                         Compare Published vs Draft
                       </p>
                       <div className="grid gap-3 sm:grid-cols-2">
-                        <div className="border border-black/20 bg-white p-3">
-                          <p className="font-space-mono text-[11px] uppercase text-black/60">
+                        <div className="rounded-md border border-black/10 bg-white p-3">
+                          <p className="font-space-mono text-[11px] uppercase text-black/55">
                             Currently Live (v{activeBlock.version})
                           </p>
                           <p className="mt-1 font-switzer text-[13px]">{activeBlock.publishedValue}</p>
                         </div>
-                        <div className="border border-[#6408cd] bg-white p-3">
+                        <div className="rounded-md border border-[#6408cd]/30 bg-white p-3">
                           <p className="font-space-mono text-[11px] uppercase text-[#6408cd]">
                             New Draft (v{activeBlock.version + 1})
                           </p>
@@ -1184,14 +1210,14 @@ export function ContentCmsScreen({
                         </div>
                       </div>
                       <label className="block">
-                        <span className="font-space-mono text-[12px] uppercase text-black/75">
+                        <span className="font-switzer text-[12px] font-medium text-black/75">
                           One-line change note (required)
                         </span>
                         <input
                           type="text"
                           value={publishNote}
                           onChange={(e) => setPublishNote(e.target.value)}
-                          placeholder="e.g., Tightened waitlist hero copy and removed exclamation mark"
+                          placeholder="e.g., Tightened waitlist hero copy"
                           className={`${ADMIN_INPUT} mt-1`}
                         />
                       </label>
@@ -1207,61 +1233,63 @@ export function ContentCmsScreen({
                       </button>
                     </div>
                   ) : null}
-
-                  {/* Schedule Publish Row */}
-                  {canPublish ? (
-                    <div className="space-y-2 border-t border-black/15 pt-3">
-                      <p className="font-space-mono text-[12px] font-bold uppercase text-black/80">
-                        Schedule Future Publish
-                      </p>
-                      {activeBlock.scheduledAt ? (
-                        <div className="flex flex-wrap items-center justify-between gap-2 border border-[#6408cd]/40 bg-[#f4ebff] px-3 py-2">
-                          <span className="font-space-mono text-[12px] text-[#6408cd]">
-                            Scheduled for: {formatMultiTzTimestamp(activeBlock.scheduledAt)} (by{" "}
-                            {activeBlock.scheduledBy || "admin"})
-                          </span>
-                          <button
-                            type="button"
-                            disabled={scheduling}
-                            onClick={() => handleSchedule(true)}
-                            className={ADMIN_BTN_OUTLINE}
-                          >
-                            Cancel Schedule
-                          </button>
-                        </div>
-                      ) : null}
-                      <div className="flex flex-wrap items-end gap-2">
-                        <label className="min-w-[220px] flex-1">
-                          <span className="font-space-mono text-[11px] uppercase text-black/65">
-                            Target date &amp; time (&gt;= 5m ahead)
-                          </span>
-                          <input
-                            type="datetime-local"
-                            value={scheduleInput}
-                            onChange={(e) => setScheduleInput(e.target.value)}
-                            className={`${ADMIN_INPUT} mt-1`}
-                          />
-                        </label>
-                        <button
-                          type="button"
-                          disabled={scheduling || hasHardBlocker || !scheduleInput}
-                          onClick={() => handleSchedule(false)}
-                          className={ADMIN_BTN_OUTLINE}
-                        >
-                          {scheduling ? "Scheduling…" : "Schedule Publish"}
-                        </button>
-                      </div>
-                      {scheduleInput ? (
-                        <p className="font-space-mono text-[11px] text-black/60">
-                          {formatMultiTzTimestamp(new Date(scheduleInput).toISOString())}
-                        </p>
-                      ) : null}
-                    </div>
-                  ) : null}
                 </div>
               </Card>
+            </div>
+          ) : null}
 
-              {/* Version History & Expandable Diff Restore */}
+          {/* TAB 3: SCHEDULE & HISTORY */}
+          {workspaceTab === "history" ? (
+            <div className="space-y-4">
+              {canPublish ? (
+                <Card title="Schedule Future Publish" kicker="WAT / UTC">
+                  <div className="space-y-3">
+                    {activeBlock.scheduledAt ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#6408cd]/30 bg-[#f4ebff] px-3.5 py-2.5">
+                        <span className="font-switzer text-[13px] text-[#6408cd]">
+                          Scheduled for {formatMultiTzTimestamp(activeBlock.scheduledAt)} (by{" "}
+                          {activeBlock.scheduledBy || "admin"})
+                        </span>
+                        <button
+                          type="button"
+                          disabled={scheduling}
+                          onClick={() => handleSchedule(true)}
+                          className={ADMIN_BTN_OUTLINE}
+                        >
+                          Cancel Schedule
+                        </button>
+                      </div>
+                    ) : null}
+                    <div className="flex flex-wrap items-end gap-2">
+                      <label className="min-w-[220px] flex-1">
+                        <span className="font-switzer text-[12px] font-medium text-black/65">
+                          Target date &amp; time (&gt;= 5m ahead)
+                        </span>
+                        <input
+                          type="datetime-local"
+                          value={scheduleInput}
+                          onChange={(e) => setScheduleInput(e.target.value)}
+                          className={`${ADMIN_INPUT} mt-1`}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        disabled={scheduling || hasHardBlocker || !scheduleInput}
+                        onClick={() => handleSchedule(false)}
+                        className={ADMIN_BTN_PRIMARY}
+                      >
+                        {scheduling ? "Scheduling…" : "Schedule Publish"}
+                      </button>
+                    </div>
+                    {scheduleInput ? (
+                      <p className="font-space-mono text-[11px] text-black/55">
+                        {formatMultiTzTimestamp(new Date(scheduleInput).toISOString())}
+                      </p>
+                    ) : null}
+                  </div>
+                </Card>
+              ) : null}
+
               <Card title="Version History" kicker="Inspect Diff & Restore to Draft">
                 {blockVersions.length === 0 ? (
                   <p className="font-switzer text-[14px] text-black/65">
@@ -1272,13 +1300,13 @@ export function ContentCmsScreen({
                     {blockVersions.map((ver) => {
                       const isExpanded = expandedVersionId === ver.id;
                       return (
-                        <div key={ver.id} className="border border-black/15">
-                          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                        <div key={ver.id} className="rounded-lg border border-black/10 bg-white">
+                          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
                             <div className="min-w-0">
-                              <p className="font-space-mono text-[12px] font-bold">
+                              <p className="font-space-grotesk text-[14px] font-semibold">
                                 v{ver.version} · {ver.changeNote}
                               </p>
-                              <p className="font-space-mono text-[11px] text-black/60">
+                              <p className="font-space-mono text-[11px] text-black/55">
                                 {ver.publishedBy} · {formatWatTimestamp(ver.createdAt)}
                               </p>
                             </div>
@@ -1302,6 +1330,7 @@ export function ContentCmsScreen({
                                       setDraftVariants({ ...ver.variantsSnapshot });
                                     }
                                     setDirty(false);
+                                    setWorkspaceTab("editor");
                                   }
                                 }}
                                 className={ADMIN_BTN_PRIMARY}
@@ -1311,15 +1340,15 @@ export function ContentCmsScreen({
                             </div>
                           </div>
                           {isExpanded ? (
-                            <div className="grid gap-3 border-t border-black/15 bg-[#fafafa] p-3 sm:grid-cols-2">
-                              <div className="border border-black/15 bg-white p-2.5">
-                                <p className="font-space-mono text-[11px] uppercase text-black/60">
+                            <div className="grid gap-3 border-t border-black/10 bg-[#fafafa] p-3 sm:grid-cols-2">
+                              <div className="rounded-md border border-black/10 bg-white p-2.5">
+                                <p className="font-space-mono text-[11px] uppercase text-black/55">
                                   Snapshot v{ver.version}
                                 </p>
                                 <p className="mt-1 font-switzer text-[13px]">{ver.snapshot}</p>
                               </div>
-                              <div className="border border-black/15 bg-white p-2.5">
-                                <p className="font-space-mono text-[11px] uppercase text-black/60">
+                              <div className="rounded-md border border-black/10 bg-white p-2.5">
+                                <p className="font-space-mono text-[11px] uppercase text-black/55">
                                   Current Draft
                                 </p>
                                 <p className="mt-1 font-switzer text-[13px]">{draftMain}</p>
@@ -1333,7 +1362,7 @@ export function ContentCmsScreen({
                 )}
               </Card>
             </div>
-          </div>
+          ) : null}
         </div>
       </div>
     </div>

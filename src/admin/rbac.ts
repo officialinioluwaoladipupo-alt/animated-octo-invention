@@ -92,28 +92,41 @@ export function can(role: AdminRoleName | null, cap: Capability): boolean {
   return MATRIX[role]?.includes(cap) ?? false;
 }
 
+export type NavGroupKey = "overview" | "event" | "audience" | "system";
+
+export const NAV_GROUP_LABELS: Record<NavGroupKey, string> = {
+  overview: "Overview",
+  event: "Event & Site",
+  audience: "Guests & Revenue",
+  system: "Comms & Settings",
+};
+
 export interface NavItemDef {
   key: AdminNavKey;
+  group: NavGroupKey;
   label: string;
   shortLabel: string;
   requiredCap: Capability;
 }
 
 export const ADMIN_NAV: NavItemDef[] = [
-  { key: "dashboard", label: "Dashboard", shortLabel: "Home", requiredCap: "dashboard_view" },
-  { key: "phase", label: "Phase & Flags", shortLabel: "Phase", requiredCap: "kill_switches" },
-  { key: "pricing", label: "Pricing & Seats", shortLabel: "Pricing", requiredCap: "pricing_view" },
-  { key: "content", label: "Content", shortLabel: "CMS", requiredCap: "content_edit" },
-  { key: "programme", label: "Programme", shortLabel: "Prog", requiredCap: "programme_view" },
-  { key: "sponsors", label: "Sponsors", shortLabel: "Spon", requiredCap: "sponsors_public" },
-  { key: "attendees", label: "Attendees", shortLabel: "Attend", requiredCap: "attendees_view" },
-  { key: "orders", label: "Orders", shortLabel: "Orders", requiredCap: "orders_view" },
-  { key: "links", label: "Links", shortLabel: "Links", requiredCap: "links_vault" },
-  { key: "email", label: "Email", shortLabel: "Email", requiredCap: "email_resend_access" },
-  { key: "studios", label: "Studios & Leads", shortLabel: "Leads", requiredCap: "attendees_view" },
-  { key: "polls", label: "Polls", shortLabel: "Polls", requiredCap: "programme_view" },
-  { key: "settings", label: "Settings", shortLabel: "Set", requiredCap: "roles_settings" },
-  { key: "audit", label: "Audit", shortLabel: "Audit", requiredCap: "audit_own" },
+  { key: "dashboard", group: "overview", label: "Dashboard", shortLabel: "Home", requiredCap: "dashboard_view" },
+  { key: "phase", group: "overview", label: "Launch & Phase", shortLabel: "Phase", requiredCap: "kill_switches" },
+
+  { key: "programme", group: "event", label: "Programme", shortLabel: "Prog", requiredCap: "programme_view" },
+  { key: "content", group: "event", label: "Site Content", shortLabel: "Content", requiredCap: "content_edit" },
+  { key: "sponsors", group: "event", label: "Sponsors", shortLabel: "Spon", requiredCap: "sponsors_public" },
+  { key: "polls", group: "event", label: "Polls & Report", shortLabel: "Polls", requiredCap: "programme_view" },
+
+  { key: "attendees", group: "audience", label: "Attendees", shortLabel: "Guests", requiredCap: "attendees_view" },
+  { key: "orders", group: "audience", label: "Orders", shortLabel: "Orders", requiredCap: "orders_view" },
+  { key: "pricing", group: "audience", label: "Tickets & Seats", shortLabel: "Tickets", requiredCap: "pricing_view" },
+  { key: "studios", group: "audience", label: "Studios & Leads", shortLabel: "Studios", requiredCap: "attendees_view" },
+
+  { key: "links", group: "system", label: "Access Links", shortLabel: "Links", requiredCap: "links_vault" },
+  { key: "email", group: "system", label: "Emails", shortLabel: "Email", requiredCap: "email_resend_access" },
+  { key: "settings", group: "system", label: "Settings", shortLabel: "Settings", requiredCap: "roles_settings" },
+  { key: "audit", group: "system", label: "Audit Log", shortLabel: "Audit", requiredCap: "audit_own" },
 ];
 
 export function canAccessNav(role: AdminRoleName | null, key: AdminNavKey): boolean {

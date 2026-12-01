@@ -10,7 +10,14 @@ import {
   VersionConflictModal,
   type ConfirmSpec,
 } from "./components/AdminUi";
-import { ADMIN_NAV, canAccessNav, formatWatTimestamp, ROLE_LABELS } from "./rbac";
+import {
+  ADMIN_NAV,
+  canAccessNav,
+  formatWatTimestamp,
+  NAV_GROUP_LABELS,
+  ROLE_LABELS,
+  type NavGroupKey,
+} from "./rbac";
 import { AttendeesScreen, OrdersScreen } from "./screens/AttendeesOrdersScreens";
 import { ContentCmsScreen } from "./screens/ContentCmsScreen";
 import { DashboardScreen } from "./screens/DashboardScreen";
@@ -106,11 +113,30 @@ function AdminConsoleInner() {
     }
   }, [activeNav, permittedNav]);
 
-  // URL sync between /admin/login and /admin
+  const isAdminSubdomain =
+    typeof window !== "undefined" &&
+    window.location.hostname.toLowerCase().startsWith("admin.");
+  const publicSiteOrigin = useMemo(() => {
+    if (typeof window === "undefined") return "";
+    if (!isAdminSubdomain) return "";
+    const parentHost = window.location.hostname.replace(/^admin\./i, "");
+    const portSuffix = window.location.port ? `:${window.location.port}` : "";
+    return `${window.location.protocol}//${parentHost}${portSuffix}`;
+  }, [isAdminSubdomain]);
+
+  // URL sync between /admin/login and /admin (or /login and / on admin.* subdomains)
   useEffect(() => {
     if (!summit.authReady || admin.checkingAccess) return;
     const isUnauth = !summit.user || admin.sessionExpired || admin.accessDenied || !admin.role;
     const pathname = window.location.pathname;
+    if (isAdminSubdomain) {
+      if (isUnauth && pathname !== "/login") {
+        window.history.replaceState({}, "", "/login");
+      } else if (!isUnauth && (pathname === "/login" || pathname === "/admin/login")) {
+        window.history.replaceState({}, "", "/");
+      }
+      return;
+    }
     if (isUnauth && pathname !== "/admin/login") {
       window.history.replaceState({}, "", "/admin/login");
     } else if (!isUnauth && pathname === "/admin/login") {
@@ -121,6 +147,7 @@ function AdminConsoleInner() {
     admin.checkingAccess,
     admin.role,
     admin.sessionExpired,
+    isAdminSubdomain,
     summit.authReady,
     summit.user,
   ]);
@@ -244,13 +271,16 @@ function AdminConsoleInner() {
     const isRateLimited = admin.signInState === "rate_limited";
     const isExpired = admin.sessionExpired || admin.signInState === "session_expired";
     const isPopupBlocked = admin.signInState === "popup_blocked";
+    const isUnauthorizedDomain = admin.signInState === "unauthorized_domain";
     const isFailed = admin.signInState === "signin_failed";
+    const currentHost =
+      typeof window !== "undefined" ? window.location.hostname : "";
 
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#f6f6f6] p-6">
         <div
-          className={`w-full max-w-[420px] border-2 bg-white p-6 sm:p-8 ${
-            isNoAccess || isRateLimited ? "border-red-700" : "border-black"
+          className={`w-full max-w-[440px] border-2 bg-white p-6 sm:p-8 ${
+            isNoAccess || isRateLimited || isUnauthorizedDomain ? "border-red-700" : "border-black"
           }`}
         >
           <div className="border-b border-black/15 pb-5">
@@ -298,14 +328,27 @@ function AdminConsoleInner() {
                 </p>
               ) : null}
             </div>
+          ) : isUnauthorizedDomain ? (
+            <div className="mt-4 border border-red-700 bg-red-50 p-3">
+              <p className="font-space-mono text-[12px] font-bold uppercase text-red-800">
+                Subdomain not authorized for Google Sign-In
+              </p>
+              <p className="mt-1 font-switzer text-[14px] text-red-950">
+                Add{" "}
+                <code className="bg-white px-1 py-0.5 font-space-mono text-[12px]">
+                  {currentHost}
+                </code>{" "}
+                in Firebase Console → Authentication → Settings → Authorized domains, then retry.
+              </p>
+            </div>
           ) : isPopupBlocked ? (
             <div className="mt-4 border border-amber-700 bg-amber-50 p-3">
               <p className="font-space-mono text-[12px] font-bold uppercase text-amber-900">
                 Popup blocked
               </p>
               <p className="mt-1 font-switzer text-[14px] text-amber-950">
-                Allow popups for this site in your browser address bar, then click Continue with
-                Google again.
+                Allow popups for this domain in your browser address bar, or use redirect sign-in
+                below.
               </p>
             </div>
           ) : isFailed ? (
@@ -334,14 +377,26 @@ function AdminConsoleInner() {
                 Sign out
               </button>
             ) : (
-              <button
-                type="button"
-                disabled={isRateLimited}
-                onClick={() => void admin.signInWithGoogleAdmin()}
-                className={`${ADMIN_BTN_PRIMARY} w-full py-3`}
-              >
-                {isFailed || isPopupBlocked ? "Retry — Continue with Google" : "Continue with Google"}
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={isRateLimited}
+                  onClick={() => void admin.signInWithGoogleAdmin()}
+                  className={`${ADMIN_BTN_PRIMARY} w-full py-3`}
+                >
+                  {isFailed || isPopupBlocked || isUnauthorizedDomain
+                    ? "Retry — Continue with Google"
+                    : "Continue with Google"}
+                </button>
+                <button
+                  type="button"
+                  disabled={isRateLimited}
+                  onClick={() => void admin.signInWithGoogleRedirectAdmin()}
+                  className={`${ADMIN_BTN_OUTLINE} w-full py-2.5 text-[12px]`}
+                >
+                  Having popup issues? Sign in with redirect
+                </button>
+              </>
             )}
           </div>
 
@@ -356,7 +411,7 @@ function AdminConsoleInner() {
               {envLabel}
             </span>
             <a
-              href="/"
+              href={publicSiteOrigin ? `${publicSiteOrigin}/` : "/"}
               className="font-space-mono text-[12px] uppercase text-black/65 underline underline-offset-4 hover:text-black"
             >
               Public site →
@@ -390,51 +445,64 @@ function AdminConsoleInner() {
     }
   }
 
+  const navGroups: NavGroupKey[] = ["overview", "event", "audience", "system"];
+  const phaseDisplayLabel =
+    config.phase === "waitlist"
+      ? "Waitlist"
+      : config.phase === "open"
+        ? "Open"
+        : config.phase === "live"
+          ? "Live"
+          : "After";
+
   return (
     <div className="min-h-screen bg-[#f6f6f6] pb-16 text-black lg:pb-0">
-      {/* Persistent Top Header (56px height) */}
-      <header className="sticky top-0 z-40 border-b border-black bg-[#121212] text-white">
-        <div className="flex min-h-[56px] flex-wrap items-center justify-between gap-2 px-3 py-1.5 sm:px-5">
-          {/* Left: Wordmark + Environment + Phase + Kill Switch Chips */}
-          <div className="flex flex-wrap items-center gap-2">
-            <img
-              src={BRAND_LOGOS.iconBoneOnBlack}
-              alt=""
-              aria-hidden="true"
-              className="size-7 shrink-0 border border-white/25"
-            />
-            <span className="font-space-grotesk text-[15px] font-bold tracking-tight text-white">
-              [CTRL] + BUILD
-            </span>
-            <span
-              className={`border px-2 py-0.5 font-space-mono text-[12px] font-bold uppercase ${
-                config.environment === "staging"
-                  ? "border-amber-400 bg-amber-500/20 text-amber-200"
-                  : "border-[#e2ff51]/50 bg-[#e2ff51]/15 text-[#e2ff51]"
-              }`}
-            >
-              {envLabel}
-            </span>
+      {/* Persistent Top Header */}
+      <header className="sticky top-0 z-40 border-b border-black/15 bg-[#121212] text-white">
+        <div className="mx-auto flex min-h-[56px] max-w-[1540px] flex-wrap items-center justify-between gap-3 px-4 py-2 sm:px-6">
+          {/* Left: Wordmark + Phase + Active Pause Notice */}
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2.5">
+              <img
+                src={BRAND_LOGOS.iconBoneOnBlack}
+                alt=""
+                aria-hidden="true"
+                className="size-7 shrink-0 rounded-sm border border-white/20"
+              />
+              <span className="font-space-grotesk text-[15px] font-semibold tracking-tight text-white whitespace-nowrap">
+                [CTRL] + BUILD
+              </span>
+            </div>
+
+            {config.environment === "staging" ? (
+              <span className="rounded-full border border-amber-400/50 bg-amber-500/20 px-2.5 py-0.5 font-switzer text-[11px] font-medium text-amber-200">
+                Staging
+              </span>
+            ) : null}
+
             <button
               type="button"
               onClick={() => canAccessNav(role, "phase") && navigateTo("phase")}
-              className="cursor-pointer border border-white/30 bg-white/10 px-2 py-0.5 font-space-mono text-[12px] font-bold uppercase text-white hover:border-[#e2ff51]"
+              className="cursor-pointer whitespace-nowrap rounded-full border border-white/20 bg-white/10 px-2.5 py-0.5 font-switzer text-[12px] font-medium text-white/90 transition-colors hover:border-[#e2ff51] hover:text-[#e2ff51]"
             >
-              PHASE: {config.phase.toUpperCase()}
+              Phase: {phaseDisplayLabel}
             </button>
-            {activeKillAlerts.map((alert) => (
+
+            {activeKillAlerts.length > 0 ? (
               <button
-                key={alert}
                 type="button"
                 onClick={() => navigateTo("phase")}
-                className="cursor-pointer border border-red-400 bg-red-600 px-2 py-0.5 font-space-mono text-[12px] font-bold uppercase text-white hover:bg-red-700"
+                className="cursor-pointer whitespace-nowrap rounded-full bg-red-600 px-2.5 py-0.5 font-switzer text-[12px] font-medium text-white transition-colors hover:bg-red-700"
+                title={activeKillAlerts.join(" · ")}
               >
-                {alert}
+                {activeKillAlerts.length === 1
+                  ? activeKillAlerts[0]
+                  : `${activeKillAlerts.length} Safeguards Active`}
               </button>
-            ))}
+            ) : null}
           </div>
 
-          {/* Right: Command Search (Ctrl/Cmd+K) + Bell + Preview + Role + Sign out */}
+          {/* Right: Command Search (Ctrl/Cmd+K) + Alerts + Preview + Account */}
           <div className="flex flex-1 items-center justify-end gap-2 sm:flex-initial">
             <div ref={searchBoxRef} className="relative hidden md:block">
               <form onSubmit={handleGlobalSearchSubmit}>
@@ -458,18 +526,18 @@ function AdminConsoleInner() {
                     admin.setGlobalSearch(e.target.value);
                     setSearchOpen(true);
                   }}
-                  placeholder="Search… (Ctrl/⌘K)"
+                  placeholder="Search… (⌘K)"
                   aria-label="Global admin search"
-                  className="w-60 border border-white/30 bg-black px-3 py-1.5 font-space-mono text-[12px] text-white placeholder:text-white/45 outline-none focus:border-[#e2ff51]"
+                  className="w-56 rounded-md border border-white/20 bg-white/10 px-3 py-1.5 font-switzer text-[13px] text-white placeholder:text-white/50 outline-none transition-colors focus:border-[#e2ff51] focus:bg-black"
                 />
               </form>
 
               {searchOpen && searchDraft.trim() ? (
-                <div className="absolute right-0 mt-1 max-h-[70vh] w-[420px] overflow-y-auto border-2 border-black bg-white p-2 text-black shadow-2xl">
+                <div className="absolute right-0 mt-1.5 max-h-[70vh] w-[420px] overflow-y-auto rounded-xl border border-black/15 bg-white p-2 text-black shadow-2xl">
                   {searchLoading ? (
-                    <p className="p-2 font-space-mono text-[12px] text-black/60">Searching…</p>
+                    <p className="p-3 font-switzer text-[13px] text-black/60">Searching…</p>
                   ) : flatHits.length === 0 ? (
-                    <p className="p-2 font-space-mono text-[12px] text-black/60">
+                    <p className="p-3 font-switzer text-[13px] text-black/60">
                       No matching attendees, orders, sponsors, speakers or content.
                     </p>
                   ) : (
@@ -484,7 +552,7 @@ function AdminConsoleInner() {
                     ).map((grp) =>
                       grp.items.length > 0 ? (
                         <div key={grp.key} className="mb-2 last:mb-0">
-                          <p className="bg-[#f6f6f6] px-2 py-1 font-space-mono text-[11px] font-bold uppercase text-[#6408cd]">
+                          <p className="rounded-md bg-[#f6f6f6] px-2.5 py-1 font-space-grotesk text-[11px] font-semibold text-[#6408cd]">
                             {grp.label}
                           </p>
                           {grp.items.map((hit) => {
@@ -497,19 +565,19 @@ function AdminConsoleInner() {
                                 key={`${hit.target}_${hit.id}`}
                                 type="button"
                                 onClick={() => selectSearchHit(hit)}
-                                className={`flex w-full cursor-pointer items-center justify-between border-b border-black/10 px-2.5 py-2 text-left last:border-b-0 ${
-                                  isSelected ? "bg-[#f4ebff]" : "hover:bg-[#f8f8f8]"
+                                className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2.5 py-2 text-left ${
+                                  isSelected ? "bg-[#f4ebff]" : "hover:bg-black/[0.03]"
                                 }`}
                               >
                                 <div className="min-w-0">
-                                  <p className="truncate font-space-grotesk text-[13px] font-bold">
+                                  <p className="truncate font-space-grotesk text-[13px] font-semibold">
                                     {hit.title}
                                   </p>
-                                  <p className="truncate font-space-mono text-[12px] text-black/65">
+                                  <p className="truncate font-switzer text-[12px] text-black/60">
                                     {hit.subtitle}
                                   </p>
                                 </div>
-                                <span className="ml-2 shrink-0 font-space-mono text-[11px] uppercase text-black/60">
+                                <span className="ml-2 shrink-0 font-switzer text-[11px] text-black/55">
                                   {hit.meta}
                                 </span>
                               </button>
@@ -529,35 +597,35 @@ function AdminConsoleInner() {
                 type="button"
                 onClick={() => setBellOpen((o) => !o)}
                 aria-label="Notifications"
-                className="relative cursor-pointer border border-white/30 px-2.5 py-1.5 font-space-mono text-[12px] font-bold text-white hover:bg-white hover:text-black"
+                className="relative flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-white/20 px-2.5 py-1.5 font-switzer text-[13px] font-medium text-white/90 transition-colors hover:bg-white/10"
               >
-                Alerts
+                <span>Alerts</span>
                 {unreadNotifications.length > 0 ? (
-                  <span className="ml-1.5 bg-[#e2ff51] px-1.5 py-0.5 text-[11px] text-black">
+                  <span className="rounded-full bg-[#e2ff51] px-1.5 py-0.5 font-space-mono text-[11px] font-bold text-black">
                     {unreadNotifications.length}
                   </span>
                 ) : null}
               </button>
 
               {bellOpen ? (
-                <div className="absolute right-0 mt-1 max-h-[70vh] w-[360px] overflow-y-auto border-2 border-black bg-white p-3 text-black shadow-2xl">
-                  <div className="flex items-center justify-between border-b border-black/15 pb-2">
-                    <p className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
+                <div className="absolute right-0 mt-1.5 max-h-[70vh] w-[360px] overflow-y-auto rounded-xl border border-black/15 bg-white p-3.5 text-black shadow-2xl">
+                  <div className="flex items-center justify-between border-b border-black/10 pb-2.5">
+                    <p className="font-space-grotesk text-[13px] font-semibold text-black">
                       Notifications ({unreadNotifications.length} unread)
                     </p>
                     {unreadNotifications.length > 0 ? (
                       <button
                         type="button"
                         onClick={() => void admin.acknowledgeAllNotifications()}
-                        className="cursor-pointer font-space-mono text-[12px] underline hover:text-[#6408cd]"
+                        className="cursor-pointer font-switzer text-[12px] font-medium text-[#6408cd] hover:underline"
                       >
-                        Acknowledge all
+                        Mark all read
                       </button>
                     ) : null}
                   </div>
-                  <div className="mt-2 space-y-2">
+                  <div className="mt-2.5 space-y-2">
                     {admin.notifications.length === 0 ? (
-                      <p className="py-4 text-center font-switzer text-[13px] text-black/65">
+                      <p className="py-5 text-center font-switzer text-[13px] text-black/60">
                         All clear. Real-time system notifications appear here.
                       </p>
                     ) : (
@@ -566,23 +634,23 @@ function AdminConsoleInner() {
                         return (
                           <div
                             key={n.id}
-                            className={`border p-2.5 ${
+                            className={`rounded-lg border p-3 ${
                               isRead
-                                ? "border-black/10 bg-[#fafafa] opacity-75"
+                                ? "border-black/10 bg-[#fafafa] opacity-70"
                                 : n.severity === "critical"
-                                  ? "border-red-600 bg-red-50"
+                                  ? "border-red-200 bg-red-50"
                                   : n.severity === "warning"
-                                    ? "border-amber-600 bg-amber-50"
-                                    : "border-[#6408cd]/40 bg-[#f4ebff]/50"
+                                    ? "border-amber-200 bg-amber-50"
+                                    : "border-[#6408cd]/20 bg-[#f4ebff]/40"
                             }`}
                           >
                             <div className="flex items-start justify-between gap-2">
-                              <p className="font-space-grotesk text-[13px] font-bold">{n.title}</p>
-                              <span className="font-space-mono text-[11px] text-black/55">
+                              <p className="font-space-grotesk text-[13px] font-semibold">{n.title}</p>
+                              <span className="shrink-0 font-switzer text-[11px] text-black/55">
                                 {formatWatTimestamp(n.createdAt)}
                               </span>
                             </div>
-                            <p className="mt-1 font-switzer text-[13px] text-black/80">{n.body}</p>
+                            <p className="mt-1 font-switzer text-[13px] text-black/75">{n.body}</p>
                             <div className="mt-2 flex items-center justify-between">
                               {n.targetScreen && canAccessNav(role, n.targetScreen) ? (
                                 <button
@@ -591,7 +659,7 @@ function AdminConsoleInner() {
                                     setBellOpen(false);
                                     navigateTo(n.targetScreen!);
                                   }}
-                                  className="cursor-pointer font-space-mono text-[12px] uppercase text-[#6408cd] underline"
+                                  className="cursor-pointer font-switzer text-[12px] font-medium text-[#6408cd] hover:underline"
                                 >
                                   Open →
                                 </button>
@@ -602,13 +670,13 @@ function AdminConsoleInner() {
                                 <button
                                   type="button"
                                   onClick={() => void admin.acknowledgeNotification(n.id)}
-                                  className="cursor-pointer font-space-mono text-[12px] uppercase text-black/75 underline hover:text-black"
+                                  className="cursor-pointer font-switzer text-[12px] text-black/70 hover:text-black hover:underline"
                                 >
-                                  Acknowledge
+                                  Dismiss
                                 </button>
                               ) : (
-                                <span className="font-space-mono text-[11px] text-emerald-800">
-                                  Acknowledged
+                                <span className="font-switzer text-[11px] text-emerald-700">
+                                  Read
                                 </span>
                               )}
                             </div>
@@ -622,22 +690,18 @@ function AdminConsoleInner() {
             </div>
 
             <a
-              href="/?preview=1"
+              href={publicSiteOrigin ? `${publicSiteOrigin}/?preview=1` : "/?preview=1"}
               target="_blank"
               rel="noopener noreferrer"
-              className="whitespace-nowrap border border-white/40 px-2.5 py-1.5 font-space-mono text-[12px] font-bold uppercase text-[#e2ff51] transition-colors hover:bg-white hover:text-black"
+              className="whitespace-nowrap rounded-md border border-white/20 px-2.5 py-1.5 font-switzer text-[13px] font-medium text-[#e2ff51] transition-colors hover:bg-white hover:text-black"
             >
               Preview site ↗
             </a>
 
-            <span className="hidden border border-[#e5b5ff]/50 bg-[#6408cd]/40 px-2 py-1 font-space-mono text-[12px] font-bold uppercase text-[#e5b5ff] sm:inline-block">
-              {ROLE_LABELS[role]}
-            </span>
-
             <button
               type="button"
               onClick={() => void admin.signOutAdmin()}
-              className="cursor-pointer border border-white/30 px-2.5 py-1.5 font-space-mono text-[12px] uppercase text-white/85 hover:bg-white hover:text-black"
+              className="cursor-pointer whitespace-nowrap rounded-md border border-white/20 px-2.5 py-1.5 font-switzer text-[13px] text-white/80 transition-colors hover:bg-white/10 hover:text-white"
             >
               Sign out
             </button>
@@ -670,46 +734,60 @@ function AdminConsoleInner() {
       ) : null}
 
       <div className="mx-auto flex max-w-[1540px]">
-        {/* Desktop Sidebar (220px) */}
-        <aside className="hidden w-[220px] shrink-0 border-r border-black/15 bg-white lg:block">
-          <div className="sticky top-[56px] flex max-h-[calc(100vh-56px)] flex-col justify-between overflow-y-auto p-3">
-            <nav aria-label="Admin sections" className="space-y-1">
-              {permittedNav.map((item) => {
-                const active = item.key === activeNav;
+        {/* Desktop Sidebar (236px, grouped for effortless scanning) */}
+        <aside className="hidden w-[236px] shrink-0 border-r border-black/10 bg-white lg:block">
+          <div className="sticky top-[56px] flex max-h-[calc(100vh-56px)] flex-col justify-between overflow-y-auto px-3 py-5">
+            <nav aria-label="Admin sections" className="space-y-5">
+              {navGroups.map((groupKey) => {
+                const items = permittedNav.filter((item) => item.group === groupKey);
+                if (items.length === 0) return null;
                 return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={() => navigateTo(item.key)}
-                    className={`flex w-full cursor-pointer items-center justify-between border px-3 py-2 text-left font-space-grotesk text-[14px] font-bold transition-colors ${
-                      active
-                        ? "border-black bg-[#121212] text-[#e2ff51]"
-                        : "border-transparent text-black/80 hover:border-black/20 hover:bg-[#f6f6f6]"
-                    }`}
-                  >
-                    <span>{item.label}</span>
-                    {item.key === "orders" &&
-                    admin.orders.some((o) => o.status === "needs_review") ? (
-                      <span className="bg-red-600 px-1.5 py-0.5 font-space-mono text-[12px] text-white">
-                        {admin.orders.filter((o) => o.status === "needs_review").length}
-                      </span>
-                    ) : null}
-                  </button>
+                  <div key={groupKey}>
+                    <p className="mb-1.5 px-3 font-switzer text-[11px] font-semibold uppercase tracking-wider text-black/45">
+                      {NAV_GROUP_LABELS[groupKey]}
+                    </p>
+                    <div className="space-y-0.5">
+                      {items.map((item) => {
+                        const active = item.key === activeNav;
+                        const flaggedOrdersCount =
+                          item.key === "orders"
+                            ? admin.orders.filter((o) => o.status === "needs_review").length
+                            : 0;
+                        return (
+                          <button
+                            key={item.key}
+                            type="button"
+                            onClick={() => navigateTo(item.key)}
+                            className={`flex w-full cursor-pointer items-center justify-between rounded-md px-3 py-2 text-left font-space-grotesk text-[14px] font-medium transition-colors ${
+                              active
+                                ? "bg-[#121212] text-[#e2ff51]"
+                                : "text-black/75 hover:bg-black/[0.04] hover:text-black"
+                            }`}
+                          >
+                            <span>{item.label}</span>
+                            {flaggedOrdersCount > 0 ? (
+                              <span className="rounded-full bg-red-600 px-1.5 py-0.5 font-space-mono text-[11px] font-bold text-white">
+                                {flaggedOrdersCount}
+                              </span>
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 );
               })}
             </nav>
 
-            <div className="mt-6 border-t border-black/15 pt-3">
-              <p className="truncate font-space-mono text-[12px] text-black/65">
-                {summit.user.email}
-              </p>
-              <div className="mt-1.5 flex items-center gap-2">
+            <div className="mt-6 border-t border-black/10 pt-3.5 px-1">
+              <p className="truncate font-switzer text-[12px] text-black/60">{summit.user.email}</p>
+              <div className="mt-2 flex items-center gap-2">
                 <StatusPill tone="purple">{ROLE_LABELS[role]}</StatusPill>
                 {admin.needsReauthForHighRisk ? (
                   <button
                     type="button"
                     onClick={() => admin.setReauthPromptOpen(true)}
-                    className="cursor-pointer font-space-mono text-[12px] uppercase text-amber-800 underline"
+                    className="cursor-pointer font-switzer text-[12px] font-medium text-amber-800 hover:underline"
                   >
                     Re-auth
                   </button>
@@ -801,25 +879,35 @@ function AdminConsoleInner() {
       </nav>
 
       {mobileMenuOpen ? (
-        <div className="fixed inset-x-0 bottom-[55px] z-30 max-h-[70vh] overflow-y-auto border-t-2 border-black bg-white p-4 shadow-2xl lg:hidden">
-          <p className="mb-2 font-space-mono text-[12px] uppercase text-black/60">
-            All Console Sections ({ROLE_LABELS[role]})
-          </p>
-          <div className="grid grid-cols-2 gap-2">
-            {permittedNav.map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => navigateTo(item.key)}
-                className={`border px-3 py-2.5 text-left font-space-grotesk text-[14px] font-bold ${
-                  item.key === activeNav
-                    ? "border-black bg-[#121212] text-[#e2ff51]"
-                    : "border-black/25 bg-[#f6f6f6] text-black"
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
+        <div className="fixed inset-x-0 bottom-[55px] z-30 max-h-[70vh] overflow-y-auto border-t border-black/15 bg-white p-4 shadow-2xl lg:hidden">
+          <div className="space-y-4">
+            {navGroups.map((groupKey) => {
+              const items = permittedNav.filter((item) => item.group === groupKey);
+              if (items.length === 0) return null;
+              return (
+                <div key={groupKey}>
+                  <p className="mb-1.5 font-switzer text-[11px] font-semibold uppercase tracking-wider text-black/45">
+                    {NAV_GROUP_LABELS[groupKey]}
+                  </p>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {items.map((item) => (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => navigateTo(item.key)}
+                        className={`rounded-md border px-3 py-2 text-left font-space-grotesk text-[13px] font-medium ${
+                          item.key === activeNav
+                            ? "border-[#121212] bg-[#121212] text-[#e2ff51]"
+                            : "border-black/10 bg-[#fafafa] text-black"
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       ) : null}

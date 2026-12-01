@@ -81,14 +81,15 @@ function SummitLabel({ year }: { year: string }) {
   );
 }
 
-const NUMBERS = [
-  { value: "100", label: "Free live seats" },
-  { value: "150", label: "Standard EB" },
-  { value: "75", label: "Pro EB" },
-  { value: "6", label: "Sessions" },
-];
-
 function Numbers() {
+  const { seatCaps } = useSummit();
+  const numbers = [
+    { value: seatCaps.free.toLocaleString("en-NG"), label: "Free live seats" },
+    { value: seatCaps.standard.toLocaleString("en-NG"), label: "Standard Early Bird" },
+    { value: seatCaps.pro.toLocaleString("en-NG"), label: "Pro Early Bird" },
+    { value: "6", label: "Sessions" },
+  ];
+
   return (
     <div className="relative flex-1 pt-10 pb-6 lg:pt-14 lg:pb-8">
       <span className="absolute inset-x-0 top-0 h-px bg-black" />
@@ -101,7 +102,7 @@ function Numbers() {
           {[0, 1].map((i) => (
             <div key={i} aria-hidden={i === 1} className="flex shrink-0 items-center gap-4 pr-4">
               {[0, 1, 2, 3, 4, 5].map((j) =>
-                NUMBERS.map((item) => (
+                numbers.map((item) => (
                   <div
                     key={`${j}-${item.label}`}
                     className="flex h-[68px] w-[156px] flex-col items-center justify-center lg:h-[112px] lg:w-[240px]"

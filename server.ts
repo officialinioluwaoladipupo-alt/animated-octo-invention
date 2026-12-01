@@ -51,6 +51,7 @@ const FIRESTORE_DOC_PREFIX = `projects/${firebaseConfig.projectId}/databases/${f
 const failedAttemptsByIp = new Map<string, { timestamps: number[]; blockedUntil: number }>();
 const failedAttemptsLog: { email: string; ip: string; time: string; reason: string }[] = [];
 let lastHealthCheckAt = new Date().toISOString();
+let lastCronTickInMem: string | null = null;
 
 function getClientIp(req: Request): string {
   const fwd = req.headers["x-forwarded-for"];
@@ -144,34 +145,37 @@ function verifyTokenPayload<T>(token: string): T | null {
   }
 }
 
+function isHttpsRequest(req: Request): boolean {
+  const fwdProto = (req.headers["x-forwarded-proto"] || "")
+    .toString()
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  return Boolean(req.secure || fwdProto === "https");
+}
+
 function setAdminSessionCookie(req: Request, res: Response, payload: AdminCookiePayload) {
   const token = signTokenPayload(payload);
-  const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+  const isHttps = isHttpsRequest(req);
   const parts = [
     `${ADMIN_COOKIE_NAME}=${encodeURIComponent(token)}`,
     "Path=/",
     `Max-Age=${SESSION_MAX_AGE_SECONDS}`,
     "HttpOnly",
-    "SameSite=Strict",
+    IS_PROD || isHttps ? "SameSite=None; Secure; Partitioned" : "SameSite=Lax",
   ];
-  if (IS_PROD || isHttps) {
-    parts.push("Secure");
-  }
   res.setHeader("Set-Cookie", parts.join("; "));
 }
 
 function clearAdminSessionCookie(req: Request, res: Response) {
-  const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+  const isHttps = isHttpsRequest(req);
   const parts = [
     `${ADMIN_COOKIE_NAME}=`,
     "Path=/",
     "Max-Age=0",
     "HttpOnly",
-    "SameSite=Strict",
+    IS_PROD || isHttps ? "SameSite=None; Secure; Partitioned" : "SameSite=Lax",
   ];
-  if (IS_PROD || isHttps) {
-    parts.push("Secure");
-  }
   res.setHeader("Set-Cookie", parts.join("; "));
 }
 
@@ -541,9 +545,18 @@ function requireAdminRoles(allowedRoles: AdminRoleName[], options?: { highRisk?:
     // Enforce CSRF Origin / X-Requested-With check for cookie-only mutations
     if (req.method !== "GET" && req.method !== "HEAD") {
       const origin = req.headers.origin;
-      const expectedHost = (req.headers["x-forwarded-host"] || req.headers.host || "") as string;
+      const rawFwdHost = (req.headers["x-forwarded-host"] || req.headers.host || "") as string;
+      const expectedHost = rawFwdHost.split(",")[0].trim().toLowerCase();
+      let originMatchesHost = false;
+      if (origin && expectedHost) {
+        try {
+          originMatchesHost = new URL(origin).host.toLowerCase() === expectedHost;
+        } catch {
+          originMatchesHost = false;
+        }
+      }
       const hasXrw = req.headers["x-requested-with"] === "XMLHttpRequest";
-      if (!hasXrw && (!origin || !expectedHost || !origin.includes(expectedHost))) {
+      if (!hasXrw && !originMatchesHost) {
         res.status(403).json({ error: "Missing Bearer token or valid origin header." });
         return;
       }
@@ -725,12 +738,28 @@ function verifySandboxTicket(
   return crypto.timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(signature, "hex"));
 }
 
-function safeCallbackOrigin(raw: unknown): string | null {
+function safeCallbackOrigin(raw: unknown, req?: Request): string | null {
   if (typeof raw !== "string") return null;
   try {
     const parsed = new URL(raw);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-    return parsed.origin;
+    const host = parsed.hostname.toLowerCase();
+    const reqHostRaw = req
+      ? String(req.headers["x-forwarded-host"] || req.headers.host || "")
+          .split(",")[0]
+          .trim()
+          .toLowerCase()
+      : "";
+    const reqHostname = reqHostRaw.split(":")[0];
+    const allowed =
+      (reqHostRaw && parsed.host.toLowerCase() === reqHostRaw) ||
+      (reqHostname && host === reqHostname) ||
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "thethinkingarchitects.com.ng" ||
+      host.endsWith(".thethinkingarchitects.com.ng") ||
+      host.endsWith(".run.app");
+    return allowed ? parsed.origin : null;
   } catch {
     return null;
   }
@@ -882,9 +911,20 @@ async function startServer() {
   app.set("trust proxy", 1);
   app.use(express.json({ limit: "1mb" }));
 
-  // Noindex header for /admin and /api/admin/*
+  // Baseline security headers & noindex header for /admin, /api/admin/*, and admin.* subdomains
   app.use((req, res, next) => {
-    if (req.path.startsWith("/admin") || req.path.startsWith("/api/admin")) {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    const reqHost = (req.headers["x-forwarded-host"] || req.hostname || "")
+      .toString()
+      .split(",")[0]
+      .trim()
+      .toLowerCase();
+    if (
+      reqHost.startsWith("admin.") ||
+      req.path.startsWith("/admin") ||
+      req.path.startsWith("/api/admin")
+    ) {
       res.setHeader("X-Robots-Tag", "noindex, nofollow");
     }
     next();
@@ -900,11 +940,13 @@ async function startServer() {
     const emailProviderConfigured = Boolean(
       process.env.RESEND_API_KEY || process.env.POSTMARK_SERVER_TOKEN,
     );
+    const receiptSecretConfigured = Boolean(process.env.PAYMENT_RECEIPT_SECRET);
     res.json({
       ok: true,
       buildVersion: SERVER_BUILD_VERSION,
       paystackConfigured,
       emailProviderConfigured,
+      receiptSecretConfigured,
       mode: paystackConfigured ? "paystack" : "sandbox",
     });
   });
@@ -1005,7 +1047,7 @@ async function startServer() {
 
       const paystackKey = process.env.PAYSTACK_SECRET_KEY;
       if (paystackKey) {
-        const origin = safeCallbackOrigin(body.callbackOrigin);
+        const origin = safeCallbackOrigin(body.callbackOrigin, req);
         const callbackUrl = origin
           ? `${origin}/?paystack_ref=${encodeURIComponent(reference)}&tier=${tier}`
           : undefined;
@@ -1304,7 +1346,7 @@ async function startServer() {
         sessionMaxHours: 8,
         reauthMinutes: 30,
         lastHealthCheckAt,
-        lastCronRunAt: cfg.lastCronRunAt || null,
+        lastCronRunAt: cfg.lastCronRunAt || lastCronTickInMem || null,
         lastWebhookAt: cfg.lastWebhookAt || null,
         lastBackupAt: cfg.lastBackupAt || null,
         failedSigninAttemptsRecent: req.adminRole === "owner" ? failedAttemptsLog.slice(0, 10) : [],
@@ -8133,8 +8175,27 @@ h1{font-size:32px;margin:12px 0}.meta{font-family:monospace;font-size:13px;color
             headers: { Authorization: `Bearer ${resendKey}` },
             signal: AbortSignal.timeout(3500),
           });
-          emOk = r.ok;
-          emDetail = r.ok ? "Resend API & sending domains active" : `Resend HTTP ${r.status}`;
+          if (r.ok) {
+            emOk = true;
+            emDetail = "Resend API & sending domains active";
+          } else {
+            const errBody = (await r.json().catch(() => ({}))) as {
+              name?: string;
+              message?: string;
+            };
+            if (
+              r.status === 401 &&
+              (errBody.name === "restricted_api_key" ||
+                (errBody.message || "").toLowerCase().includes("restricted to only send"))
+            ) {
+              emOk = true;
+              emDetail = "Resend sending key active (scoped to send emails)";
+            } else {
+              emDetail = errBody.message
+                ? `Resend HTTP ${r.status}: ${errBody.message}`
+                : `Resend HTTP ${r.status}`;
+            }
+          }
         } catch {
           emDetail = "Resend API unreachable";
         }
@@ -8160,14 +8221,326 @@ h1{font-size:32px;margin:12px 0}.meta{font-family:monospace;font-size:13px;color
       });
 
       // 6. Cron Runner
+      const effectiveCronAt = cfg.lastCronRunAt || lastCronTickInMem;
       checks.push({
         name: "Scheduled Cron & Reminders",
         configured: true,
-        ok: Boolean(cfg.lastCronRunAt || cfg.scheduledPhaseAt),
-        detail: cfg.lastCronRunAt ? `Last run: ${String(cfg.lastCronRunAt)}` : "On-demand + server tick active",
+        ok: Boolean(effectiveCronAt || cfg.scheduledPhaseAt),
+        detail: effectiveCronAt
+          ? `Last run: ${String(effectiveCronAt)} (60s auto-tick active)`
+          : "60s auto-tick active — awaiting first tick",
       });
 
       res.json({ ok: true, testedAt: new Date().toISOString(), checks });
+    },
+  );
+
+  app.post(
+    "/api/admin/cron/tick",
+    requireAdminRoles(["owner", "ops"]),
+    async (req: AuthedRequest, res: Response) => {
+      const token = req.rawToken;
+      if (!token) {
+        res.status(401).json({ error: "Bearer token required." });
+        return;
+      }
+
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      lastCronTickInMem = nowIso;
+
+      const live = await fetchPublicSummitConfig();
+      const writes: FsCommitWrite[] = [];
+      const configPatch: Record<string, unknown> = {};
+      const actionsTaken: string[] = [];
+
+      // 1. Scheduled Phase & Topics Release (Owner only per firestore.rules)
+      if (req.adminRole === "owner") {
+        if (live.scheduledPhase && live.scheduledPhaseAt) {
+          const schedMs = Date.parse(String(live.scheduledPhaseAt));
+          const targetPhase = String(live.scheduledPhase);
+          if (
+            !Number.isNaN(schedMs) &&
+            schedMs <= nowMs &&
+            ["waitlist", "open", "live", "after"].includes(targetPhase)
+          ) {
+            configPatch.phase = targetPhase;
+            configPatch.scheduledPhase = "";
+            configPatch.scheduledPhaseAt = "";
+            if (targetPhase === "open" && !live.earlyBirdStartsAt) {
+              const ends = new Date(nowMs + (live.earlyBirdHours || 72) * 3600_000);
+              configPatch.earlyBirdStartsAt = nowIso;
+              configPatch.earlyBirdEndsAt = ends.toISOString();
+            }
+            actionsTaken.push(`Phase -> ${targetPhase.toUpperCase()}`);
+            writes.push(
+              newAuditWrite({
+                uid: req.user!.uid,
+                email: req.user!.email!,
+                role: req.adminRole!,
+                action: `cron_scheduled_phase_${targetPhase}`,
+                targetCollection: "config",
+                targetId: "summit",
+                reason: `Automated cron executed scheduled phase transition (${live.phase} -> ${targetPhase})`,
+                before: { phase: live.phase, scheduledPhaseAt: live.scheduledPhaseAt },
+                after: { phase: targetPhase },
+              }),
+            );
+          }
+        }
+
+        if (!live.topicsReleased && live.scheduledTopicsAt) {
+          const topicsMs = Date.parse(String(live.scheduledTopicsAt));
+          if (!Number.isNaN(topicsMs) && topicsMs <= nowMs) {
+            configPatch.topicsReleased = true;
+            configPatch.scheduledTopicsAt = "";
+            actionsTaken.push("Topics released");
+            writes.push(
+              newAuditWrite({
+                uid: req.user!.uid,
+                email: req.user!.email!,
+                role: req.adminRole!,
+                action: "cron_scheduled_topics_release",
+                targetCollection: "config",
+                targetId: "summit",
+                reason: "Automated cron released programme topics on schedule",
+                before: { topicsReleased: live.topicsReleased, scheduledTopicsAt: live.scheduledTopicsAt },
+                after: { topicsReleased: true },
+              }),
+            );
+          }
+        }
+
+        // 2. Release expired checkout holds (Owner only per firestore.rules)
+        const orders = await fsListCollection("orders", token, 200);
+        const expiredOrders = orders
+          .filter((o) => {
+            if (o.status !== "pending") return false;
+            const expMs = o.holdExpiresAt
+              ? Date.parse(String(o.holdExpiresAt))
+              : o.createdAt
+                ? Date.parse(String(o.createdAt)) + 15 * 60_000
+                : NaN;
+            return !Number.isNaN(expMs) && expMs <= nowMs;
+          })
+          .slice(0, 15);
+
+        if (expiredOrders.length > 0) {
+          let restoredStd = 0;
+          let restoredPro = 0;
+          for (const ord of expiredOrders) {
+            const ordId = String(ord.id || "");
+            if (!ordId) continue;
+            if (ord.tier === "standard") restoredStd += 1;
+            else if (ord.tier === "pro") restoredPro += 1;
+            const nextOrd: Record<string, unknown> = {
+              ...ord,
+              status: "abandoned",
+              reviewReason: "Hold expired automatically after checkout window",
+              version: Number(ord.version || 1) + 1,
+            };
+            delete nextOrd.id;
+            delete nextOrd.updatedAt;
+            writes.push({
+              docPath: `orders/${ordId}`,
+              data: nextOrd,
+              serverTimeFields: ["updatedAt"],
+            });
+          }
+          if (restoredStd > 0) {
+            configPatch.standardEbRemaining = Math.min(
+              live.standardCap,
+              Number(live.standardEbRemaining || 0) + restoredStd,
+            );
+          }
+          if (restoredPro > 0) {
+            configPatch.proEbRemaining = Math.min(
+              live.proCap,
+              Number(live.proEbRemaining || 0) + restoredPro,
+            );
+          }
+          actionsTaken.push(`${expiredOrders.length} expired hold(s) released`);
+          writes.push(
+            newAuditWrite({
+              uid: req.user!.uid,
+              email: req.user!.email!,
+              role: req.adminRole!,
+              action: "cron_expire_holds",
+              targetCollection: "orders",
+              targetId: "batch",
+              reason: `Automated cron released ${expiredOrders.length} expired checkout hold(s)`,
+              after: { count: expiredOrders.length, restoredStd, restoredPro },
+            }),
+          );
+        }
+      }
+
+      // 3. Enqueue due Email Reminders (Owner & Ops)
+      const reminders = await fsListCollection("emailReminders", token, 50);
+      const dueReminders = reminders.filter((r) => {
+        if (r.paused || r.status !== "scheduled" || !r.sendAtIso) return false;
+        const ms = Date.parse(String(r.sendAtIso));
+        return !Number.isNaN(ms) && ms <= nowMs;
+      });
+
+      if (dueReminders.length > 0) {
+        const [regs, suppressions] = await Promise.all([
+          fsListCollection("registrations", token, 200),
+          fsListCollection("emailSuppression", token, 200),
+        ]);
+        const suppressedSet = new Set(
+          suppressions.map((s) => String(s.email || "").trim().toLowerCase()).filter(Boolean),
+        );
+        const recipients = regs
+          .filter((r) => !r.deletedAt && String(r.email || "").includes("@"))
+          .slice(0, 80);
+
+        for (const rem of dueReminders) {
+          const remId = String(rem.id || "");
+          if (!remId) continue;
+          const subject = `[CTRL] + BUILD: ${String(rem.label || "Summit Reminder")}`;
+          const body = `Hi there,\n\nThis is your automated reminder for ${String(rem.label || "CTRL + BUILD")} (${String(rem.sendAtWat || "")}).\n\nSign in to My Pass to access your links and schedule.\n\n— [CTRL] + BUILD Team`;
+          for (const rec of recipients) {
+            const email = String(rec.email || "").trim().toLowerCase();
+            if (!email || suppressedSet.has(email)) continue;
+            const uid = String(rec.uid || rec.id || "");
+            const qId = `rem_${remId}_${uid}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 120);
+            writes.push({
+              docPath: `emailQueue/${qId}`,
+              data: {
+                templateKey: String(rem.templateKey || "reminder"),
+                category: "transactional",
+                subject: subject.slice(0, 200),
+                body,
+                recipientUid: uid,
+                recipientEmail: email,
+                maskedEmail: maskEmail(email),
+                status: "queued",
+                idempotencyKey: qId,
+                attempts: 0,
+                scheduledFor: nowIso,
+                createdBy: req.user!.email!.toLowerCase(),
+              },
+              serverTimeFields: ["createdAt", "updatedAt"],
+            });
+          }
+          writes.push({
+            docPath: `emailReminders/${remId}`,
+            data: {
+              eventKey: String(rem.eventKey || "build_day"),
+              offsetHours: Number(rem.offsetHours || 24),
+              label: String(rem.label || "Reminder").slice(0, 120),
+              templateKey: String(rem.templateKey || "reminder_24h"),
+              sendAtIso: String(rem.sendAtIso || nowIso),
+              sendAtWat: String(rem.sendAtWat || nowIso),
+              paused: Boolean(rem.paused),
+              status: "sent",
+              updatedBy: req.user!.email!.toLowerCase(),
+            },
+            serverTimeFields: ["updatedAt"],
+          });
+          actionsTaken.push(`Queued reminder: ${String(rem.label || remId)}`);
+        }
+      }
+
+      // 4. Process due Email Queue items (Owner & Ops, when queue not paused)
+      if (!live.emailQueuePaused) {
+        const queueItems = await fsListCollection("emailQueue", token, 200);
+        const dueQueue = queueItems
+          .filter((it) => {
+            if (it.status !== "queued") return false;
+            if (!it.scheduledFor) return true;
+            const ms = Date.parse(String(it.scheduledFor));
+            return Number.isNaN(ms) || ms <= nowMs;
+          })
+          .slice(0, 25);
+
+        if (dueQueue.length > 0) {
+          const resendKey = process.env.RESEND_API_KEY;
+          let sent = 0;
+          let failed = 0;
+          for (const item of dueQueue) {
+            const docId = String(item.id || "");
+            if (!docId) continue;
+            let nextStatus: "sent" | "failed" = "sent";
+            let lastError = "";
+            if (resendKey && item.recipientEmail) {
+              try {
+                const resp = await fetch("https://api.resend.com/emails", {
+                  method: "POST",
+                  headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    from: "CTRL + BUILD <hello@thethinkingarchitects.com.ng>",
+                    to: [String(item.recipientEmail)],
+                    subject: String(item.subject || ""),
+                    text: String(item.body || ""),
+                  }),
+                });
+                if (!resp.ok) {
+                  nextStatus = "failed";
+                  lastError = `Provider HTTP ${resp.status}`;
+                }
+              } catch (err) {
+                nextStatus = "failed";
+                lastError = (err as Error).message || "Provider network error";
+              }
+            }
+            if (nextStatus === "sent") sent += 1;
+            else failed += 1;
+
+            const clean: Record<string, unknown> = { ...item };
+            delete clean.id;
+            delete clean.updatedAt;
+            writes.push({
+              docPath: `emailQueue/${docId}`,
+              data: {
+                ...clean,
+                status: nextStatus,
+                attempts: Math.min(50, Number(item.attempts || 0) + 1),
+                ...(lastError ? { lastError: lastError.slice(0, 280) } : {}),
+              },
+              serverTimeFields: ["updatedAt"],
+            });
+          }
+          actionsTaken.push(`Processed ${dueQueue.length} email(s) (${sent} sent, ${failed} failed)`);
+          writes.push(
+            newAuditWrite({
+              uid: req.user!.uid,
+              email: req.user!.email!,
+              role: req.adminRole!,
+              action: "cron_process_email_queue",
+              targetCollection: "emailQueue",
+              targetId: "batch",
+              reason: `Automated cron processed ${dueQueue.length} queued emails (${sent} sent, ${failed} failed)`,
+              req,
+            }),
+          );
+        }
+      }
+
+      // 5. Persist lastCronRunAt (Owner only, throttled to every 15m unless config changed)
+      if (req.adminRole === "owner") {
+        const prevCronMs = live.lastCronRunAt ? Date.parse(String(live.lastCronRunAt)) : 0;
+        if (Object.keys(configPatch).length > 0 || !prevCronMs || nowMs - prevCronMs >= 15 * 60_000) {
+          configPatch.lastCronRunAt = nowIso;
+          writes.unshift(buildSummitConfigWrite(live, configPatch, req.user!.email!));
+        }
+      }
+
+      if (writes.length > 0) {
+        const commitRes = await fsCommitWrites(writes, token);
+        if (!commitRes.ok) {
+          res.status(500).json({ error: commitRes.error || "Cron tick failed to commit." });
+          return;
+        }
+      }
+
+      res.json({
+        ok: true,
+        ranAt: nowIso,
+        actionsTaken,
+        summary: actionsTaken.length > 0 ? actionsTaken.join(" · ") : "No pending jobs due",
+      });
     },
   );
 

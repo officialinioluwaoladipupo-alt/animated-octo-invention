@@ -468,3 +468,13 @@ export const LIMITS = {
   emailPattern: /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/,
   httpsPattern: /^https:\/\/.+/,
 } as const;
+
+export function safeExternalUrl(raw?: string | null): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}

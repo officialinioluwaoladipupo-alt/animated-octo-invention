@@ -6,6 +6,7 @@ import {
   formatSummitRangeFromIsos,
   isoDateFromUtc,
   parseSummitDateRange,
+  SEAT_CAPS,
 } from "../../config";
 import { POLL_QUESTION_BANK } from "../defaults";
 import {
@@ -34,6 +35,7 @@ import {
   Card,
   SectionHeader,
   StatusPill,
+  TabBar,
   type ConfirmSpec,
 } from "../components/AdminUi";
 
@@ -261,29 +263,24 @@ export function StudiosLeadsScreen({
   }, [referralsList]);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <SectionHeader
-        kicker="Screen 11 // Community Growth"
+        kicker="Guests & Revenue · Studios & Leads"
         title="Participating Studios & Country Leads"
-        subtitle="Comp passes strictly excluded from the ≥3 studio threshold. Pilot rule: 1 active Country Lead per country."
-        actions={
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => setSubTab("studios")}
-              className={subTab === "studios" ? ADMIN_BTN_PRIMARY : ADMIN_BTN_OUTLINE}
-            >
-              Participating Studios ({studioClusters.filter((c) => c.eligibleCount >= 3).length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab("leads")}
-              className={subTab === "leads" ? ADMIN_BTN_PRIMARY : ADMIN_BTN_OUTLINE}
-            >
-              Country Leads ({countryLeads.length})
-            </button>
-          </div>
-        }
+        subtitle="Studios require 3+ non-comp team passes. Pilot supports 1 active Country Lead per country."
+      />
+
+      <TabBar<typeof subTab>
+        active={subTab}
+        onChange={setSubTab}
+        tabs={[
+          {
+            id: "studios",
+            label: "Participating Studios",
+            count: studioClusters.filter((c) => c.eligibleCount >= 3).length,
+          },
+          { id: "leads", label: "Country Leads", count: countryLeads.length },
+        ]}
       />
 
       {subTab === "studios" ? (
@@ -316,7 +313,7 @@ export function StudiosLeadsScreen({
                 {approvedWallStudios.map((s, idx) => (
                   <div
                     key={s.id}
-                    className="flex items-center justify-between gap-2 border border-black/20 bg-[#fafafa] p-2.5"
+                    className="flex items-center justify-between gap-2 rounded-lg border border-black/10 bg-[#fafafa] p-2.5"
                   >
                     <div className="min-w-0">
                       <p className="truncate font-space-grotesk text-[14px] font-bold">
@@ -336,7 +333,7 @@ export function StudiosLeadsScreen({
                             [ids[idx - 1], ids[idx]] = [ids[idx], ids[idx - 1]];
                             void admin.reorderStudiosServer(ids);
                           }}
-                          className="border border-black/25 bg-white px-2 py-1 font-space-mono text-[11px] disabled:opacity-40"
+                          className="rounded-md border border-black/15 bg-white px-2 py-1 font-space-mono text-[11px] disabled:opacity-40"
                         >
                           ↑
                         </button>
@@ -348,7 +345,7 @@ export function StudiosLeadsScreen({
                             [ids[idx], ids[idx + 1]] = [ids[idx + 1], ids[idx]];
                             void admin.reorderStudiosServer(ids);
                           }}
-                          className="border border-black/25 bg-white px-2 py-1 font-space-mono text-[11px] disabled:opacity-40"
+                          className="rounded-md border border-black/15 bg-white px-2 py-1 font-space-mono text-[11px] disabled:opacity-40"
                         >
                           ↓
                         </button>
@@ -362,7 +359,12 @@ export function StudiosLeadsScreen({
 
           {/* Merge Variants Helper */}
           {canEdit ? (
-            <Card title="Merge Studio Name Variants" kicker="Normalize Registrations">
+            <Card
+              title="Merge Studio Name Variants"
+              kicker="Normalize Registrations"
+              collapsible
+              defaultOpen={false}
+            >
               <div className="grid gap-3 sm:grid-cols-3">
                 <input
                   value={mergeTarget}
@@ -403,7 +405,7 @@ export function StudiosLeadsScreen({
             <div className="overflow-x-auto">
               <table className="w-full min-w-[820px] border-collapse text-left font-space-mono text-[12px]">
                 <thead>
-                  <tr className="border-b-2 border-black bg-[#f6f6f6] text-[11px] uppercase text-black/70">
+                  <tr className="border-b border-black/15 bg-[#fafafa] text-[11px] uppercase text-black/70">
                     <th className="p-2">Studio &amp; Variants</th>
                     <th className="p-2">Eligible vs Comp</th>
                     <th className="p-2">Location &amp; Logo</th>
@@ -584,7 +586,7 @@ export function StudiosLeadsScreen({
                 {leadInquiries.map((inq) => (
                   <div
                     key={inq.id}
-                    className="flex flex-wrap items-center justify-between gap-3 border border-black/15 bg-[#fafafa] p-3"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-black/10 bg-[#fafafa] p-3"
                   >
                     <div className="min-w-0 flex-1">
                       <p className="font-space-grotesk text-[15px] font-bold">
@@ -653,10 +655,10 @@ export function StudiosLeadsScreen({
                         key={lead.id}
                         type="button"
                         onClick={() => setSelectedLeadId(lead.id)}
-                        className={`flex w-full cursor-pointer items-center justify-between border p-3 text-left ${
+                        className={`flex w-full cursor-pointer items-center justify-between rounded-lg border p-3 text-left transition ${
                           active
                             ? "border-black bg-[#121212] text-[#e2ff51]"
-                            : "border-black/15 bg-white text-black hover:bg-[#f6f6f6]"
+                            : "border-black/10 bg-white text-black hover:bg-[#fafafa]"
                         }`}
                       >
                         <div>
@@ -1138,11 +1140,11 @@ ${items || "<p>No polls with ≥10 responses recorded for this session yet.</p>"
   }, [selectedPoll]);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <SectionHeader
-        kicker="Screen 12 // Benchmark Report Data"
+        kicker="Event & Site · Polls & Report"
         title="Polls & Privacy-Safe Aggregation"
-        subtitle="Participant emails/names are stripped on import. Cells with ≤10 responses are strictly suppressed in By-Tier view."
+        subtitle="Participant PII is stripped on import. Cells with ≤10 responses are suppressed in By-Tier view."
         actions={
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={exportAllPollsCsv} className={ADMIN_BTN_OUTLINE}>
@@ -1152,7 +1154,7 @@ ${items || "<p>No polls with ≥10 responses recorded for this session yet.</p>"
               value={sponsorSummarySession}
               onChange={(e) => setSponsorSummarySession(e.target.value)}
               aria-label="Sponsor summary session"
-              className="border border-[#383838] bg-white px-2 py-1.5 font-space-mono text-[12px]"
+              className="rounded-md border border-black/15 bg-white px-2.5 py-1.5 font-space-mono text-[12px]"
             >
               {["S01", "S02", "S03", "S04", "S05", "S06"].map((s) => (
                 <option key={s} value={s}>
@@ -1169,7 +1171,12 @@ ${items || "<p>No polls with ≥10 responses recorded for this session yet.</p>"
 
       {/* Importer */}
       {canEdit ? (
-        <Card title="Import Zoom Poll CSV" kicker="PII Stripped Before Storage">
+        <Card
+          title="Import Zoom Poll CSV"
+          kicker="PII Stripped Before Storage"
+          collapsible
+          defaultOpen={polls.length === 0}
+        >
           <div className="grid gap-3 sm:grid-cols-4">
             <div>
               <label className="mb-1 block font-space-mono text-[11px] font-bold uppercase">
@@ -1331,7 +1338,7 @@ ${items || "<p>No polls with ≥10 responses recorded for this session yet.</p>"
             <select
               value={sessionFilter}
               onChange={(e) => setSessionFilter(e.target.value)}
-              className="border border-black/25 px-2 py-1 font-space-mono text-[11px]"
+              className="rounded-md border border-black/15 bg-white px-2 py-1 font-space-mono text-[11px]"
             >
               <option value="ALL">All Sessions</option>
               {["BD", "S01", "S02", "S03", "S04", "S05", "S06"].map((s) => (
@@ -1357,10 +1364,10 @@ ${items || "<p>No polls with ≥10 responses recorded for this session yet.</p>"
                     key={p.id}
                     type="button"
                     onClick={() => setSelectedPollId(p.id)}
-                    className={`w-full cursor-pointer border p-3 text-left ${
+                    className={`w-full cursor-pointer rounded-lg border p-3 text-left transition ${
                       active
                         ? "border-black bg-[#121212] text-[#e2ff51]"
-                        : "border-black/15 bg-white text-black hover:bg-[#f6f6f6]"
+                        : "border-black/10 bg-white text-black hover:bg-[#fafafa]"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -1508,6 +1515,7 @@ type SettingsSubTab =
   | "roles"
   | "integrations"
   | "policies"
+  | "seats"
   | "legal"
   | "payout"
   | "dsar"
@@ -1520,7 +1528,7 @@ export function SettingsScreen({
   onRequestConfirm: (spec: ConfirmSpec) => void;
 }) {
   const admin = useAdminConsole();
-  const { role, config, adminUsers, payoutSettings, dataRequests } = admin;
+  const { role, config, attendees, orders, adminUsers, payoutSettings, dataRequests } = admin;
   const isOwner = role === "owner";
   const canSeePayout = role === "owner" || role === "finance";
 
@@ -1577,6 +1585,74 @@ export function SettingsScreen({
   const day1IsoVal = isoDateFromUtc(parsedPoliciesPreview.day1Utc);
   const day2IsoVal = isoDateFromUtc(parsedPoliciesPreview.day2Utc);
 
+  // Seats form
+  const [seatsDraft, setSeatsDraft] = useState({
+    freeCap: config.freeCap ?? SEAT_CAPS.free,
+    standardCap: config.standardCap ?? SEAT_CAPS.standard,
+    proCap: config.proCap ?? SEAT_CAPS.pro,
+    freeSeatsRemaining: config.freeSeatsRemaining,
+    standardEbRemaining: config.standardEbRemaining,
+    proEbRemaining: config.proEbRemaining,
+  });
+  const [syncRemainingSeats, setSyncRemainingSeats] = useState(true);
+
+  useEffect(() => {
+    setSeatsDraft({
+      freeCap: config.freeCap ?? SEAT_CAPS.free,
+      standardCap: config.standardCap ?? SEAT_CAPS.standard,
+      proCap: config.proCap ?? SEAT_CAPS.pro,
+      freeSeatsRemaining: config.freeSeatsRemaining,
+      standardEbRemaining: config.standardEbRemaining,
+      proEbRemaining: config.proEbRemaining,
+    });
+  }, [
+    config.freeCap,
+    config.standardCap,
+    config.proCap,
+    config.freeSeatsRemaining,
+    config.standardEbRemaining,
+    config.proEbRemaining,
+  ]);
+
+  const freeSoldSeats = attendees.filter((a) => a.status === "free_live").length;
+  const stdSoldSeats = attendees.filter(
+    (a) => a.status === "paid_standard" || a.status === "paid_pro",
+  ).length;
+  const proSoldSeats = attendees.filter((a) => a.status === "paid_pro").length;
+  const stdHeldSeats = orders.filter((o) => o.status === "pending" && o.tier === "standard").length;
+  const proHeldSeats = orders.filter((o) => o.status === "pending" && o.tier === "pro").length;
+
+  const nextFreeRemaining = syncRemainingSeats
+    ? Math.max(0, Math.round(seatsDraft.freeCap) - freeSoldSeats)
+    : Math.max(0, Math.round(seatsDraft.freeSeatsRemaining));
+  const nextStdRemaining = syncRemainingSeats
+    ? Math.max(0, Math.round(seatsDraft.standardCap) - stdSoldSeats - stdHeldSeats)
+    : Math.max(0, Math.round(seatsDraft.standardEbRemaining));
+  const nextProRemaining = syncRemainingSeats
+    ? Math.max(0, Math.round(seatsDraft.proCap) - proSoldSeats - proHeldSeats)
+    : Math.max(0, Math.round(seatsDraft.proEbRemaining));
+
+  const seatsValidationError =
+    !Number.isFinite(seatsDraft.freeCap) ||
+    !Number.isFinite(seatsDraft.standardCap) ||
+    !Number.isFinite(seatsDraft.proCap) ||
+    seatsDraft.freeCap < 0 ||
+    seatsDraft.standardCap < 0 ||
+    seatsDraft.proCap < 0
+      ? "Seat caps must be zero or positive numbers."
+      : seatsDraft.freeCap > 50000 || seatsDraft.standardCap > 50000 || seatsDraft.proCap > 50000
+        ? "Each tier cap cannot exceed 50,000 seats."
+        : Math.round(seatsDraft.freeCap) < freeSoldSeats
+          ? `Free Live cap cannot be lower than claimed seats (${freeSoldSeats}).`
+          : Math.round(seatsDraft.standardCap) < stdSoldSeats + stdHeldSeats
+            ? `Standard Early Bird cap cannot be lower than sold + held (${stdSoldSeats + stdHeldSeats}).`
+            : Math.round(seatsDraft.proCap) < proSoldSeats + proHeldSeats
+              ? `Pro Early Bird cap cannot be lower than sold + held (${proSoldSeats + proHeldSeats}).`
+              : !syncRemainingSeats &&
+                  (nextFreeRemaining > 50000 || nextStdRemaining > 50000 || nextProRemaining > 50000)
+                ? "Remaining seat counts cannot exceed 50,000."
+                : "";
+
   // Legal form
   const [legalDraft, setLegalDraft] = useState({
     termsVersion: config.termsVersion || "v3.0 (2027)",
@@ -1615,38 +1691,31 @@ export function SettingsScreen({
   const [dsarNotes, setDsarNotes] = useState("");
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <SectionHeader
-        kicker="Screen 13 // System Controls"
-        title="Settings, Payouts, DSAR & Danger Zone"
-        subtitle="Last active Owner protected server-side. Payout bank details restricted to Owner & Finance only."
-        actions={
-          <div className="flex flex-wrap gap-1.5">
-            {(
-              [
-                isOwner ? { id: "roles", label: "Roles" } : null,
-                isOwner || role === "ops" || role === "finance"
-                  ? { id: "integrations", label: "Integrations" }
-                  : null,
-                isOwner ? { id: "policies", label: "Dates & Policies" } : null,
-                isOwner ? { id: "legal", label: "Legal" } : null,
-                canSeePayout ? { id: "payout", label: "Payout Bank" } : null,
-                isOwner || role === "ops" ? { id: "dsar", label: `Data Requests (${dataRequests.length})` } : null,
-                isOwner ? { id: "flags", label: "Flags Audit" } : null,
-                isOwner ? { id: "danger", label: "Danger Zone" } : null,
-              ].filter(Boolean) as { id: SettingsSubTab; label: string }[]
-            ).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setSubTab(t.id)}
-                className={subTab === t.id ? ADMIN_BTN_PRIMARY : ADMIN_BTN_OUTLINE}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-        }
+        kicker="Comms & Settings · Settings"
+        title="Settings & Security"
+        subtitle="Team roles, integrations, event dates, seat capacities, legal versions, payout coordinates, and data requests."
+      />
+
+      <TabBar<SettingsSubTab>
+        active={subTab}
+        onChange={setSubTab}
+        tabs={[
+          ...(isOwner ? [{ id: "roles" as const, label: "Roles" }] : []),
+          ...(isOwner || role === "ops" || role === "finance"
+            ? [{ id: "integrations" as const, label: "Integrations" }]
+            : []),
+          ...(isOwner ? [{ id: "policies" as const, label: "Dates & Policies" }] : []),
+          ...(canSeePayout ? [{ id: "seats" as const, label: "Seats" }] : []),
+          ...(isOwner ? [{ id: "legal" as const, label: "Legal" }] : []),
+          ...(canSeePayout ? [{ id: "payout" as const, label: "Payout Bank" }] : []),
+          ...(isOwner || role === "ops"
+            ? [{ id: "dsar" as const, label: "Data Requests", count: dataRequests.length }]
+            : []),
+          ...(isOwner ? [{ id: "flags" as const, label: "Flags Audit" }] : []),
+          ...(isOwner ? [{ id: "danger" as const, label: "Danger Zone" }] : []),
+        ]}
       />
 
       {subTab === "roles" && isOwner ? (
@@ -1797,16 +1866,31 @@ export function SettingsScreen({
           title="Integrations Health & Connectivity"
           kicker="No Secrets Displayed"
           right={
-            <button
-              type="button"
-              onClick={async () => {
-                const res = await admin.testIntegrationsServer();
-                if (res) setDiagResults(res);
-              }}
-              className={ADMIN_BTN_PRIMARY}
-            >
-              Test All Connections
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {(isOwner || role === "ops") && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await admin.runCronTickServer(false);
+                    const res = await admin.testIntegrationsServer();
+                    if (res) setDiagResults(res);
+                  }}
+                  className={ADMIN_BTN_OUTLINE}
+                >
+                  Run Cron Tick Now
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await admin.testIntegrationsServer();
+                  if (res) setDiagResults(res);
+                }}
+                className={ADMIN_BTN_PRIMARY}
+              >
+                Test All Connections
+              </button>
+            </div>
           }
         >
           {diagResults ? (
@@ -2013,6 +2097,250 @@ export function SettingsScreen({
           >
             Save Dates &amp; Policies
           </button>
+        </Card>
+      ) : null}
+
+      {subTab === "seats" && canSeePayout ? (
+        <Card
+          title="Seat Capacities & Early Bird Counters"
+          kicker={isOwner ? "Owner Editable · Updates config/summit & Public Site" : "Finance View-Only"}
+        >
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="rounded-lg border border-black/10 bg-[#fafafa] p-4">
+              <label className="block font-space-mono text-[11px] font-bold uppercase text-black/75">
+                Free Live Total Seats
+              </label>
+              <input
+                type="number"
+                min={freeSoldSeats}
+                max={50000}
+                disabled={!isOwner}
+                value={seatsDraft.freeCap}
+                onChange={(e) =>
+                  setSeatsDraft((prev) => ({ ...prev, freeCap: Number(e.target.value) }))
+                }
+                className={`${ADMIN_INPUT} mt-1.5`}
+              />
+              <p className="mt-2 font-space-mono text-[11px] text-black/60">
+                Claimed: {freeSoldSeats} · Remaining:{" "}
+                <strong className="text-[#6408cd]">{nextFreeRemaining}</strong>
+              </p>
+              {!syncRemainingSeats ? (
+                <label className="mt-2.5 block">
+                  <span className="font-space-mono text-[10px] uppercase text-black/60">
+                    Remaining Override
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50000}
+                    disabled={!isOwner}
+                    value={seatsDraft.freeSeatsRemaining}
+                    onChange={(e) =>
+                      setSeatsDraft((prev) => ({
+                        ...prev,
+                        freeSeatsRemaining: Number(e.target.value),
+                      }))
+                    }
+                    className={`${ADMIN_INPUT} mt-1`}
+                  />
+                </label>
+              ) : null}
+            </div>
+
+            <div className="rounded-lg border border-black/10 bg-[#fafafa] p-4">
+              <label className="block font-space-mono text-[11px] font-bold uppercase text-black/75">
+                Standard Early Bird Total Seats
+              </label>
+              <input
+                type="number"
+                min={stdSoldSeats + stdHeldSeats}
+                max={50000}
+                disabled={!isOwner}
+                value={seatsDraft.standardCap}
+                onChange={(e) =>
+                  setSeatsDraft((prev) => ({ ...prev, standardCap: Number(e.target.value) }))
+                }
+                className={`${ADMIN_INPUT} mt-1.5`}
+              />
+              <p className="mt-2 font-space-mono text-[11px] text-black/60">
+                Sold: {stdSoldSeats} · Held: {stdHeldSeats} · Remaining:{" "}
+                <strong className="text-[#6408cd]">{nextStdRemaining}</strong>
+              </p>
+              {!syncRemainingSeats ? (
+                <label className="mt-2.5 block">
+                  <span className="font-space-mono text-[10px] uppercase text-black/60">
+                    Remaining Override
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50000}
+                    disabled={!isOwner}
+                    value={seatsDraft.standardEbRemaining}
+                    onChange={(e) =>
+                      setSeatsDraft((prev) => ({
+                        ...prev,
+                        standardEbRemaining: Number(e.target.value),
+                      }))
+                    }
+                    className={`${ADMIN_INPUT} mt-1`}
+                  />
+                </label>
+              ) : null}
+            </div>
+
+            <div className="rounded-lg border border-black/10 bg-[#fafafa] p-4">
+              <label className="block font-space-mono text-[11px] font-bold uppercase text-black/75">
+                Pro Early Bird Total Seats
+              </label>
+              <input
+                type="number"
+                min={proSoldSeats + proHeldSeats}
+                max={50000}
+                disabled={!isOwner}
+                value={seatsDraft.proCap}
+                onChange={(e) =>
+                  setSeatsDraft((prev) => ({ ...prev, proCap: Number(e.target.value) }))
+                }
+                className={`${ADMIN_INPUT} mt-1.5`}
+              />
+              <p className="mt-2 font-space-mono text-[11px] text-black/60">
+                Sold: {proSoldSeats} · Held: {proHeldSeats} · Remaining:{" "}
+                <strong className="text-[#6408cd]">{nextProRemaining}</strong>
+              </p>
+              {!syncRemainingSeats ? (
+                <label className="mt-2.5 block">
+                  <span className="font-space-mono text-[10px] uppercase text-black/60">
+                    Remaining Override
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50000}
+                    disabled={!isOwner}
+                    value={seatsDraft.proEbRemaining}
+                    onChange={(e) =>
+                      setSeatsDraft((prev) => ({
+                        ...prev,
+                        proEbRemaining: Number(e.target.value),
+                      }))
+                    }
+                    className={`${ADMIN_INPUT} mt-1`}
+                  />
+                </label>
+              ) : null}
+            </div>
+          </div>
+
+          <label className="mt-4 flex cursor-pointer items-center gap-2 font-switzer text-[13px] text-black/80">
+            <input
+              type="checkbox"
+              disabled={!isOwner}
+              checked={syncRemainingSeats}
+              onChange={(e) => setSyncRemainingSeats(e.target.checked)}
+              className="size-4 accent-[#6408cd]"
+            />
+            Automatically sync remaining seats to Total Seats − Sold − Held (recommended)
+          </label>
+
+          <div className="mt-4 rounded-lg border border-[#6408cd]/25 bg-[#f4ebff] p-3 font-space-mono text-[12px] text-black">
+            <p className="font-bold uppercase text-[#6408cd]">Live Public Site Seat Preview</p>
+            <p className="mt-1">
+              Total Capacity:{" "}
+              <strong>
+                {(
+                  Math.max(0, Math.round(seatsDraft.freeCap)) +
+                  Math.max(0, Math.round(seatsDraft.standardCap)) +
+                  Math.max(0, Math.round(seatsDraft.proCap))
+                ).toLocaleString("en-NG")}
+              </strong>{" "}
+              ({Math.round(seatsDraft.freeCap)} Free Live · {Math.round(seatsDraft.standardCap)} Standard Early Bird ·{" "}
+              {Math.round(seatsDraft.proCap)} Pro Early Bird)
+            </p>
+            <p className="mt-0.5">
+              Total Remaining:{" "}
+              <strong>
+                {(nextFreeRemaining + nextStdRemaining + nextProRemaining).toLocaleString("en-NG")}
+              </strong>{" "}
+              ({nextFreeRemaining} Free Live · {nextStdRemaining} Standard Early Bird · {nextProRemaining} Pro Early Bird)
+            </p>
+          </div>
+
+          {seatsValidationError ? (
+            <p className="mt-3 rounded-lg border border-red-300 bg-red-50 px-3 py-2 font-space-mono text-[12px] text-red-800">
+              {seatsValidationError}
+            </p>
+          ) : null}
+
+          {isOwner ? (
+            <button
+              type="button"
+              disabled={Boolean(seatsValidationError)}
+              onClick={() => {
+                const patch = {
+                  freeCap: Math.round(seatsDraft.freeCap),
+                  standardCap: Math.round(seatsDraft.standardCap),
+                  proCap: Math.round(seatsDraft.proCap),
+                  freeSeatsRemaining: nextFreeRemaining,
+                  standardEbRemaining: nextStdRemaining,
+                  proEbRemaining: nextProRemaining,
+                };
+                if (config.phase === "open" || config.phase === "live") {
+                  onRequestConfirm({
+                    level: 2,
+                    title: "Update Live Seat Capacities",
+                    summary:
+                      "Updates live seat caps and public availability counters across the site and checkout immediately.",
+                    details: (
+                      <div className="space-y-1 font-space-mono text-[12px]">
+                        <div className="flex justify-between">
+                          <span>Free Live Cap</span>
+                          <strong>
+                            {config.freeCap ?? SEAT_CAPS.free} → {patch.freeCap} (Rem: {patch.freeSeatsRemaining})
+                          </strong>
+                        </div>
+                        <div className="flex justify-between">
+                          <span>Standard Early Bird Cap</span>
+                          <strong>
+                            {config.standardCap ?? SEAT_CAPS.standard} → {patch.standardCap} (Rem:{" "}
+                            {patch.standardEbRemaining})
+                          </strong>
+                        </div>
+                        <div className="flex justify-between">
+                          <span>Pro Early Bird Cap</span>
+                          <strong>
+                            {config.proCap ?? SEAT_CAPS.pro} → {patch.proCap} (Rem: {patch.proEbRemaining})
+                          </strong>
+                        </div>
+                      </div>
+                    ),
+                    requireReason: true,
+                    minReasonLength: 5,
+                    defaultReason: "Updated summit seat capacities in Settings",
+                    onConfirm: async (reason) => {
+                      await admin.updateSummitConfigAudited(patch, "update_seat_caps", reason);
+                    },
+                  });
+                } else {
+                  void admin.updateSummitConfigAudited(
+                    patch,
+                    "update_seat_caps",
+                    "Updated summit seat capacities in Settings",
+                  );
+                }
+              }}
+              className={`${ADMIN_BTN_PRIMARY} mt-4`}
+            >
+              {config.phase === "open" || config.phase === "live"
+                ? "Preview & Confirm Seat Numbers"
+                : "Save Seat Numbers"}
+            </button>
+          ) : (
+            <p className="mt-3 font-space-mono text-[11px] text-black/60">
+              Read-only view for Finance. Contact the Owner to update seat capacities.
+            </p>
+          )}
         </Card>
       ) : null}
 
@@ -2421,11 +2749,11 @@ export function AuditLogScreen() {
   }, [actionFilter, actorFilter, auditLogs, collectionFilter, fromDate, severityFilter, targetFilter, toDate]);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <SectionHeader
-        kicker="Screen 14 // Immutable Ledger"
+        kicker="Comms & Settings · Audit Log"
         title="Audit Log & Redacted Diffs"
-        subtitle="Passcodes & bank numbers are masked. Append-only immutable trail; Owner CSV exports are also audited."
+        subtitle="Passcodes & bank numbers are masked. Append-only immutable trail; Owner CSV exports are audited."
         actions={
           isOwner ? (
             <button
@@ -2448,7 +2776,12 @@ export function AuditLogScreen() {
         }
       />
 
-      <Card title="Filter Audit Trail" kicker={`${filtered.length} matching records`}>
+      <Card
+        title="Filter Audit Trail"
+        kicker={`${filtered.length} matching records`}
+        collapsible
+        defaultOpen={false}
+      >
         <div className="grid gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
           <input
             value={actorFilter}
@@ -2518,7 +2851,7 @@ export function AuditLogScreen() {
           <div className="overflow-x-auto">
             <table className="w-full min-w-[740px] border-collapse text-left font-space-mono text-[12px]">
               <thead>
-                <tr className="border-b-2 border-black bg-[#f6f6f6] text-[11px] uppercase text-black/70">
+                <tr className="border-b border-black/15 bg-[#fafafa] text-[11px] uppercase text-black/70">
                   <th className="p-2">Time (WAT)</th>
                   <th className="p-2">Actor</th>
                   <th className="p-2">Severity</th>

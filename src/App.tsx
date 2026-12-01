@@ -221,8 +221,12 @@ function PublicSite() {
 }
 
 export default function App() {
+  const hostname =
+    typeof window !== "undefined" ? window.location.hostname.toLowerCase() : "";
+  const isAdminSubdomain = hostname.startsWith("admin.");
   const isAdminRoute =
-    typeof window !== "undefined" && window.location.pathname.startsWith("/admin");
+    isAdminSubdomain ||
+    (typeof window !== "undefined" && window.location.pathname.startsWith("/admin"));
   const searchParams =
     typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
   const speakerIntakeToken = searchParams?.get("speakerIntake")?.trim() || "";

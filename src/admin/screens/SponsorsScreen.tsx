@@ -18,6 +18,8 @@ import {
   EmptyState,
   SectionHeader,
   StatusPill,
+  SummaryStrip,
+  TabBar,
   type ConfirmSpec,
 } from "../components/AdminUi";
 
@@ -65,6 +67,7 @@ export function SponsorsScreen({
   const isOwner = role === "owner";
 
   const [tab, setTab] = useState<"pipeline" | "slots" | "companies" | "assets">("pipeline");
+  const [drawerTab, setDrawerTab] = useState<"overview" | "commercial" | "assets">("overview");
   const [showArchived, setShowArchived] = useState(false);
   const [search, setSearch] = useState("");
   const [editing, setEditing] = useState<(Omit<SponsorCrmRecord, "id"> & { id?: string }) | null>(null);
@@ -165,6 +168,7 @@ export function SponsorsScreen({
 
   function openNew() {
     setFormErr("");
+    setDrawerTab("overview");
     setDeclineReason("");
     setStageTarget("prospect");
     setEditing({
@@ -212,6 +216,7 @@ export function SponsorsScreen({
 
   function openExisting(sp: SponsorCrmRecord) {
     setFormErr("");
+    setDrawerTab("overview");
     setDeclineReason(sp.declineReason || "");
     setStageTarget(sp.stage);
     setEditing({
@@ -362,107 +367,120 @@ export function SponsorsScreen({
   return (
     <div className="space-y-6">
       <SectionHeader
-        kicker="Console // Partnerships"
-        title="Founding Session Partners & CRM"
-        subtitle="6 exclusive session slots. Commercial figures, deposits, and invoice status are visible strictly to Owner & Finance."
+        kicker="Event & Site · Partnerships"
+        title="Sponsors & CRM"
+        subtitle="Manage the 6 exclusive session slots. Financial details are visible only to Owner and Finance."
         actions={
-          <div className="flex flex-wrap gap-2">
-            {canEditPublic ? (
-              <button type="button" onClick={openNew} className={ADMIN_BTN_PRIMARY}>
-                + Add Sponsor Lead
-              </button>
-            ) : null}
-          </div>
+          canEditPublic ? (
+            <button type="button" onClick={openNew} className={ADMIN_BTN_PRIMARY}>
+              + Add Sponsor Lead
+            </button>
+          ) : null
         }
       />
 
-      {/* Owner & Finance ONLY Commercial KPI Strip */}
       {canFinance && commercialKpis ? (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
-          <Card title="Slots Signed" kicker="Max 6">
-            <p className="font-jost text-[26px] font-medium">{commercialKpis.signedSlots} / 6</p>
-          </Card>
-          <Card title="Paid Partners" kicker="Settled">
-            <p className="font-jost text-[26px] font-medium text-emerald-700">
-              {commercialKpis.paidCount} / 6
-            </p>
-          </Card>
-          <Card title="Total Agreed" kicker="Committed">
-            <p className="font-jost text-[24px] font-medium">{naira(commercialKpis.totalAgreed)}</p>
-          </Card>
-          <Card title="Received" kicker="Cash In">
-            <p className="font-jost text-[24px] font-medium text-emerald-700">
-              {naira(commercialKpis.totalReceived)}
-            </p>
-          </Card>
-          <Card title="Outstanding" kicker="Receivable">
-            <p className="font-jost text-[24px] font-medium text-amber-700">
-              {naira(commercialKpis.outstanding)}
-            </p>
-          </Card>
-          <Card title="Overdue Balances" kicker="Past Due">
-            <p
-              className={`font-jost text-[26px] font-medium ${
-                commercialKpis.overdueCount > 0 ? "text-red-700" : "text-black"
-              }`}
-            >
-              {commercialKpis.overdueCount}
-            </p>
-          </Card>
-        </div>
+        <SummaryStrip
+          items={[
+            { label: "Slots Signed", value: `${commercialKpis.signedSlots} / 6`, sub: "Max 6 partners" },
+            {
+              label: "Paid Partners",
+              value: `${commercialKpis.paidCount} / 6`,
+              tone: "green",
+              sub: "Settled",
+            },
+            { label: "Total Agreed", value: naira(commercialKpis.totalAgreed), sub: "Committed" },
+            {
+              label: "Received",
+              value: naira(commercialKpis.totalReceived),
+              tone: "green",
+              sub: "Cash in",
+            },
+            {
+              label: "Outstanding",
+              value: naira(commercialKpis.outstanding),
+              tone: commercialKpis.outstanding > 0 ? "amber" : "default",
+              sub: "Receivable",
+            },
+            {
+              label: "Overdue Balances",
+              value: commercialKpis.overdueCount,
+              tone: commercialKpis.overdueCount > 0 ? "red" : "default",
+              sub: "Past due",
+            },
+          ]}
+        />
       ) : null}
 
-      {/* Screen 6 Sub-tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/15 pb-3">
-        <div className="flex flex-wrap gap-2">
-          {(
-            [
-              ["pipeline", `Pipeline (${sponsors.length})`],
-              ["slots", "Slots (6)"],
-              ["companies", "Companies"],
-              ["assets", `Assets${pendingUploadEntries.length ? ` (${pendingUploadEntries.length} pending)` : ""}`],
-            ] as const
-          ).map(([k, lbl]) => (
-            <button
-              key={k}
-              type="button"
-              onClick={() => setTab(k)}
-              className={tab === k ? ADMIN_BTN_PRIMARY : ADMIN_BTN_OUTLINE}
-            >
-              {lbl}
-            </button>
-          ))}
-        </div>
-        {tab === "pipeline" ? (
-          <label className="flex items-center gap-2 font-space-mono text-[12px]">
-            <input
-              type="checkbox"
-              checked={showArchived}
-              onChange={(e) => setShowArchived(e.target.checked)}
-              className="size-4 accent-[#6408cd]"
-            />
-            Show Declined / On Hold
-          </label>
-        ) : null}
-      </div>
+      <TabBar
+        tabs={[
+          { id: "pipeline" as const, label: "Pipeline", count: sponsors.length },
+          { id: "slots" as const, label: "Slots", count: 6 },
+          { id: "companies" as const, label: "Companies" },
+          {
+            id: "assets" as const,
+            label: "Assets & Links",
+            count: pendingUploadEntries.length ? `${pendingUploadEntries.length} pending` : undefined,
+          },
+        ]}
+        active={tab}
+        onChange={setTab}
+        right={
+          tab === "pipeline" ? (
+            <label className="flex cursor-pointer items-center gap-2 font-switzer text-[12px] text-black/70">
+              <input
+                type="checkbox"
+                checked={showArchived}
+                onChange={(e) => setShowArchived(e.target.checked)}
+                className="size-4 accent-[#6408cd]"
+              />
+              Show declined / on hold
+            </label>
+          ) : null
+        }
+      />
 
-      {/* Sponsor Drawer / Editor Modal */}
+      {/* Sponsor Drawer */}
       {editing ? (
         <Card
-          title={editing.id ? `Sponsor Drawer: ${editing.company}` : "New Sponsor Lead"}
+          title={editing.id ? `Sponsor: ${editing.company}` : "New Sponsor Lead"}
           kicker={
             editing.id
               ? `Stage: ${editing.stage.toUpperCase()} · Slot: ${editing.sessionN || "Unassigned"}`
               : "CRM Record"
           }
           right={
-            <button type="button" onClick={() => setEditing(null)} className={ADMIN_BTN_OUTLINE}>
-              Close Drawer
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-md border border-black/10 bg-[#fafafa] p-0.5">
+                {(
+                  [
+                    { id: "overview" as const, label: "Overview" },
+                    ...(canFinance ? [{ id: "commercial" as const, label: "Commercial" }] : []),
+                    { id: "assets" as const, label: "Assets & Log" },
+                  ]
+                ).map((dt) => (
+                  <button
+                    key={dt.id}
+                    type="button"
+                    onClick={() => setDrawerTab(dt.id)}
+                    className={`cursor-pointer rounded px-2.5 py-1 font-space-grotesk text-[12px] font-semibold transition-colors ${
+                      drawerTab === dt.id ? "bg-[#121212] text-[#e2ff51]" : "text-black/65 hover:text-black"
+                    }`}
+                  >
+                    {dt.label}
+                  </button>
+                ))}
+              </div>
+              <button type="button" onClick={() => setEditing(null)} className={ADMIN_BTN_OUTLINE}>
+                Close
+              </button>
+            </div>
           }
         >
-          {/* Identity & Primary Contact */}
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {drawerTab === "overview" ? (
+            <div>
+              {/* Identity & Primary Contact */}
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <label className="block">
               <span className="font-space-mono text-[12px] uppercase">Company *</span>
               <input
@@ -759,10 +777,12 @@ export function SponsorsScreen({
               </div>
             </div>
           ) : null}
+            </div>
+          ) : null}
 
           {/* Confidential Deal & Invoicing Block (STRICTLY Owner & Finance ONLY) */}
-          {canFinance ? (
-            <div className="mt-4 border border-[#6408cd]/40 bg-[#f4ebff]/50 p-4">
+          {drawerTab === "commercial" && canFinance ? (
+            <div className="rounded-lg border border-[#6408cd]/25 bg-[#f4ebff]/40 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
                   Confidential Commercial, Invoicing & Payments (Owner & Finance Only)
@@ -1001,12 +1021,14 @@ export function SponsorsScreen({
             </div>
           ) : null}
 
-          {/* 7-Item Checklist + Public Partner Mirror */}
-          <div className="mt-4 grid gap-4 sm:grid-cols-2">
-            <div className="border border-black/15 p-3">
-              <p className="font-space-mono text-[12px] font-bold uppercase text-black">
-                7-Item Asset Checklist ({checklistDoneCount(editing.assetsChecklist)}/7)
-              </p>
+          {/* 7-Item Checklist + Public Partner Mirror + Activity */}
+          {drawerTab === "assets" ? (
+            <div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="rounded-lg border border-black/10 p-3">
+                  <p className="font-space-grotesk text-[13px] font-semibold text-black">
+                    7-Item Asset Checklist ({checklistDoneCount(editing.assetsChecklist)}/7)
+                  </p>
               <div className="mt-2 grid grid-cols-2 gap-2">
                 {ASSET_ITEMS.map((item) => (
                   <label key={item.key} className="flex items-center gap-2 font-switzer text-[13px]">
@@ -1102,7 +1124,7 @@ export function SponsorsScreen({
               </button>
             </div>
             {editing.activities && editing.activities.length > 0 ? (
-              <div className="mt-2 max-h-36 overflow-auto space-y-1 border border-black/10 bg-[#f8f8f8] p-2 font-space-mono text-[11px]">
+              <div className="mt-2 max-h-36 overflow-auto space-y-1 rounded-md border border-black/10 bg-[#f8f8f8] p-2.5 font-space-mono text-[11px]">
                 {editing.activities.map((a, idx) => (
                   <div key={`${a.at}-${idx}`}>
                     <span className="text-black/55">{a.at.slice(0, 16).replace("T", " ")}</span> ·{" "}
@@ -1112,14 +1134,16 @@ export function SponsorsScreen({
               </div>
             ) : null}
           </div>
+            </div>
+          ) : null}
 
           {formErr ? (
-            <p className="mt-3 border border-red-600 bg-red-50 px-3 py-2 font-space-mono text-[12px] text-red-800">
+            <p className="mt-3 rounded-md border border-red-300 bg-red-50 px-3 py-2 font-switzer text-[13px] text-red-800">
               {formErr}
             </p>
           ) : null}
 
-          <div className="mt-4 flex justify-end gap-2">
+          <div className="mt-4 flex justify-end gap-2 border-t border-black/10 pt-3">
             <button type="button" onClick={() => setEditing(null)} className={ADMIN_BTN_OUTLINE}>
               Cancel
             </button>
@@ -1139,9 +1163,9 @@ export function SponsorsScreen({
             {ACTIVE_STAGES.map((stg) => {
               const items = sponsors.filter((s) => s.stage === stg.key);
               return (
-                <div key={stg.key} className="border border-[#383838] bg-[#f8f8f8] p-3">
-                  <div className="mb-2 flex items-center justify-between border-b border-black/15 pb-1.5">
-                    <span className="font-space-mono text-[12px] font-bold uppercase text-black">
+                <div key={stg.key} className="rounded-lg border border-black/10 bg-[#f8f8f8] p-3">
+                  <div className="mb-2.5 flex items-center justify-between border-b border-black/10 pb-2">
+                    <span className="font-space-grotesk text-[13px] font-semibold text-black">
                       {stg.label}
                     </span>
                     <StatusPill tone="neutral">{items.length}</StatusPill>
@@ -1151,11 +1175,11 @@ export function SponsorsScreen({
                       const fin = sponsorFinance[sp.id];
                       const salesWarn = Boolean(sp.presenterRole && SALES_TITLE_RE.test(sp.presenterRole));
                       return (
-                        <div key={sp.id} className="border border-black/25 bg-white p-2.5">
-                          <p className="font-space-grotesk text-[14px] font-bold text-black">
+                        <div key={sp.id} className="rounded-md border border-black/10 bg-white p-2.5 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
+                          <p className="font-space-grotesk text-[14px] font-semibold text-black">
                             {sp.company}
                           </p>
-                          <p className="font-switzer text-[12px] text-black/70">
+                          <p className="font-switzer text-[12px] text-black/65">
                             {sp.contactName} · {sp.country}
                           </p>
                           <div className="mt-1.5 flex flex-wrap gap-1">
@@ -1272,12 +1296,12 @@ export function SponsorsScreen({
                 return (
                   <div
                     key={n}
-                    className={`border p-4 ${
+                    className={`rounded-lg border p-4 ${
                       signedOwner
-                        ? "border-[#6408cd] bg-[#f4ebff]"
+                        ? "border-[#6408cd]/35 bg-[#f4ebff]"
                         : reservedOwner
-                          ? "border-amber-600 bg-amber-50"
-                          : "border-black/20 bg-white"
+                          ? "border-amber-300 bg-amber-50"
+                          : "border-black/10 bg-white"
                     }`}
                   >
                     <div className="flex items-center justify-between">

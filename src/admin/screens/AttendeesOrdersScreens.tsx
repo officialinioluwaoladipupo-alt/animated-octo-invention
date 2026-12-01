@@ -13,6 +13,8 @@ import {
   EmptyState,
   SectionHeader,
   StatusPill,
+  SummaryStrip,
+  TabBar,
   type ConfirmSpec,
 } from "../components/AdminUi";
 
@@ -79,6 +81,8 @@ export function AttendeesScreen({
   const [page, setPage] = useState(1);
   const [selectedUids, setSelectedUids] = useState<Set<string>>(new Set());
   const [drawerReg, setDrawerReg] = useState<AdminRegistrationExtended | null>(null);
+  const [drawerTab, setDrawerTab] = useState<"profile" | "comp" | "privacy">("profile");
+  const [showTableOpts, setShowTableOpts] = useState(false);
   const [revealedEmails, setRevealedEmails] = useState<Record<string, string>>({});
 
   // Column toggles
@@ -253,6 +257,7 @@ export function AttendeesScreen({
 
   async function openDrawer(att: AdminRegistrationExtended) {
     setDrawerReg({ ...att });
+    setDrawerTab("profile");
     setNewEmailInput("");
     setNewEmailReason("");
     setManualTierTarget(att.status);
@@ -275,11 +280,11 @@ export function AttendeesScreen({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <SectionHeader
-        kicker="Console // Directory"
+        kicker="Guests & Revenue · Attendees"
         title={`Attendees (${filtered.length})`}
-        subtitle="Paginated 50/page. Inspect profiles, grant comp passes with zero Early Bird impact, manage aliases & GDPR erasure."
+        subtitle="Inspect profiles, grant comp passes, manage email aliases, and handle data requests."
         actions={
           <div className="flex flex-wrap gap-2">
             {can(role, "exports_csv") ? (
@@ -296,33 +301,23 @@ export function AttendeesScreen({
         }
       />
 
-      {/* Segment Tabs */}
-      <div className="flex flex-wrap gap-2">
-        {(
-          [
-            ["all", `All (${countsBySeg.all})`],
-            ["waitlisted", `Waitlist (${countsBySeg.waitlisted})`],
-            ["free_live", `Free (${countsBySeg.free_live})`],
-            ["paid_standard", `Standard (${countsBySeg.paid_standard})`],
-            ["paid_pro", `Pro (${countsBySeg.paid_pro})`],
-            ["comp", `Comp (${countsBySeg.comp})`],
-          ] as const
-        ).map(([k, lbl]) => (
-          <button
-            key={k}
-            type="button"
-            onClick={() => {
-              setSegmentTab(k);
-              setPage(1);
-            }}
-            className={segmentTab === k ? ADMIN_BTN_PRIMARY : ADMIN_BTN_OUTLINE}
-          >
-            {lbl}
-          </button>
-        ))}
-      </div>
+      <TabBar<typeof segmentTab>
+        active={segmentTab}
+        onChange={(next) => {
+          setSegmentTab(next);
+          setPage(1);
+        }}
+        tabs={[
+          { id: "all", label: "All", count: countsBySeg.all },
+          { id: "waitlisted", label: "Waitlist", count: countsBySeg.waitlisted },
+          { id: "free_live", label: "Free", count: countsBySeg.free_live },
+          { id: "paid_standard", label: "Standard", count: countsBySeg.paid_standard },
+          { id: "paid_pro", label: "Pro", count: countsBySeg.paid_pro },
+          { id: "comp", label: "Comp", count: countsBySeg.comp },
+        ]}
+      />
 
-      {/* Filters, Column Toggles & Saved Views */}
+      {/* Filters + Collapsible Columns & Saved Views */}
       <Card>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <input
@@ -332,7 +327,7 @@ export function AttendeesScreen({
               setSearch(e.target.value);
               setPage(1);
             }}
-            placeholder="Search name, email, aliases, studio, ref..."
+            placeholder="Search name, email, studio, ref..."
             className={ADMIN_INPUT}
           />
           <select
@@ -362,119 +357,135 @@ export function AttendeesScreen({
             <option value="updates_only">Updates Opt-In Only</option>
             <option value="partners_only">Partner Share Opt-In Only</option>
           </select>
-          <div className="flex gap-1.5">
-            <input
-              type="text"
-              value={viewName}
-              onChange={(e) => setViewName(e.target.value)}
-              placeholder="Save view name..."
-              className={ADMIN_INPUT}
-            />
-            <button
-              type="button"
-              disabled={!viewName.trim()}
-              onClick={async () => {
-                await admin.saveView({
-                  name: viewName.trim(),
-                  scope: "attendees",
-                  filters: {
-                    segment: segmentTab,
-                    country: countryFilter,
-                    consent: consentFilter,
-                    search,
-                  },
-                });
-                setViewName("");
-              }}
-              className={ADMIN_BTN_OUTLINE}
-            >
-              Save
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowTableOpts((v) => !v)}
+            className={ADMIN_BTN_OUTLINE}
+          >
+            {showTableOpts ? "Hide Columns & Views" : "Columns & Saved Views"}
+          </button>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-black/10 pt-2.5">
-          <div className="flex flex-wrap items-center gap-3 font-space-mono text-[11px]">
-            <span className="uppercase text-black/60">Columns:</span>
-            {(
-              [
-                ["country", "Country"],
-                ["paid", "Paid"],
-                ["refs", "Referrals"],
-                ["consent", "Consent"],
-              ] as const
-            ).map(([k, lbl]) => (
-              <label key={k} className="flex items-center gap-1">
-                <input
-                  type="checkbox"
-                  checked={showCols[k]}
-                  onChange={(e) => setShowCols({ ...showCols, [k]: e.target.checked })}
-                  className="size-3.5 accent-[#6408cd]"
-                />
-                {lbl}
-              </label>
-            ))}
-          </div>
+        {showTableOpts || savedViews.filter((v) => v.scope === "attendees").length > 0 ? (
+          <div className="mt-3 space-y-2.5 border-t border-black/10 pt-3">
+            {showTableOpts ? (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3 font-space-mono text-[11px]">
+                  <span className="uppercase text-black/60">Columns:</span>
+                  {(
+                    [
+                      ["country", "Country"],
+                      ["paid", "Paid"],
+                      ["refs", "Referrals"],
+                      ["consent", "Consent"],
+                    ] as const
+                  ).map(([k, lbl]) => (
+                    <label key={k} className="flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={showCols[k]}
+                        onChange={(e) => setShowCols({ ...showCols, [k]: e.target.checked })}
+                        className="size-3.5 accent-[#6408cd]"
+                      />
+                      {lbl}
+                    </label>
+                  ))}
+                </div>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={viewName}
+                    onChange={(e) => setViewName(e.target.value)}
+                    placeholder="Save current filter as..."
+                    className={`${ADMIN_INPUT} max-w-[200px]`}
+                  />
+                  <button
+                    type="button"
+                    disabled={!viewName.trim()}
+                    onClick={async () => {
+                      await admin.saveView({
+                        name: viewName.trim(),
+                        scope: "attendees",
+                        filters: {
+                          segment: segmentTab,
+                          country: countryFilter,
+                          consent: consentFilter,
+                          search,
+                        },
+                      });
+                      setViewName("");
+                    }}
+                    className={ADMIN_BTN_OUTLINE}
+                  >
+                    Save View
+                  </button>
+                </div>
+              </div>
+            ) : null}
 
-          {savedViews.filter((v) => v.scope === "attendees").length > 0 ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-space-mono text-[11px] uppercase text-black/60">Saved views:</span>
-              {savedViews
-                .filter((v) => v.scope === "attendees")
-                .map((v) => (
-                  <div key={v.id} className="inline-flex items-center border border-black/25 bg-[#f8f8f8]">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSegmentTab(
-                          (v.filters.segment as typeof segmentTab) ||
-                            (v.filters.status as typeof segmentTab) ||
-                            "all",
-                        );
-                        setCountryFilter(v.filters.country || "all");
-                        setConsentFilter(
-                          (v.filters.consent as typeof consentFilter) || "all",
-                        );
-                        setSearch(v.filters.search || "");
-                        setPage(1);
-                      }}
-                      className="px-2.5 py-1 font-space-mono text-[11px] text-[#6408cd] hover:bg-[#f4ebff]"
+            {savedViews.filter((v) => v.scope === "attendees").length > 0 ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-space-mono text-[11px] uppercase text-black/60">Saved views:</span>
+                {savedViews
+                  .filter((v) => v.scope === "attendees")
+                  .map((v) => (
+                    <div
+                      key={v.id}
+                      className="inline-flex items-center overflow-hidden rounded-md border border-black/15 bg-[#f8f8f8]"
                     >
-                      {v.name}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => admin.deleteView(v.id)}
-                      className="border-l border-black/20 px-1.5 py-1 font-space-mono text-[11px] text-black/60 hover:text-red-700"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                ))}
-            </div>
-          ) : null}
-        </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSegmentTab(
+                            (v.filters.segment as typeof segmentTab) ||
+                              (v.filters.status as typeof segmentTab) ||
+                              "all",
+                          );
+                          setCountryFilter(v.filters.country || "all");
+                          setConsentFilter(
+                            (v.filters.consent as typeof consentFilter) || "all",
+                          );
+                          setSearch(v.filters.search || "");
+                          setPage(1);
+                        }}
+                        className="px-2.5 py-1 font-space-mono text-[11px] text-[#6408cd] hover:bg-[#f4ebff]"
+                      >
+                        {v.name}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => admin.deleteView(v.id)}
+                        className="border-l border-black/15 px-1.5 py-1 font-space-mono text-[11px] text-black/55 hover:text-red-700"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </Card>
 
-      {/* Responsive Inspect Drawer (full-screen mobile / card desktop) */}
+      {/* Responsive Inspect Drawer */}
       {drawerReg ? (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-black/50 p-0 sm:static sm:inset-auto sm:z-auto sm:bg-transparent sm:p-0">
           <div className="min-h-full bg-[#f4f1ea] p-4 sm:min-h-0 sm:bg-transparent sm:p-0">
             <Card
               title={displayEmail(drawerReg)}
-              kicker={`Attendee Drawer · UID ${drawerReg.uid.slice(0, 8)} · ${drawerReg.status}`}
+              kicker={`UID ${drawerReg.uid.slice(0, 8)} · ${drawerReg.status}`}
               right={
                 <button
                   type="button"
                   onClick={() => setDrawerReg(null)}
                   className={ADMIN_BTN_OUTLINE}
                 >
-                  Close Drawer
+                  Close
                 </button>
               }
             >
-              {/* Plain-language Access Summary + Preview + Reveal Email */}
-              <div className="mb-4 grid gap-3 border border-[#6408cd]/35 bg-[#f4ebff]/60 p-3 sm:grid-cols-3">
+              {/* Access Summary Banner */}
+              <div className="mb-4 grid gap-3 rounded-lg border border-[#6408cd]/25 bg-[#f4ebff]/50 p-3 sm:grid-cols-3">
                 <div className="sm:col-span-2">
                   <p className="font-space-mono text-[11px] font-bold uppercase text-[#6408cd]">
                     What They Can See Right Now (Access Summary)
@@ -531,489 +542,512 @@ export function AttendeesScreen({
                 </div>
               </div>
 
-              {/* Inline Profile Edit */}
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <label className="block">
-                  <span className="font-space-mono text-[12px] uppercase">Display Name</span>
-                  <input
-                    type="text"
-                    disabled={!canEdit}
-                    value={drawerReg.displayName}
-                    onChange={(e) => setDrawerReg({ ...drawerReg, displayName: e.target.value })}
-                    className={`${ADMIN_INPUT} mt-1`}
-                  />
-                </label>
-                <label className="block">
-                  <span className="font-space-mono text-[12px] uppercase">Discipline</span>
-                  <select
-                    disabled={!canEdit}
-                    value={drawerReg.discipline}
-                    onChange={(e) => setDrawerReg({ ...drawerReg, discipline: e.target.value })}
-                    className={`${ADMIN_INPUT} mt-1`}
-                  >
-                    {DISCIPLINES.map((d) => (
-                      <option key={d} value={d}>
-                        {d}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="block">
-                  <span className="font-space-mono text-[12px] uppercase">Organization</span>
-                  <input
-                    type="text"
-                    disabled={!canEdit}
-                    value={drawerReg.organization}
-                    onChange={(e) => setDrawerReg({ ...drawerReg, organization: e.target.value })}
-                    className={`${ADMIN_INPUT} mt-1`}
-                  />
-                </label>
-                <label className="block">
-                  <span className="font-space-mono text-[12px] uppercase">Country</span>
-                  <select
-                    disabled={!canEdit}
-                    value={drawerReg.city}
-                    onChange={(e) => setDrawerReg({ ...drawerReg, city: e.target.value })}
-                    className={`${ADMIN_INPUT} mt-1`}
-                  >
-                    {AEC_LOCATIONS.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+              <div className="mb-4">
+                <TabBar<typeof drawerTab>
+                  active={drawerTab}
+                  onChange={setDrawerTab}
+                  tabs={[
+                    { id: "profile", label: "Profile & Support" },
+                    { id: "comp", label: "Comp & Tier" },
+                    { id: "privacy", label: "Timeline & Privacy" },
+                  ]}
+                />
               </div>
 
-              <label className="mt-3 block">
-                <span className="font-space-mono text-[12px] uppercase">Admin Notes</span>
-                <input
-                  type="text"
-                  disabled={!canEdit}
-                  value={drawerReg.adminNote || ""}
-                  onChange={(e) => setDrawerReg({ ...drawerReg, adminNote: e.target.value })}
-                  className={`${ADMIN_INPUT} mt-1`}
-                />
-              </label>
+              {drawerTab === "profile" ? (
+                <div className="space-y-4">
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <label className="block">
+                      <span className="font-space-mono text-[11px] uppercase text-black/65">Display Name</span>
+                      <input
+                        type="text"
+                        disabled={!canEdit}
+                        value={drawerReg.displayName}
+                        onChange={(e) => setDrawerReg({ ...drawerReg, displayName: e.target.value })}
+                        className={`${ADMIN_INPUT} mt-1`}
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="font-space-mono text-[11px] uppercase text-black/65">Discipline</span>
+                      <select
+                        disabled={!canEdit}
+                        value={drawerReg.discipline}
+                        onChange={(e) => setDrawerReg({ ...drawerReg, discipline: e.target.value })}
+                        className={`${ADMIN_INPUT} mt-1`}
+                      >
+                        {DISCIPLINES.map((d) => (
+                          <option key={d} value={d}>
+                            {d}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="font-space-mono text-[11px] uppercase text-black/65">Organization</span>
+                      <input
+                        type="text"
+                        disabled={!canEdit}
+                        value={drawerReg.organization}
+                        onChange={(e) => setDrawerReg({ ...drawerReg, organization: e.target.value })}
+                        className={`${ADMIN_INPUT} mt-1`}
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="font-space-mono text-[11px] uppercase text-black/65">Country</span>
+                      <select
+                        disabled={!canEdit}
+                        value={drawerReg.city}
+                        onChange={(e) => setDrawerReg({ ...drawerReg, city: e.target.value })}
+                        className={`${ADMIN_INPUT} mt-1`}
+                      >
+                        {AEC_LOCATIONS.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
 
-              {/* Sign-in / OTP Lock + Resend Access + Consent Controls */}
-              <div className="mt-4 grid gap-3 border-t border-black/15 pt-4 sm:grid-cols-2">
-                <div className="border border-black/15 bg-[#f8f8f8] p-3 space-y-2">
-                  <p className="font-space-mono text-[11px] font-bold uppercase text-black">
-                    Sign-In & Access Support
-                  </p>
-                  <p className="font-space-mono text-[11px] text-black/70">
-                    OTP Failures: {drawerReg.otpFailedCount || 0} · Lock:{" "}
-                    {drawerReg.otpLockedUntil ? drawerReg.otpLockedUntil : "None"}
-                  </p>
+                  <label className="block">
+                    <span className="font-space-mono text-[11px] uppercase text-black/65">Admin Notes</span>
+                    <input
+                      type="text"
+                      disabled={!canEdit}
+                      value={drawerReg.adminNote || ""}
+                      onChange={(e) => setDrawerReg({ ...drawerReg, adminNote: e.target.value })}
+                      className={`${ADMIN_INPUT} mt-1`}
+                    />
+                  </label>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-2 rounded-lg border border-black/10 bg-[#fafafa] p-3">
+                      <p className="font-space-mono text-[11px] font-bold uppercase text-black">
+                        Sign-In & Access Support
+                      </p>
+                      <p className="font-space-mono text-[11px] text-black/65">
+                        OTP Failures: {drawerReg.otpFailedCount || 0} · Lock:{" "}
+                        {drawerReg.otpLockedUntil ? drawerReg.otpLockedUntil : "None"}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void admin.clearOtpLockServer(drawerReg.uid)}
+                          className={ADMIN_BTN_OUTLINE}
+                        >
+                          Clear Sign-In Lock
+                        </button>
+                        {can(role, "email_resend_access") ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void admin.sendAdminEmail({
+                                mode: "single",
+                                to: [drawerReg.email],
+                                subject: "[CTRL] + BUILD 2027 — Your pass & access details",
+                                text: `Hi ${drawerReg.displayName || ""},\n\nVisit My pass at ${window.location.origin} anytime to access your pass.\n\n— [CTRL] + BUILD Team`,
+                              })
+                            }
+                            className={ADMIN_BTN_OUTLINE}
+                          >
+                            Resend Access Email
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    {canEdit ? (
+                      <div className="space-y-2 rounded-lg border border-black/10 bg-[#fafafa] p-3">
+                        <p className="font-space-mono text-[11px] font-bold uppercase text-black">
+                          Consent Preferences
+                        </p>
+                        <div className="flex flex-wrap gap-4 font-switzer text-[13px]">
+                          <label className="flex items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(drawerReg.updatesOptIn)}
+                              onChange={(e) => {
+                                const val = e.target.checked;
+                                setDrawerReg({ ...drawerReg, updatesOptIn: val });
+                                void admin.withdrawConsentServer(drawerReg.uid, { updatesOptIn: val });
+                              }}
+                              className="size-4 accent-[#6408cd]"
+                            />
+                            Summit Updates Opt-In
+                          </label>
+                          <label className="flex items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(drawerReg.partnerShareOptIn)}
+                              onChange={(e) => {
+                                const val = e.target.checked;
+                                setDrawerReg({ ...drawerReg, partnerShareOptIn: val });
+                                void admin.withdrawConsentServer(drawerReg.uid, {
+                                  partnerShareOptIn: val,
+                                });
+                              }}
+                              className="size-4 accent-[#6408cd]"
+                            />
+                            Partner Share Opt-In
+                          </label>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {canEdit ? (
+                    <div className="rounded-lg border border-black/10 bg-[#fafafa] p-3">
+                      <p className="font-space-mono text-[11px] font-bold uppercase text-black">
+                        Change Email Address (Preserves Alias)
+                      </p>
+                      <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                        <input
+                          type="email"
+                          value={newEmailInput}
+                          onChange={(e) => setNewEmailInput(e.target.value)}
+                          placeholder="New email address..."
+                          className={ADMIN_INPUT}
+                        />
+                        <input
+                          type="text"
+                          value={newEmailReason}
+                          onChange={(e) => setNewEmailReason(e.target.value)}
+                          placeholder="Reason (e.g. typo fix)..."
+                          className={ADMIN_INPUT}
+                        />
+                        <button
+                          type="button"
+                          disabled={!newEmailInput.trim()}
+                          onClick={async () => {
+                            const ok = await admin.changeAttendeeEmailServer(
+                              drawerReg.uid,
+                              newEmailInput,
+                              newEmailReason || "Attendee requested email update",
+                            );
+                            if (ok) {
+                              setDrawerReg({
+                                ...drawerReg,
+                                email: newEmailInput.trim().toLowerCase(),
+                                emailAliases: [...(drawerReg.emailAliases || []), drawerReg.email],
+                              });
+                              setNewEmailInput("");
+                              setNewEmailReason("");
+                            }
+                          }}
+                          className={ADMIN_BTN_OUTLINE}
+                        >
+                          Update Email
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {drawerTab === "comp" ? (
+                <div className="space-y-4">
+                  {canEdit ? (
+                    <div className="rounded-lg border border-black/10 bg-[#fafafa] p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="font-space-mono text-[11px] font-bold uppercase text-[#6408cd]">
+                          Grant / Revoke Comp Pass (Zero Early Bird Impact)
+                        </p>
+                        {drawerReg.compType ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onRequestConfirm({
+                                level: 2,
+                                title: `Revoke Comp Pass: ${drawerReg.email}`,
+                                summary: "Removes complimentary tier and reverts pass status.",
+                                requireReason: true,
+                                confirmLabel: "Revoke Comp",
+                                onConfirm: async (reason) => {
+                                  await admin.revokeCompPassServer(drawerReg.uid, reason);
+                                  setDrawerReg(null);
+                                },
+                              })
+                            }
+                            className="font-space-mono text-[11px] uppercase text-red-700 underline"
+                          >
+                            Revoke Current Comp ({drawerReg.compType})
+                          </button>
+                        ) : null}
+                      </div>
+                      <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                        <select
+                          value={compType}
+                          onChange={(e) => {
+                            setCompType(e.target.value);
+                            setCompLinkedId("");
+                          }}
+                          className={ADMIN_INPUT}
+                        >
+                          <option value="partner">Partner / Sponsor Comp</option>
+                          <option value="speaker">Speaker Comp</option>
+                          <option value="moderator">Moderator Comp</option>
+                          <option value="media">Media Comp</option>
+                          <option value="student">Student / Scholarship Comp</option>
+                        </select>
+                        <select
+                          value={compTier}
+                          onChange={(e) => setCompTier(e.target.value as "paid_pro" | "paid_standard")}
+                          className={ADMIN_INPUT}
+                        >
+                          <option value="paid_pro">Pro Comp Pass</option>
+                          <option value="paid_standard">Standard Comp Pass</option>
+                        </select>
+                        {compType === "partner" ? (
+                          <select
+                            value={compLinkedId}
+                            onChange={(e) => setCompLinkedId(e.target.value)}
+                            className={ADMIN_INPUT}
+                          >
+                            <option value="">Link Partner Sponsor...</option>
+                            {sponsors.map((sp) => (
+                              <option key={sp.id} value={sp.id}>
+                                {sp.company} ({sp.bundleSessionN ? "4 max" : "2 max"})
+                              </option>
+                            ))}
+                          </select>
+                        ) : compType === "speaker" ? (
+                          <select
+                            value={compLinkedId}
+                            onChange={(e) => setCompLinkedId(e.target.value)}
+                            className={ADMIN_INPUT}
+                          >
+                            <option value="">Link Speaker...</option>
+                            {speakers.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            type="text"
+                            value={compLinkedId}
+                            onChange={(e) => setCompLinkedId(e.target.value)}
+                            placeholder="Optional ref / org..."
+                            className={ADMIN_INPUT}
+                          />
+                        )}
+                        <input
+                          type="text"
+                          value={compReason}
+                          onChange={(e) => setCompReason(e.target.value)}
+                          placeholder="Written reason (min 20 chars)..."
+                          className={ADMIN_INPUT}
+                        />
+                      </div>
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                        {isOwner ? (
+                          <label className="flex items-center gap-2 font-space-mono text-[11px] text-amber-800">
+                            <input
+                              type="checkbox"
+                              checked={overrideCap}
+                              onChange={(e) => setOverrideCap(e.target.checked)}
+                              className="size-3.5 accent-[#6408cd]"
+                            />
+                            Owner override if sponsor comp cap exceeded
+                          </label>
+                        ) : (
+                          <span className="font-space-mono text-[11px] text-black/60">
+                            Min 20 characters required · Audited.
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          disabled={compReason.trim().length < 20}
+                          onClick={async () => {
+                            const linkedSponsor = sponsors.find((s) => s.id === compLinkedId);
+                            const linkedSpeaker = speakers.find((s) => s.id === compLinkedId);
+                            const res = await admin.grantCompPassServer(drawerReg.uid, {
+                              compType,
+                              compTier,
+                              compLinkedId,
+                              compLinkedLabel:
+                                linkedSponsor?.company || linkedSpeaker?.name || compLinkedId,
+                              reason: compReason.trim(),
+                              overrideCap,
+                            });
+                            if (res.ok) {
+                              setCompReason("");
+                              setDrawerReg(null);
+                            }
+                          }}
+                          className={ADMIN_BTN_PRIMARY}
+                        >
+                          Grant Comp Pass
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="font-switzer text-[13px] text-black/65">
+                      Comp passes and manual tier overrides require Ops or Owner permissions.
+                    </p>
+                  )}
+
+                  {isOwner ? (
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="rounded-lg border border-amber-300 bg-amber-50/50 p-3">
+                        <p className="font-space-mono text-[11px] font-bold uppercase text-amber-900">
+                          Owner Override: Manual Tier Change
+                        </p>
+                        <div className="mt-2 flex gap-2">
+                          <select
+                            value={manualTierTarget}
+                            onChange={(e) =>
+                              setManualTierTarget(e.target.value as typeof manualTierTarget)
+                            }
+                            className={ADMIN_INPUT}
+                          >
+                            <option value="waitlisted">Waitlisted</option>
+                            <option value="free_live">Free Live</option>
+                            <option value="paid_standard">Standard Pass</option>
+                            <option value="paid_pro">Pro Pass</option>
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onRequestConfirm({
+                                level: 3,
+                                title: `Manual Tier Change: ${drawerReg.email}`,
+                                summary: `Changes pass tier from ${drawerReg.status} to ${manualTierTarget}. Requires step-up auth & written justification.`,
+                                typedWord: "CHANGE",
+                                requireReason: true,
+                                confirmLabel: "Apply Tier Change",
+                                onConfirm: async (reason) => {
+                                  const ok = await admin.manualChangeTierServer(
+                                    drawerReg.uid,
+                                    manualTierTarget,
+                                    reason,
+                                  );
+                                  if (ok) setDrawerReg(null);
+                                },
+                              })
+                            }
+                            className={ADMIN_BTN_OUTLINE}
+                          >
+                            Change Tier
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg border border-amber-300 bg-amber-50/50 p-3">
+                        <p className="font-space-mono text-[11px] font-bold uppercase text-amber-900">
+                          Owner Action: Merge Into Existing Account
+                        </p>
+                        <div className="mt-2 flex gap-2">
+                          <select
+                            value={mergeTargetUid}
+                            onChange={(e) => setMergeTargetUid(e.target.value)}
+                            className={ADMIN_INPUT}
+                          >
+                            <option value="">Select target primary account...</option>
+                            {attendees
+                              .filter((a) => a.uid !== drawerReg.uid && !a.anonymised)
+                              .slice(0, 120)
+                              .map((a) => (
+                                <option key={a.uid} value={a.uid}>
+                                  {a.email} ({a.status})
+                                </option>
+                              ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={!mergeTargetUid}
+                            onClick={() =>
+                              onRequestConfirm({
+                                level: 3,
+                                title: `Merge Duplicate ${drawerReg.email}`,
+                                summary:
+                                  "Merges this record into the selected target account, keeps highest tier & email alias, and marks this duplicate merged. Blocked if both accounts hold active paid orders.",
+                                typedWord: "MERGE",
+                                requireReason: true,
+                                confirmLabel: "Merge Accounts",
+                                onConfirm: async (reason) => {
+                                  const ok = await admin.mergeAttendeesServer(
+                                    drawerReg.uid,
+                                    mergeTargetUid,
+                                    reason,
+                                  );
+                                  if (ok) setDrawerReg(null);
+                                },
+                              })
+                            }
+                            className={ADMIN_BTN_OUTLINE}
+                          >
+                            Merge
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {drawerTab === "privacy" ? (
+                <div className="space-y-4">
+                  {drawerReg.timeline && drawerReg.timeline.length > 0 ? (
+                    <div className="rounded-lg border border-black/10 bg-[#fafafa] p-3">
+                      <p className="font-space-mono text-[11px] font-bold uppercase text-black">
+                        Account Timeline
+                      </p>
+                      <div className="mt-1.5 max-h-40 space-y-1 overflow-auto font-space-mono text-[11px]">
+                        {drawerReg.timeline.map((ev, i) => (
+                          <div key={`${ev.at}-${i}`}>
+                            {ev.at.slice(0, 16).replace("T", " ")} · <strong>{ev.type}</strong>:{" "}
+                            {ev.detail} ({ev.actor})
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="font-switzer text-[13px] text-black/60">No timeline events recorded yet.</p>
+                  )}
+
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={() => void admin.clearOtpLockServer(drawerReg.uid)}
+                      onClick={() => void exportGdprJson(drawerReg)}
                       className={ADMIN_BTN_OUTLINE}
                     >
-                      Clear OTP / Sign-in Lock
+                      GDPR Export JSON
                     </button>
-                    {can(role, "email_resend_access") ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void admin.sendAdminEmail({
-                            mode: "single",
-                            to: [drawerReg.email],
-                            subject: "[CTRL] + BUILD 2027 — Your pass & access details",
-                            text: `Hi ${drawerReg.displayName || ""},\n\nVisit My pass at ${window.location.origin} anytime to access your pass.\n\n— [CTRL] + BUILD Team`,
-                          })
-                        }
-                        className={ADMIN_BTN_OUTLINE}
-                      >
-                        Resend Access Email
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-
-                {canEdit ? (
-                  <div className="border border-black/15 bg-[#f8f8f8] p-3 space-y-2">
-                    <p className="font-space-mono text-[11px] font-bold uppercase text-black">
-                      Marketing & Partner Consent Preferences
-                    </p>
-                    <div className="flex flex-wrap gap-4 font-switzer text-[13px]">
-                      <label className="flex items-center gap-1.5">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(drawerReg.updatesOptIn)}
-                          onChange={(e) => {
-                            const val = e.target.checked;
-                            setDrawerReg({ ...drawerReg, updatesOptIn: val });
-                            void admin.withdrawConsentServer(drawerReg.uid, { updatesOptIn: val });
-                          }}
-                          className="size-4 accent-[#6408cd]"
-                        />
-                        Summit Updates Opt-In
-                      </label>
-                      <label className="flex items-center gap-1.5">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(drawerReg.partnerShareOptIn)}
-                          onChange={(e) => {
-                            const val = e.target.checked;
-                            setDrawerReg({ ...drawerReg, partnerShareOptIn: val });
-                            void admin.withdrawConsentServer(drawerReg.uid, {
-                              partnerShareOptIn: val,
-                            });
-                          }}
-                          className="size-4 accent-[#6408cd]"
-                        />
-                        Partner Share Opt-In
-                      </label>
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-
-              {/* Change Email + Alias (Owner & Ops) */}
-              {canEdit ? (
-                <div className="mt-4 border-t border-black/15 pt-3">
-                  <p className="font-space-mono text-[12px] font-bold uppercase text-black">
-                    Change Email Address (Preserves Old Email in Aliases)
-                  </p>
-                  <div className="mt-2 grid gap-2 sm:grid-cols-3">
-                    <input
-                      type="email"
-                      value={newEmailInput}
-                      onChange={(e) => setNewEmailInput(e.target.value)}
-                      placeholder="New email address..."
-                      className={ADMIN_INPUT}
-                    />
-                    <input
-                      type="text"
-                      value={newEmailReason}
-                      onChange={(e) => setNewEmailReason(e.target.value)}
-                      placeholder="Reason (e.g. typo fix)..."
-                      className={ADMIN_INPUT}
-                    />
-                    <button
-                      type="button"
-                      disabled={!newEmailInput.trim()}
-                      onClick={async () => {
-                        const ok = await admin.changeAttendeeEmailServer(
-                          drawerReg.uid,
-                          newEmailInput,
-                          newEmailReason || "Attendee requested email update",
-                        );
-                        if (ok) {
-                          setDrawerReg({
-                            ...drawerReg,
-                            email: newEmailInput.trim().toLowerCase(),
-                            emailAliases: [...(drawerReg.emailAliases || []), drawerReg.email],
-                          });
-                          setNewEmailInput("");
-                          setNewEmailReason("");
-                        }
-                      }}
-                      className={ADMIN_BTN_OUTLINE}
-                    >
-                      Update Email + Save Alias
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-
-              {/* Grant / Revoke Comp Pass (Owner & Ops) */}
-              {canEdit ? (
-                <div className="mt-4 border-t border-black/15 pt-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
-                      Grant / Revoke Comp Pass (Zero Early Bird Seat Impact)
-                    </p>
-                    {drawerReg.compType ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onRequestConfirm({
-                            level: 2,
-                            title: `Revoke Comp Pass: ${drawerReg.email}`,
-                            summary: "Removes complimentary tier and reverts pass status.",
-                            requireReason: true,
-                            confirmLabel: "Revoke Comp",
-                            onConfirm: async (reason) => {
-                              await admin.revokeCompPassServer(drawerReg.uid, reason);
-                              setDrawerReg(null);
-                            },
-                          })
-                        }
-                        className="font-space-mono text-[11px] uppercase text-red-700 underline"
-                      >
-                        Revoke Current Comp ({drawerReg.compType})
-                      </button>
-                    ) : null}
-                  </div>
-                  <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                    <select
-                      value={compType}
-                      onChange={(e) => {
-                        setCompType(e.target.value);
-                        setCompLinkedId("");
-                      }}
-                      className={ADMIN_INPUT}
-                    >
-                      <option value="partner">Partner / Sponsor Comp</option>
-                      <option value="speaker">Speaker Comp</option>
-                      <option value="moderator">Moderator Comp</option>
-                      <option value="media">Media Comp</option>
-                      <option value="student">Student / Scholarship Comp</option>
-                    </select>
-                    <select
-                      value={compTier}
-                      onChange={(e) => setCompTier(e.target.value as "paid_pro" | "paid_standard")}
-                      className={ADMIN_INPUT}
-                    >
-                      <option value="paid_pro">Pro Comp Pass</option>
-                      <option value="paid_standard">Standard Comp Pass</option>
-                    </select>
-                    {compType === "partner" ? (
-                      <select
-                        value={compLinkedId}
-                        onChange={(e) => setCompLinkedId(e.target.value)}
-                        className={ADMIN_INPUT}
-                      >
-                        <option value="">Link Partner Sponsor...</option>
-                        {sponsors.map((sp) => (
-                          <option key={sp.id} value={sp.id}>
-                            {sp.company} ({sp.bundleSessionN ? "4 max" : "2 max"})
-                          </option>
-                        ))}
-                      </select>
-                    ) : compType === "speaker" ? (
-                      <select
-                        value={compLinkedId}
-                        onChange={(e) => setCompLinkedId(e.target.value)}
-                        className={ADMIN_INPUT}
-                      >
-                        <option value="">Link Speaker...</option>
-                        {speakers.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <input
-                        type="text"
-                        value={compLinkedId}
-                        onChange={(e) => setCompLinkedId(e.target.value)}
-                        placeholder="Optional ref / org..."
-                        className={ADMIN_INPUT}
-                      />
-                    )}
-                    <input
-                      type="text"
-                      value={compReason}
-                      onChange={(e) => setCompReason(e.target.value)}
-                      placeholder="Written reason (min 20 chars)..."
-                      className={ADMIN_INPUT}
-                    />
-                  </div>
-                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                    {isOwner ? (
-                      <label className="flex items-center gap-2 font-space-mono text-[11px] text-amber-800">
-                        <input
-                          type="checkbox"
-                          checked={overrideCap}
-                          onChange={(e) => setOverrideCap(e.target.checked)}
-                          className="size-3.5 accent-[#6408cd]"
-                        />
-                        Owner override if sponsor comp cap exceeded
-                      </label>
-                    ) : (
-                      <span className="font-space-mono text-[11px] text-black/60">
-                        Min 20 characters required · Audited & alerts if &gt;5 comps issued today.
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      disabled={compReason.trim().length < 20}
-                      onClick={async () => {
-                        const linkedSponsor = sponsors.find((s) => s.id === compLinkedId);
-                        const linkedSpeaker = speakers.find((s) => s.id === compLinkedId);
-                        const res = await admin.grantCompPassServer(drawerReg.uid, {
-                          compType,
-                          compTier,
-                          compLinkedId,
-                          compLinkedLabel:
-                            linkedSponsor?.company || linkedSpeaker?.name || compLinkedId,
-                          reason: compReason.trim(),
-                          overrideCap,
-                        });
-                        if (res.ok) {
-                          setCompReason("");
-                          setDrawerReg(null);
-                        }
-                      }}
-                      className={ADMIN_BTN_PRIMARY}
-                    >
-                      Grant Comp Pass
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-
-              {/* Owner-Only: Level 3 Manual Tier Change + Merge Duplicate Accounts */}
-              {isOwner ? (
-                <div className="mt-4 grid gap-3 border-t border-black/15 pt-3 sm:grid-cols-2">
-                  <div className="border border-amber-600/40 bg-amber-50/50 p-3">
-                    <p className="font-space-mono text-[11px] font-bold uppercase text-amber-900">
-                      Owner Override: Manual Tier Change
-                    </p>
-                    <div className="mt-2 flex gap-2">
-                      <select
-                        value={manualTierTarget}
-                        onChange={(e) =>
-                          setManualTierTarget(e.target.value as typeof manualTierTarget)
-                        }
-                        className={ADMIN_INPUT}
-                      >
-                        <option value="waitlisted">Waitlisted</option>
-                        <option value="free_live">Free Live</option>
-                        <option value="paid_standard">Standard Pass</option>
-                        <option value="paid_pro">Pro Pass</option>
-                      </select>
+                    {can(role, "data_deletion") ? (
                       <button
                         type="button"
                         onClick={() =>
                           onRequestConfirm({
                             level: 3,
-                            title: `Manual Tier Change: ${drawerReg.email}`,
-                            summary: `Changes pass tier from ${drawerReg.status} to ${manualTierTarget}. Requires step-up auth & written justification.`,
-                            typedWord: "CHANGE",
-                            requireReason: true,
-                            confirmLabel: "Apply Tier Change",
-                            onConfirm: async (reason) => {
-                              const ok = await admin.manualChangeTierServer(
-                                drawerReg.uid,
-                                manualTierTarget,
-                                reason,
-                              );
-                              if (ok) setDrawerReg(null);
-                            },
-                          })
-                        }
-                        className={ADMIN_BTN_OUTLINE}
-                      >
-                        Change Tier
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="border border-amber-600/40 bg-amber-50/50 p-3">
-                    <p className="font-space-mono text-[11px] font-bold uppercase text-amber-900">
-                      Owner Action: Merge Into Existing Account
-                    </p>
-                    <div className="mt-2 flex gap-2">
-                      <select
-                        value={mergeTargetUid}
-                        onChange={(e) => setMergeTargetUid(e.target.value)}
-                        className={ADMIN_INPUT}
-                      >
-                        <option value="">Select target primary account...</option>
-                        {attendees
-                          .filter((a) => a.uid !== drawerReg.uid && !a.anonymised)
-                          .slice(0, 120)
-                          .map((a) => (
-                            <option key={a.uid} value={a.uid}>
-                              {a.email} ({a.status})
-                            </option>
-                          ))}
-                      </select>
-                      <button
-                        type="button"
-                        disabled={!mergeTargetUid}
-                        onClick={() =>
-                          onRequestConfirm({
-                            level: 3,
-                            title: `Merge Duplicate ${drawerReg.email}`,
+                            title: `GDPR Anonymise & Delete: ${drawerReg.email}`,
                             summary:
-                              "Merges this record into the selected target account, keeps highest tier & email alias, and marks this duplicate merged. Blocked if both accounts hold active paid orders.",
-                            typedWord: "MERGE",
+                              "Strips all personal identifiers from attendee & financial orders (preserving accounting totals) and adds original email to emailSuppression.",
+                            typedWord: "DELETE",
                             requireReason: true,
-                            confirmLabel: "Merge Accounts",
+                            confirmLabel: "Execute GDPR Erasure",
                             onConfirm: async (reason) => {
-                              const ok = await admin.mergeAttendeesServer(
+                              const ok = await admin.gdprDeleteAttendeeServer(
                                 drawerReg.uid,
-                                mergeTargetUid,
+                                "DELETE",
                                 reason,
                               );
                               if (ok) setDrawerReg(null);
                             },
                           })
                         }
-                        className={ADMIN_BTN_OUTLINE}
+                        className={ADMIN_BTN_DANGER}
                       >
-                        Merge
+                        GDPR Delete
                       </button>
-                    </div>
+                    ) : null}
                   </div>
                 </div>
               ) : null}
 
-              {/* Account Event Timeline */}
-              {drawerReg.timeline && drawerReg.timeline.length > 0 ? (
-                <div className="mt-4 border-t border-black/15 pt-3">
-                  <p className="font-space-mono text-[11px] font-bold uppercase text-black">
-                    Account Timeline
-                  </p>
-                  <div className="mt-1.5 max-h-32 overflow-auto space-y-1 bg-[#f8f8f8] p-2 font-space-mono text-[11px]">
-                    {drawerReg.timeline.map((ev, i) => (
-                      <div key={`${ev.at}-${i}`}>
-                        {ev.at.slice(0, 16).replace("T", " ")} · <strong>{ev.type}</strong>:{" "}
-                        {ev.detail} ({ev.actor})
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-
-              {/* Footer Actions: GDPR JSON, Level 3 GDPR Delete, Save Profile */}
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-black/15 pt-3">
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void exportGdprJson(drawerReg)}
-                    className={ADMIN_BTN_OUTLINE}
-                  >
-                    GDPR Export JSON
-                  </button>
-                  {can(role, "data_deletion") ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onRequestConfirm({
-                          level: 3,
-                          title: `GDPR Anonymise & Delete: ${drawerReg.email}`,
-                          summary:
-                            "Strips all personal identifiers from attendee & financial orders (preserving accounting totals) and adds original email to emailSuppression.",
-                          typedWord: "DELETE",
-                          requireReason: true,
-                          confirmLabel: "Execute GDPR Erasure",
-                          onConfirm: async (reason) => {
-                            const ok = await admin.gdprDeleteAttendeeServer(
-                              drawerReg.uid,
-                              "DELETE",
-                              reason,
-                            );
-                            if (ok) setDrawerReg(null);
-                          },
-                        })
-                      }
-                      className={ADMIN_BTN_DANGER}
-                    >
-                      GDPR Delete
-                    </button>
-                  ) : null}
-                </div>
-
-                {canEdit ? (
+              {canEdit ? (
+                <div className="mt-4 flex justify-end border-t border-black/10 pt-3">
                   <button
                     type="button"
                     onClick={async () => {
@@ -1034,8 +1068,8 @@ export function AttendeesScreen({
                   >
                     Save Profile Changes
                   </button>
-                ) : null}
-              </div>
+                </div>
+              ) : null}
             </Card>
           </div>
         </div>
@@ -1052,7 +1086,7 @@ export function AttendeesScreen({
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left font-space-mono text-[12px]">
               <thead>
-                <tr className="border-b border-black/20 text-black/65">
+                <tr className="border-b border-black/15 bg-[#fafafa] text-black/65">
                   <th className="py-2 pr-2">
                     <input
                       type="checkbox"
@@ -1316,14 +1350,14 @@ export function OrdersScreen({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <SectionHeader
-        kicker="Console // Paystack Ledger"
+        kicker="Guests & Revenue · Orders"
         title="Orders, Holds & Reconciliation"
-        subtitle="Inspect transaction timelines, verify 5 Paystack consistency checks, resolve exceptions, mark refunds, and reconcile bank settlements."
+        subtitle="Inspect transaction checks, resolve flagged payments, issue refunds, and reconcile bank settlements."
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-1.5 border border-black/25 bg-white px-2.5 py-2 font-space-mono text-[11px]">
+            <label className="flex items-center gap-1.5 rounded-md border border-black/15 bg-white px-2.5 py-2 font-space-mono text-[11px]">
               <input
                 type="checkbox"
                 checked={showSmokeTests}
@@ -1341,42 +1375,25 @@ export function OrdersScreen({
         }
       />
 
-      {/* Summary Strip */}
-      <div className="grid gap-3 sm:grid-cols-4">
-        <Card title="Registrations Settled" kicker="Firestore Sum">
-          <p className="font-jost text-[26px] font-medium">{naira(regTotalCollected)}</p>
-        </Card>
-        <Card title="Needs Review" kicker="Exceptions">
-          <p className="font-jost text-[26px] font-medium text-red-700">{needsReview.length}</p>
-        </Card>
-        <Card title="Pending Holds" kicker="15m Locks">
-          <p className="font-jost text-[26px] font-medium text-amber-700">{pendingHolds.length}</p>
-        </Card>
-        <Card title="Orders Shown" kicker={showSmokeTests ? "Live + Smoke" : "Live Only"}>
-          <p className="font-jost text-[26px] font-medium">{baseOrders.length}</p>
-        </Card>
-      </div>
+      <SummaryStrip
+        items={[
+          { label: "Settled Total", value: naira(regTotalCollected) },
+          { label: "Needs Review", value: needsReview.length, tone: needsReview.length > 0 ? "red" : "default" },
+          { label: "Pending Holds", value: pendingHolds.length, tone: pendingHolds.length > 0 ? "amber" : "default" },
+          { label: showSmokeTests ? "Orders (Live+Smoke)" : "Orders (Live)", value: baseOrders.length },
+        ]}
+      />
 
-      {/* Screen 8 Tabs */}
-      <div className="flex flex-wrap gap-2">
-        {(
-          [
-            ["all", `All Orders (${baseOrders.length})`],
-            ["needs_review", `Needs Review (${needsReview.length})`],
-            ["holds", `Holds (${pendingHolds.length})`],
-            ...(canReconcile ? ([["reconciliation", "Reconciliation & Settlements"]] as const) : []),
-          ] as const
-        ).map(([k, lbl]) => (
-          <button
-            key={k}
-            type="button"
-            onClick={() => setTab(k)}
-            className={tab === k ? ADMIN_BTN_PRIMARY : ADMIN_BTN_OUTLINE}
-          >
-            {lbl}
-          </button>
-        ))}
-      </div>
+      <TabBar<typeof tab>
+        active={tab}
+        onChange={setTab}
+        tabs={[
+          { id: "all", label: "All Orders", count: baseOrders.length },
+          { id: "needs_review", label: "Needs Review", count: needsReview.length },
+          { id: "holds", label: "Holds", count: pendingHolds.length },
+          ...(canReconcile ? [{ id: "reconciliation" as const, label: "Reconciliation & Settlements" }] : []),
+        ]}
+      />
 
       {/* Inspect Order Drawer */}
       {inspectOrd && tab !== "reconciliation" ? (
@@ -1389,13 +1406,13 @@ export function OrdersScreen({
               onClick={() => setInspectOrd(null)}
               className={ADMIN_BTN_OUTLINE}
             >
-              Close Drawer
+              Close
             </button>
           }
         >
           {/* 5 Consistency Checks + Fee / Metadata */}
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="border border-black/15 bg-[#f8f8f8] p-3">
+            <div className="rounded-lg border border-black/10 bg-[#fafafa] p-3">
               <p className="font-space-mono text-[11px] font-bold uppercase text-black">
                 5 Paystack Verification Checks
               </p>
@@ -1432,8 +1449,7 @@ export function OrdersScreen({
               ) : null}
             </div>
 
-            {/* Event Timeline */}
-            <div className="border border-black/15 bg-[#f8f8f8] p-3">
+            <div className="rounded-lg border border-black/10 bg-[#fafafa] p-3">
               <p className="font-space-mono text-[11px] font-bold uppercase text-black">
                 Order Event Timeline
               </p>
@@ -1465,7 +1481,7 @@ export function OrdersScreen({
                 {showRawJson ? "Hide Raw Paystack JSON" : "Show Raw Paystack JSON (Owner Only)"}
               </button>
               {showRawJson ? (
-                <pre className="mt-2 max-h-52 overflow-auto border border-black/20 bg-[#f6f6f6] p-3 font-space-mono text-[11px]">
+                <pre className="mt-2 max-h-52 overflow-auto rounded-lg border border-black/15 bg-[#f6f6f6] p-3 font-space-mono text-[11px]">
                   {inspectOrd.paystackRaw || JSON.stringify(inspectOrd, null, 2)}
                 </pre>
               ) : null}
@@ -1474,7 +1490,7 @@ export function OrdersScreen({
 
           {/* Actions: Verify, Release Hold, Resolve Exception, Mark Refunded */}
           {canResolve || isOwner || role === "ops" ? (
-            <div className="mt-4 space-y-4 border-t border-black/15 pt-4">
+            <div className="mt-4 space-y-4 border-t border-black/10 pt-4">
               <div className="flex flex-wrap gap-2">
                 {isOwner || role === "finance" || role === "ops" ? (
                   <button
@@ -1501,7 +1517,7 @@ export function OrdersScreen({
 
               {/* Needs Review Resolution Dialog */}
               {canResolve ? (
-                <div className="border border-black/20 bg-[#f8f8f8] p-3">
+                <div className="rounded-lg border border-black/10 bg-[#fafafa] p-3">
                   <p className="font-space-mono text-[12px] font-bold uppercase text-black">
                     Resolve Exception / Manual Reconciliation
                   </p>
@@ -1565,7 +1581,7 @@ export function OrdersScreen({
 
               {/* Level 3 + Step-up Mark Refunded */}
               {canResolve && inspectOrd.status !== "refunded" ? (
-                <div className="border border-red-600/35 bg-red-50/40 p-3">
+                <div className="rounded-lg border border-red-200 bg-red-50/50 p-3">
                   <p className="font-space-mono text-[12px] font-bold uppercase text-red-800">
                     Mark Refunded (Level 3 + Step-Up Re-Auth)
                   </p>
@@ -1697,25 +1713,25 @@ export function OrdersScreen({
             </div>
 
             {latestRec ? (
-              <div className="mt-4 space-y-3 border-t border-black/15 pt-4">
-                <div className="grid gap-2 sm:grid-cols-5 font-space-mono text-[12px]">
-                  <div className="border border-black/15 p-2">
+              <div className="mt-4 space-y-3 border-t border-black/10 pt-4">
+                <div className="grid gap-2 font-space-mono text-[12px] sm:grid-cols-5">
+                  <div className="rounded-lg border border-black/10 bg-[#fafafa] p-2.5">
                     <span className="text-[10px] uppercase text-black/60">Paystack Gross</span>
                     <p className="font-bold">{naira(latestRec.paystackGrossNgn)}</p>
                   </div>
-                  <div className="border border-black/15 p-2">
+                  <div className="rounded-lg border border-black/10 bg-[#fafafa] p-2.5">
                     <span className="text-[10px] uppercase text-black/60">Paystack Fees</span>
                     <p className="font-bold">{naira(latestRec.paystackFeesNgn)}</p>
                   </div>
-                  <div className="border border-black/15 p-2">
+                  <div className="rounded-lg border border-black/10 bg-[#fafafa] p-2.5">
                     <span className="text-[10px] uppercase text-black/60">Paystack Net</span>
                     <p className="font-bold text-emerald-700">{naira(latestRec.paystackNetNgn)}</p>
                   </div>
-                  <div className="border border-black/15 p-2">
+                  <div className="rounded-lg border border-black/10 bg-[#fafafa] p-2.5">
                     <span className="text-[10px] uppercase text-black/60">Matched</span>
                     <p className="font-bold">{latestRec.matchedCount}</p>
                   </div>
-                  <div className="border border-black/15 p-2">
+                  <div className="rounded-lg border border-black/10 bg-[#fafafa] p-2.5">
                     <span className="text-[10px] uppercase text-black/60">Discrepancies</span>
                     <p
                       className={`font-bold ${
@@ -1738,7 +1754,7 @@ export function OrdersScreen({
                   <div className="overflow-x-auto">
                     <table className="w-full border-collapse text-left font-space-mono text-[12px]">
                       <thead>
-                        <tr className="border-b border-black/20 text-black/65">
+                        <tr className="border-b border-black/15 bg-[#fafafa] text-black/65">
                           <th className="py-1.5 pr-3">Reference</th>
                           <th className="py-1.5 pr-3">Category</th>
                           <th className="py-1.5 pr-3">Orders (₦)</th>
@@ -1825,7 +1841,7 @@ export function OrdersScreen({
               <div className="mt-4 overflow-x-auto">
                 <table className="w-full border-collapse text-left font-space-mono text-[12px]">
                   <thead>
-                    <tr className="border-b border-black/20 text-black/65">
+                    <tr className="border-b border-black/15 bg-[#fafafa] text-black/65">
                       <th className="py-1.5 pr-3">Date</th>
                       <th className="py-1.5 pr-3">Amount</th>
                       <th className="py-1.5 pr-3">Bank Reference</th>
@@ -1867,7 +1883,7 @@ export function OrdersScreen({
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left font-space-mono text-[12px]">
                 <thead>
-                  <tr className="border-b border-black/20 text-black/65">
+                  <tr className="border-b border-black/15 bg-[#fafafa] text-black/65">
                     <th className="py-2 pr-3">Reference</th>
                     <th className="py-2 pr-3">Email</th>
                     <th className="py-2 pr-3">Tier</th>

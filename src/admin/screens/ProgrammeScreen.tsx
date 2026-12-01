@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { formatSessionTimes } from "../../config";
+import { formatSessionTimes, safeExternalUrl } from "../../config";
 import type { SessionDoc, SpeakerDoc } from "../../store";
 import { can } from "../rbac";
 import { useAdminConsole } from "../store";
@@ -12,6 +12,8 @@ import {
   Card,
   SectionHeader,
   StatusPill,
+  SummaryStrip,
+  TabBar,
   type ConfirmSpec,
 } from "../components/AdminUi";
 
@@ -219,67 +221,78 @@ export function ProgrammeScreen({
   return (
     <div className="space-y-5">
       <SectionHeader
-        kicker="Console // Curriculum & Talent"
-        title="Programme, Speakers & Moderators"
-        subtitle="Build the full summit programme privately. Nothing appears on the public site until released in Phase & Flags."
+        kicker="Event & Site · Programme"
+        title="Programme & Talent"
+        subtitle="Build sessions, speakers, moderators, and the day-of running order privately before release."
         actions={
-          <div className="flex flex-wrap gap-1.5 print:hidden">
-            {(
-              [
-                ["sessions", "Sessions"],
-                ["speakers", `Speakers (${speakers.length})`],
-                ["moderators", `Moderators (${moderators.length})`],
-                ["run_of_show", "Run of show"],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => setTab(k)}
-                className={tab === k ? ADMIN_BTN_PRIMARY : ADMIN_BTN_OUTLINE}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          Object.keys(pendingSpeakerIntakes).length > 0 ? (
+            <StatusPill tone="purple">
+              {Object.keys(pendingSpeakerIntakes).length} pending speaker intake
+            </StatusPill>
+          ) : null
         }
       />
 
-      {/* Persistent Readiness Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border border-black bg-[#121212] px-4 py-2.5 text-white print:hidden">
-        <div className="flex flex-wrap items-center gap-3 font-space-mono text-[12px]">
-          <span className="font-bold text-[#e2ff51]">
-            {completeSessionsCount}/6 sessions complete
-          </span>
-          <span>·</span>
-          <span>{confirmedSpeakersCount}/9 speakers confirmed</span>
-          <span>·</span>
-          <span>{confirmedModsCount}/3 moderators confirmed</span>
-          <span>·</span>
-          <span className={config.topicsReleased ? "text-emerald-300" : "text-amber-300"}>
-            topics {config.topicsReleased ? "RELEASED" : "NOT released"}
-          </span>
-          <span>·</span>
-          <span className={config.speakersReleased ? "text-emerald-300" : "text-amber-300"}>
-            speakers {config.speakersReleased ? "RELEASED" : "NOT released"}
-          </span>
-        </div>
-        {Object.keys(pendingSpeakerIntakes).length > 0 ? (
-          <StatusPill tone="purple">
-            {Object.keys(pendingSpeakerIntakes).length} pending speaker intake
-          </StatusPill>
-        ) : null}
+      <div className="print:hidden">
+        <SummaryStrip
+          items={[
+            {
+              label: "Sessions Complete",
+              value: `${completeSessionsCount} / 6`,
+              tone: completeSessionsCount === 6 ? "green" : "default",
+              sub: "Summit slots ready",
+            },
+            {
+              label: "Speakers Confirmed",
+              value: `${confirmedSpeakersCount} / 9`,
+              tone: confirmedSpeakersCount >= 6 ? "green" : "default",
+              sub: `${speakers.length} total profiles`,
+            },
+            {
+              label: "Moderators Confirmed",
+              value: `${confirmedModsCount} / 3`,
+              tone: confirmedModsCount >= 3 ? "green" : "default",
+              sub: `${moderators.length} assigned`,
+            },
+            {
+              label: "Public Release",
+              value: (
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                  <StatusPill tone={config.topicsReleased ? "green" : "amber"}>
+                    Topics {config.topicsReleased ? "Live" : "Hidden"}
+                  </StatusPill>
+                  <StatusPill tone={config.speakersReleased ? "green" : "amber"}>
+                    Speakers {config.speakersReleased ? "Live" : "Hidden"}
+                  </StatusPill>
+                </div>
+              ),
+            },
+          ]}
+        />
+      </div>
+
+      <div className="print:hidden">
+        <TabBar
+          tabs={[
+            { id: "sessions" as const, label: "Sessions", count: orderedSessions.length },
+            { id: "speakers" as const, label: "Speakers", count: speakers.length },
+            { id: "moderators" as const, label: "Moderators", count: moderators.length },
+            { id: "run_of_show" as const, label: "Run of Show" },
+          ]}
+          active={tab}
+          onChange={setTab}
+        />
       </div>
 
       {scheduleIssues.overlaps.length > 0 || scheduleIssues.tightGaps.length > 0 ? (
-        <div className="space-y-1 border-2 border-amber-600 bg-amber-50 p-3 font-space-mono text-[12px] text-amber-950 print:hidden">
+        <div className="space-y-1 rounded-lg border border-amber-300 bg-amber-50 p-3.5 font-switzer text-[13px] text-amber-950 print:hidden">
           {scheduleIssues.overlaps.map((w) => (
-            <p key={w} className="font-bold text-red-800">
-              OVERLAP: {w}
+            <p key={w} className="font-semibold text-red-800">
+              Overlap: {w}
             </p>
           ))}
           {scheduleIssues.tightGaps.map((g) => (
-            <p key={g}>GAP WARNING: {g}</p>
+            <p key={g}>Break gap notice: {g}</p>
           ))}
         </div>
       ) : null}
@@ -290,18 +303,26 @@ export function ProgrammeScreen({
       {tab === "sessions" ? (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex gap-1.5">
+            <div className="inline-flex rounded-lg border border-black/10 bg-white p-1">
               <button
                 type="button"
                 onClick={() => setViewMode("board")}
-                className={viewMode === "board" ? ADMIN_BTN_PRIMARY : ADMIN_BTN_OUTLINE}
+                className={`cursor-pointer rounded-md px-3 py-1.5 font-space-grotesk text-[13px] font-semibold transition-colors ${
+                  viewMode === "board"
+                    ? "bg-[#121212] text-[#e2ff51]"
+                    : "text-black/70 hover:text-black"
+                }`}
               >
-                Board View (3 Lanes)
+                Board View
               </button>
               <button
                 type="button"
                 onClick={() => setViewMode("list")}
-                className={viewMode === "list" ? ADMIN_BTN_PRIMARY : ADMIN_BTN_OUTLINE}
+                className={`cursor-pointer rounded-md px-3 py-1.5 font-space-grotesk text-[13px] font-semibold transition-colors ${
+                  viewMode === "list"
+                    ? "bg-[#121212] text-[#e2ff51]"
+                    : "text-black/70 hover:text-black"
+                }`}
               >
                 List Table
               </button>
@@ -832,7 +853,7 @@ export function ProgrammeScreen({
                           return (
                             <div
                               key={sess.id}
-                              className="border border-[#383838] bg-[#fafafa] p-3 transition-colors hover:bg-white"
+                              className="rounded-lg border border-black/10 bg-[#fafafa] p-3.5 transition-colors hover:border-black/25 hover:bg-white"
                             >
                               <div className="flex items-start justify-between gap-2">
                                 <span className="font-space-mono text-[12px] font-bold text-[#6408cd]">
@@ -844,13 +865,13 @@ export function ProgrammeScreen({
                                   {comp.done}/{comp.total} ready
                                 </StatusPill>
                               </div>
-                              <p className="mt-1 font-space-grotesk text-[15px] font-bold text-black">
+                              <p className="mt-1.5 font-space-grotesk text-[15px] font-semibold text-black">
                                 {sess.title || "Untitled"}
                               </p>
-                              <p className="mt-1 font-space-mono text-[11px] text-black/65">
-                                Speakers: {sessSpeakers.map((s) => s.name).join(", ") || "None"}
+                              <p className="mt-1 font-switzer text-[12px] text-black/65">
+                                Speakers: {sessSpeakers.map((s) => s.name).join(", ") || "None assigned"}
                               </p>
-                              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                                 <StatusPill tone={sess.partner ? "purple" : "neutral"}>
                                   {sess.partner ? `Partner: ${sess.partner}` : "Open slot"}
                                 </StatusPill>
@@ -860,7 +881,7 @@ export function ProgrammeScreen({
                                       type="button"
                                       disabled={idx === 0}
                                       onClick={() => void moveSessionOrder(sess, -1)}
-                                      className="border border-black/25 px-1.5 py-0.5 font-space-mono text-[11px] disabled:opacity-30"
+                                      className="cursor-pointer rounded border border-black/15 bg-white px-2 py-1 font-space-mono text-[11px] hover:bg-black/5 disabled:opacity-30"
                                     >
                                       ↑
                                     </button>
@@ -868,7 +889,7 @@ export function ProgrammeScreen({
                                       type="button"
                                       disabled={idx === laneSessions.length - 1}
                                       onClick={() => void moveSessionOrder(sess, 1)}
-                                      className="border border-black/25 px-1.5 py-0.5 font-space-mono text-[11px] disabled:opacity-30"
+                                      className="cursor-pointer rounded border border-black/15 bg-white px-2 py-1 font-space-mono text-[11px] hover:bg-black/5 disabled:opacity-30"
                                     >
                                       ↓
                                     </button>
@@ -878,7 +899,7 @@ export function ProgrammeScreen({
                                         setSessionWarnings([]);
                                         setEditSession({ ...sess });
                                       }}
-                                      className="bg-black px-2.5 py-0.5 font-space-mono text-[11px] font-bold uppercase text-[#e2ff51]"
+                                      className="cursor-pointer rounded-md bg-[#121212] px-3 py-1 font-space-grotesk text-[12px] font-semibold text-[#e2ff51] hover:bg-[#6408cd] hover:text-white"
                                     >
                                       Edit
                                     </button>
@@ -897,9 +918,9 @@ export function ProgrammeScreen({
           ) : (
             <Card>
               <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left font-space-mono text-[12px]">
+                <table className="w-full border-collapse text-left font-switzer text-[13px]">
                   <thead>
-                    <tr className="border-b border-black bg-[#f6f6f6]">
+                    <tr className="border-b border-black/15 bg-[#fafafa] font-space-grotesk text-[12px] font-semibold text-black/65">
                       <th className="p-2.5">Slot</th>
                       <th className="p-2.5">Day & Time (WAT)</th>
                       <th className="p-2.5">Title</th>
@@ -912,15 +933,17 @@ export function ProgrammeScreen({
                     {orderedSessions.map((sess) => {
                       const comp = sessionCompleteness(sess, speakers, moderators);
                       return (
-                        <tr key={sess.id} className="border-b border-black/15">
-                          <td className="p-2.5 font-bold text-[#6408cd]">{sess.n}</td>
-                          <td className="p-2.5">
+                        <tr key={sess.id} className="border-b border-black/10 hover:bg-[#fafafa]">
+                          <td className="p-2.5 font-space-mono font-bold text-[#6408cd]">{sess.n}</td>
+                          <td className="p-2.5 font-space-mono text-[12px]">
                             {sess.day || "Day 1"} · {sess.startTimeWat || "10:00"}
                           </td>
-                          <td className="p-2.5 font-space-grotesk font-bold">{sess.title || "Untitled"}</td>
+                          <td className="p-2.5 font-space-grotesk font-semibold">{sess.title || "Untitled"}</td>
                           <td className="p-2.5">{sess.partner || "Open slot"}</td>
                           <td className="p-2.5">
-                            {comp.done}/{comp.total}
+                            <StatusPill tone={comp.done === comp.total ? "green" : "neutral"}>
+                              {comp.done}/{comp.total}
+                            </StatusPill>
                           </td>
                           <td className="p-2.5">
                             {canEdit ? (
@@ -950,7 +973,7 @@ export function ProgrammeScreen({
       {tab === "speakers" ? (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-1 rounded-lg border border-black/10 bg-white p-1">
               {(
                 [
                   "all",
@@ -967,7 +990,11 @@ export function ProgrammeScreen({
                   key={st}
                   type="button"
                   onClick={() => setSpeakerFilter(st)}
-                  className={speakerFilter === st ? ADMIN_BTN_PRIMARY : ADMIN_BTN_OUTLINE}
+                  className={`cursor-pointer rounded-md px-2.5 py-1.5 font-space-grotesk text-[12px] font-semibold capitalize transition-colors ${
+                    speakerFilter === st
+                      ? "bg-[#121212] text-[#e2ff51]"
+                      : "text-black/65 hover:bg-black/5 hover:text-black"
+                  }`}
                 >
                   {st.replace(/_/g, " ")}
                 </button>
@@ -1379,17 +1406,17 @@ export function ProgrammeScreen({
               return (
                 <div
                   key={sp.id}
-                  className="flex flex-col justify-between gap-3 border border-[#383838] bg-white p-4"
+                  className="flex flex-col justify-between gap-3 rounded-lg border border-black/10 bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.02)]"
                 >
                   <div className="flex items-start gap-3">
                     {sp.photoUrl ? (
                       <img
                         src={sp.photoUrl}
                         alt={sp.name}
-                        className="size-12 shrink-0 border border-black object-cover"
+                        className="size-12 shrink-0 rounded-md border border-black/15 object-cover"
                       />
                     ) : (
-                      <div className="flex size-12 shrink-0 items-center justify-center border border-black/25 bg-[#f6f6f6] font-space-mono text-[11px]">
+                      <div className="flex size-12 shrink-0 items-center justify-center rounded-md border border-black/10 bg-[#f6f6f6] font-space-mono text-[11px]">
                         S{sp.session}
                       </div>
                     )}
@@ -1593,7 +1620,7 @@ export function ProgrammeScreen({
             {moderators.map((m) => {
               const done = MOD_CHECKLIST_ITEMS.filter((i) => Boolean(m.checklist?.[i.key])).length;
               return (
-                <div key={m.id} className="border border-[#383838] bg-white p-4">
+                <div key={m.id} className="rounded-lg border border-black/10 bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <div className="flex items-center gap-2">
@@ -1604,9 +1631,9 @@ export function ProgrammeScreen({
                       <p className="font-switzer text-[13px] text-black/75">
                         {m.firm} · {m.location}
                       </p>
-                      {m.cueSheetUrl ? (
+                      {safeExternalUrl(m.cueSheetUrl) ? (
                         <a
-                          href={m.cueSheetUrl}
+                          href={safeExternalUrl(m.cueSheetUrl) || undefined}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="mt-1 inline-block font-space-mono text-[12px] text-[#6408cd] underline"
@@ -1668,8 +1695,8 @@ export function ProgrammeScreen({
               const isBuildDay = s.day === "Build Day" || s.n === "BD";
 
               return (
-                <div key={s.id} className="border-2 border-black bg-white p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/15 pb-2">
+                <div key={s.id} className="rounded-lg border border-black/15 bg-white p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/10 pb-2.5">
                     <div>
                       <span className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
                         {s.day || "Day 1"} · S{s.n} ·{" "}

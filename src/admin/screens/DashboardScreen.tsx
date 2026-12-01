@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { naira, SEAT_CAPS } from "../../config";
+import { naira, safeExternalUrl, SEAT_CAPS } from "../../config";
 import { useSummit } from "../../store";
 import { DEFAULT_RUNBOOK_STEPS } from "../defaults";
 import { can, canAccessNav, formatWatTimestamp, maskEmail } from "../rbac";
@@ -47,6 +47,9 @@ export function DashboardScreen({
   const [revScope, setRevScope] = useState<"tickets" | "tickets_sponsors">("tickets");
 
   const isLiveMode = config.phase === "live" || admin.liveModeOverride;
+  const [dashTab, setDashTab] = useState<"overview" | "live" | "health" | "activity">(
+    isLiveMode ? "live" : "overview",
+  );
   const canSeeMoney = role === "owner" || role === "finance";
 
   const lastUpdatedLabel = useMemo(() => {
@@ -408,57 +411,33 @@ export function DashboardScreen({
     }
   }
 
-  // Status strip items
-  const statusChips: {
-    label: string;
-    value: string;
-    deviating: boolean;
-    tone: "neutral" | "purple" | "amber" | "red";
-  }[] = [
-    {
-      label: "PHASE",
-      value: config.phase.toUpperCase(),
-      deviating: config.phase === "live",
-      tone: config.phase === "live" ? "purple" : "neutral",
-    },
-    {
-      label: "TOPICS",
-      value: config.topicsReleased ? "ON" : "OFF",
-      deviating: config.phase !== "waitlist" && !config.topicsReleased,
-      tone: config.phase !== "waitlist" && !config.topicsReleased ? "amber" : "neutral",
-    },
-    {
-      label: "SPEAKERS",
-      value: config.speakersReleased ? "ON" : "OFF",
-      deviating: config.phase !== "waitlist" && !config.speakersReleased,
-      tone: config.phase !== "waitlist" && !config.speakersReleased ? "amber" : "neutral",
-    },
-    {
-      label: "PAYMENTS",
-      value: config.paymentsEnabled !== false ? "ON" : "PAUSED",
-      deviating: config.paymentsEnabled === false,
-      tone: config.paymentsEnabled === false ? "red" : "neutral",
-    },
-    {
-      label: "FREE REG",
-      value: config.freeRegistrationEnabled !== false ? "ON" : "PAUSED",
-      deviating: config.freeRegistrationEnabled === false,
-      tone: config.freeRegistrationEnabled === false ? "red" : "neutral",
-    },
-    {
-      label: "MAINTENANCE",
-      value: config.maintenance ? "ON" : "OFF",
-      deviating: Boolean(config.maintenance),
-      tone: config.maintenance ? "red" : "neutral",
-    },
-  ];
+  const phaseLabel =
+    config.phase === "waitlist"
+      ? "Waitlist"
+      : config.phase === "open"
+        ? "Registration Open"
+        : config.phase === "live"
+          ? "Summit Live"
+          : "Post-Event";
+
+  const healthIssuesCount = healthChecks.filter((h) => h.status !== "green").length;
+
+  function handleToggleLiveMode() {
+    const next = !admin.liveModeOverride;
+    admin.setLiveModeOverride(next);
+    if (next) {
+      setDashTab("live");
+    } else if (config.phase !== "live") {
+      setDashTab("overview");
+    }
+  }
 
   return (
     <div className="space-y-6">
       <SectionHeader
-        kicker="Console // Overview"
-        title="Command Dashboard"
-        subtitle={`Last updated ${lastUpdatedLabel} · Auto-refreshes every 60s when visible.`}
+        kicker="Overview"
+        title="Dashboard"
+        subtitle={`Updated ${lastUpdatedLabel} · Auto-refreshes every 60s`}
         actions={
           <>
             <button
@@ -470,172 +449,173 @@ export function DashboardScreen({
             </button>
             <button
               type="button"
-              onClick={() => admin.setLiveModeOverride(!admin.liveModeOverride)}
+              onClick={handleToggleLiveMode}
               className={isLiveMode ? ADMIN_BTN_PRIMARY : ADMIN_BTN_OUTLINE}
             >
-              {isLiveMode ? "Live Mode: ON" : "Live Mode"}
+              {isLiveMode ? "Live Day: ON" : "Live Day Mode"}
             </button>
           </>
         }
       />
 
-      {/* Status Strip */}
-      <div className="flex flex-wrap gap-2">
-        {statusChips.map((chip) => (
-          <button
-            key={chip.label}
-            type="button"
-            disabled={!canAccessNav(role, "phase")}
-            onClick={() => onNavigate("phase")}
-            className={`cursor-pointer border px-3 py-1.5 font-space-mono text-[12px] font-bold uppercase transition-colors ${
-              chip.tone === "red"
-                ? "border-red-700 bg-red-600 text-white"
-                : chip.tone === "amber"
-                  ? "border-amber-700 bg-amber-100 text-amber-950"
-                  : chip.tone === "purple"
-                    ? "border-[#6408cd] bg-[#6408cd] text-white"
-                    : "border-[#383838] bg-white text-black hover:bg-[#f4ebff]"
-            }`}
-          >
-            {chip.label}: {chip.value}
-          </button>
-        ))}
-      </div>
-
-      {/* 12-Column Grid — Row 1: Seats (6) + Waitlist (3) + Revenue/Counts (3) */}
-      <div className="grid grid-cols-12 gap-4">
-        {/* Seats Card */}
-        <Card
-          title="Pass Inventory & Zoom Capacity"
-          kicker="Sold / Held / Remaining"
-          className="col-span-12 xl:col-span-6"
-          right={
-            canAccessNav(role, "pricing") ? (
+      {/* Alert Strip (Only shown if there are real blockers or paused safeguards) */}
+      {(needsAttentionItems.length > 0 ||
+        config.maintenance ||
+        config.paymentsEnabled === false ||
+        config.freeRegistrationEnabled === false) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3">
+          <div className="min-w-0">
+            <p className="font-space-grotesk text-[14px] font-semibold text-amber-950">
+              {needsAttentionItems.length > 0
+                ? `${needsAttentionItems.length} item${needsAttentionItems.length === 1 ? "" : "s"} need attention — ${needsAttentionItems[0].title}`
+                : "Site safeguards are currently active"}
+            </p>
+            <p className="font-switzer text-[13px] text-amber-900/80">
+              {needsAttentionItems[0]?.detail ||
+                "Maintenance or registration pause flags are turned on."}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {needsAttentionItems[0] && canAccessNav(role, needsAttentionItems[0].target) ? (
               <button
                 type="button"
-                onClick={() => onNavigate("pricing")}
-                className="cursor-pointer font-space-mono text-[12px] uppercase text-[#6408cd] underline"
+                onClick={() => onNavigate(needsAttentionItems[0].target)}
+                className={ADMIN_BTN_OUTLINE}
+              >
+                Resolve →
+              </button>
+            ) : canAccessNav(role, "phase") ? (
+              <button
+                type="button"
+                onClick={() => onNavigate("phase")}
+                className={ADMIN_BTN_OUTLINE}
+              >
+                Review Flags →
+              </button>
+            ) : null}
+          </div>
+        </div>
+      )}
+
+      {/* Top 4 Calm At-A-Glance Cards */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {/* Card 1: Event Phase & Visibility */}
+        <Card
+          kicker="Public Site State"
+          title={phaseLabel}
+          right={
+            canAccessNav(role, "phase") ? (
+              <button
+                type="button"
+                onClick={() => onNavigate("phase")}
+                className="cursor-pointer font-switzer text-[12px] font-medium text-[#6408cd] hover:underline"
               >
                 Manage →
               </button>
             ) : null
           }
         >
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left font-space-mono text-[12px]">
-              <thead>
-                <tr className="border-b border-black/15 text-black/60">
-                  <th className="py-1.5 pr-2">Tier</th>
-                  <th className="py-1.5 pr-2">Sold</th>
-                  <th className="py-1.5 pr-2">Held</th>
-                  <th className="py-1.5 pr-2">Remaining</th>
-                  <th className="py-1.5">Cap</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr className="border-b border-black/10">
-                  <td className="py-2 pr-2 font-bold">Free Live</td>
-                  <td className="py-2 pr-2">{freeSold}</td>
-                  <td className="py-2 pr-2">0</td>
-                  <td className="py-2 pr-2 font-bold text-[#6408cd]">{config.freeSeatsRemaining}</td>
-                  <td className="py-2">{freeCap}</td>
-                </tr>
-                <tr className="border-b border-black/10">
-                  <td className="py-2 pr-2 font-bold">Standard EB</td>
-                  <td className="py-2 pr-2">{stdPaid.length}</td>
-                  <td className="py-2 pr-2">{stdHeld}</td>
-                  <td className="py-2 pr-2 font-bold text-[#6408cd]">{config.standardEbRemaining}</td>
-                  <td className="py-2">{stdCap}</td>
-                </tr>
-                <tr>
-                  <td className="py-2 pr-2 font-bold">Pro EB</td>
-                  <td className="py-2 pr-2">{proPaid.length}</td>
-                  <td className="py-2 pr-2">{proHeld}</td>
-                  <td className="py-2 pr-2 font-bold text-[#6408cd]">{config.proEbRemaining}</td>
-                  <td className="py-2">{proCap}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          <div className="mt-3 flex flex-wrap gap-3 border-t border-black/10 pt-3 font-space-mono text-[12px] text-black/75">
-            <span>
-              Regular sold: <strong>Std {stdRegularSold}</strong> · <strong>Pro {proRegularSold}</strong>
-            </span>
-            <span>
-              Comp passes: <strong>{totalCompPasses}</strong>
-              {totalCompPasses > 0
-                ? ` (${Object.entries(compByType)
-                    .map(([k, v]) => `${k}:${v}`)
-                    .join(", ")})`
-                : ""}
-            </span>
-          </div>
-
-          {/* Zoom Business 300 Capacity Bar */}
-          <div className="mt-3 border-t border-black/10 pt-3">
-            <div className="flex items-center justify-between font-space-mono text-[12px]">
-              <span className="font-bold">Zoom Live Room Capacity</span>
-              <StatusPill tone={zoomTone}>{totalZoomPaid} / 300</StatusPill>
+          <div className="space-y-1.5 font-switzer text-[13px] text-black/75">
+            <div className="flex items-center justify-between">
+              <span>Topics</span>
+              <span className="font-medium text-black">
+                {config.topicsReleased ? "Released" : "Hidden"}
+              </span>
             </div>
-            <div className="mt-1.5 h-2.5 w-full bg-black/10">
-              <div
-                className={`h-full ${
-                  zoomTone === "red"
-                    ? "bg-red-600"
-                    : zoomTone === "amber"
-                      ? "bg-amber-500"
-                      : "bg-emerald-600"
-                }`}
-                style={{ width: `${Math.min(100, Math.round((totalZoomPaid / 300) * 100))}%` }}
-              />
+            <div className="flex items-center justify-between">
+              <span>Speakers</span>
+              <span className="font-medium text-black">
+                {config.speakersReleased ? "Released" : "Hidden"}
+              </span>
             </div>
-            <p className="mt-1 font-space-mono text-[12px] text-black/55">
-              Assumes Zoom Business (300)
-            </p>
+            <div className="flex items-center justify-between">
+              <span>Payments</span>
+              <span className="font-medium text-black">
+                {config.paymentsEnabled !== false ? "Active" : "Paused"}
+              </span>
+            </div>
           </div>
         </Card>
 
-        {/* Waitlist Card */}
+        {/* Card 2: Zoom & Paid Capacity */}
         <Card
-          title="Waitlist & Referrals"
-          kicker="Last 7 Days"
-          className="col-span-12 md:col-span-6 xl:col-span-3"
+          kicker="Interactive Zoom Cap"
+          title={`${totalZoomPaid} / 300`}
+          right={
+            canAccessNav(role, "pricing") ? (
+              <button
+                type="button"
+                onClick={() => onNavigate("pricing")}
+                className="cursor-pointer font-switzer text-[12px] font-medium text-[#6408cd] hover:underline"
+              >
+                Seats →
+              </button>
+            ) : null
+          }
         >
-          <p className="font-jost text-[34px] font-medium leading-none">{waitlistedCount}</p>
-          <p className="mt-1 font-space-mono text-[12px] text-black/65">
-            {waitlistConversionPct}% converted · {threeOfThreeCount} hit 3/3 goal
-          </p>
+          <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-black/10">
+            <div
+              className={`h-full rounded-full ${
+                zoomTone === "red"
+                  ? "bg-red-600"
+                  : zoomTone === "amber"
+                    ? "bg-amber-500"
+                    : "bg-emerald-600"
+              }`}
+              style={{ width: `${Math.min(100, Math.round((totalZoomPaid / 300) * 100))}%` }}
+            />
+          </div>
+          <div className="mt-3 flex items-center justify-between font-switzer text-[13px] text-black/70 tabular-nums">
+            <span>
+              Std {stdPaid.length} · Pro {proPaid.length}
+            </span>
+            <span>Free {freeSold}</span>
+          </div>
+        </Card>
 
-          <div className="mt-4 flex h-14 items-end gap-1.5 border-b border-black/10 pb-2">
+        {/* Card 3: Waitlist & Referrals */}
+        <Card
+          kicker="Waitlist & Referrals"
+          title={`${waitlistedCount} Waitlisted`}
+          right={
+            canAccessNav(role, "attendees") ? (
+              <button
+                type="button"
+                onClick={() => onNavigate("attendees")}
+                className="cursor-pointer font-switzer text-[12px] font-medium text-[#6408cd] hover:underline"
+              >
+                Guests →
+              </button>
+            ) : null
+          }
+        >
+          <p className="font-switzer text-[13px] text-black/70 tabular-nums">
+            {waitlistConversionPct}% converted · {threeOfThreeCount} hit 3/3 referrals
+          </p>
+          <div className="mt-3 flex h-8 items-end gap-1">
             {sparkline7.map((cnt, i) => (
-              <div key={i} className="flex flex-1 flex-col items-center gap-1">
-                <div
-                  title={`Day -${6 - i}: ${cnt}`}
-                  style={{ height: `${Math.max(10, Math.round((cnt / maxSpark) * 100))}%` }}
-                  className="w-full bg-[#6408cd]"
-                />
-              </div>
+              <div
+                key={i}
+                title={`Day -${6 - i}: ${cnt}`}
+                style={{ height: `${Math.max(14, Math.round((cnt / maxSpark) * 100))}%` }}
+                className="flex-1 rounded-sm bg-[#6408cd]/80"
+              />
             ))}
           </div>
-          <p className="mt-2 font-space-mono text-[12px] text-black/65">
-            Total referrals logged: <strong>{admin.referralsList.length}</strong>
-          </p>
         </Card>
 
-        {/* Revenue Card (Owner & Finance ONLY; counts-only for Editor/Ops/Support) */}
+        {/* Card 4: Revenue (Owner/Finance) or Passes (Staff) */}
         <Card
-          title={canSeeMoney ? "Revenue Ledger" : "Paid Passes Summary"}
-          kicker={canSeeMoney ? "Owner & Finance" : "Counts Only"}
-          className="col-span-12 md:col-span-6 xl:col-span-3"
+          kicker={canSeeMoney ? "Collected Revenue" : "Paid Passes"}
+          title={canSeeMoney ? naira(revenueStats.gross) : `${totalZoomPaid} Active`}
           right={
             canSeeMoney ? (
-              <div className="flex border border-black/25 text-[11px] font-space-mono">
+              <div className="flex rounded-md border border-black/15 bg-[#f6f6f6] p-0.5 font-switzer text-[11px]">
                 <button
                   type="button"
                   onClick={() => setRevScope("tickets")}
-                  className={`cursor-pointer px-2 py-0.5 ${
-                    revScope === "tickets" ? "bg-black text-[#e2ff51]" : "bg-white text-black"
+                  className={`cursor-pointer rounded px-2 py-0.5 font-medium ${
+                    revScope === "tickets" ? "bg-white text-black shadow-xs" : "text-black/60"
                   }`}
                 >
                   Tickets
@@ -643,8 +623,10 @@ export function DashboardScreen({
                 <button
                   type="button"
                   onClick={() => setRevScope("tickets_sponsors")}
-                  className={`cursor-pointer px-2 py-0.5 ${
-                    revScope === "tickets_sponsors" ? "bg-black text-[#e2ff51]" : "bg-white text-black"
+                  className={`cursor-pointer rounded px-2 py-0.5 font-medium ${
+                    revScope === "tickets_sponsors"
+                      ? "bg-white text-black shadow-xs"
+                      : "text-black/60"
                   }`}
                 >
                   +Sponsors
@@ -654,184 +636,363 @@ export function DashboardScreen({
           }
         >
           {canSeeMoney ? (
-            <>
-              <p className="font-jost text-[30px] font-medium leading-none">
-                {naira(revenueStats.gross)}
-              </p>
-              <p className="mt-1 font-space-mono text-[12px] text-black/65">Gross collected</p>
-              <dl className="mt-3 space-y-1.5 border-t border-black/10 pt-3 font-space-mono text-[12px]">
-                <div className="flex justify-between">
-                  <dt className="text-black/70">
-                    Paystack fees {revenueStats.hasEstimatedFee ? "(est.)" : ""}
-                  </dt>
-                  <dd>-{naira(revenueStats.feesNgn)}</dd>
-                </div>
-                <div className="flex justify-between font-bold text-emerald-900">
-                  <dt>Net settled</dt>
-                  <dd>{naira(revenueStats.net)}</dd>
-                </div>
-                <div className="flex justify-between border-t border-black/10 pt-1.5">
-                  <dt className="text-black/70">Pending checkout</dt>
-                  <dd>{naira(revenueStats.pendingAmount)}</dd>
-                </div>
-                {revScope === "tickets_sponsors" ? (
-                  <div className="flex justify-between text-[#6408cd]">
-                    <dt>Sponsor pledged</dt>
-                    <dd>{naira(revenueStats.sponsorPledged)}</dd>
-                  </div>
-                ) : null}
-              </dl>
-            </>
+            <div className="space-y-1 font-switzer text-[13px] text-black/75 tabular-nums">
+              <div className="flex justify-between">
+                <span>Net settled</span>
+                <span className="font-semibold text-emerald-800">{naira(revenueStats.net)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Pending checkout</span>
+                <span>{naira(revenueStats.pendingAmount)}</span>
+              </div>
+            </div>
           ) : (
-            <div className="space-y-2 font-space-mono text-[12px]">
-              <p className="font-jost text-[30px] font-medium leading-none">{totalZoomPaid}</p>
-              <p className="text-black/65">Paid passes active</p>
-              <div className="border-t border-black/10 pt-2 text-black/75">
-                <p>Standard: {stdPaid.length}</p>
-                <p>Pro: {proPaid.length}</p>
-                <p>Pending holds: {pendingOrders.length}</p>
-                <p className="mt-2 text-[12px] text-black/55">
-                  Monetary amounts restricted to Owner &amp; Finance.
-                </p>
+            <div className="space-y-1 font-switzer text-[13px] text-black/75 tabular-nums">
+              <div className="flex justify-between">
+                <span>Pending holds</span>
+                <span>{pendingOrders.length}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Comp passes</span>
+                <span>{totalCompPasses}</span>
               </div>
             </div>
           )}
         </Card>
       </div>
 
-      {/* Live Mode Panel (Replaces Rows 2–3 when phase === 'live' or Live Mode toggled ON) */}
-      {isLiveMode ? (
-        <div className="space-y-4 border-2 border-[#6408cd] bg-[#f4ebff]/40 p-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <p className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
-                Live Mode Active (375px Ready)
-              </p>
-              <h2 className="font-jost text-[22px] text-black">
-                Stage:{" "}
-                {config.liveSessionN === "break"
-                  ? `BREAK (Back ${config.liveBreakTime})`
-                  : `Session ${config.liveSessionN}`}
-              </h2>
-            </div>
-            <StatusPill tone={zoomTone}>Zoom Live Cap: {totalZoomPaid} / 300</StatusPill>
-          </div>
+      {/* Progressive Disclosure Tab Bar */}
+      <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-black/10 bg-white p-1.5">
+        {(
+          [
+            { key: "overview", label: "Overview & Seats" },
+            { key: "live", label: isLiveMode ? "Live Day (Active)" : "Live Day Controls" },
+            {
+              key: "health",
+              label:
+                healthIssuesCount > 0
+                  ? `Health & Sponsors (${healthIssuesCount} notice${healthIssuesCount === 1 ? "" : "s"})`
+                  : "Health & Sponsors",
+            },
+            { key: "activity", label: "Activity & Audience" },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            onClick={() => setDashTab(tab.key)}
+            className={`cursor-pointer whitespace-nowrap rounded-md px-3.5 py-2 font-space-grotesk text-[13px] font-semibold transition-colors ${
+              dashTab === tab.key
+                ? "bg-[#121212] text-[#e2ff51]"
+                : "text-black/70 hover:bg-black/[0.04] hover:text-black"
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
 
-          {can(role, "kill_switches") ? (
-            <div className="flex flex-wrap gap-1.5">
-              {sessions.map((s) => (
+      {/* TAB 1: OVERVIEW & SEATS */}
+      {dashTab === "overview" && (
+        <div className="grid grid-cols-12 gap-5">
+          {/* Seat Inventory Table */}
+          <Card
+            title="Ticket Inventory"
+            kicker="Sold, Held, and Remaining Capacity"
+            className="col-span-12 lg:col-span-7"
+            right={
+              canAccessNav(role, "pricing") ? (
                 <button
-                  key={s.id}
+                  type="button"
+                  onClick={() => onNavigate("pricing")}
+                  className="cursor-pointer font-switzer text-[13px] font-medium text-[#6408cd] hover:underline"
+                >
+                  Edit Caps & Pricing →
+                </button>
+              ) : null
+            }
+          >
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left font-switzer text-[13px] tabular-nums">
+                <thead>
+                  <tr className="border-b border-black/10 text-black/55">
+                    <th className="py-2 pr-3 font-medium">Tier</th>
+                    <th className="py-2 pr-3 font-medium">Sold</th>
+                    <th className="py-2 pr-3 font-medium">Held</th>
+                    <th className="py-2 pr-3 font-medium">Remaining</th>
+                    <th className="py-2 font-medium">Cap</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr className="border-b border-black/8">
+                    <td className="py-2.5 pr-3 font-medium text-black">Free Live</td>
+                    <td className="py-2.5 pr-3">{freeSold}</td>
+                    <td className="py-2.5 pr-3 text-black/50">0</td>
+                    <td className="py-2.5 pr-3 font-semibold text-[#6408cd]">
+                      {config.freeSeatsRemaining}
+                    </td>
+                    <td className="py-2.5 text-black/70">{freeCap}</td>
+                  </tr>
+                  <tr className="border-b border-black/8">
+                    <td className="py-2.5 pr-3 font-medium text-black">Standard Early Bird</td>
+                    <td className="py-2.5 pr-3">{stdPaid.length}</td>
+                    <td className="py-2.5 pr-3">{stdHeld}</td>
+                    <td className="py-2.5 pr-3 font-semibold text-[#6408cd]">
+                      {config.standardEbRemaining}
+                    </td>
+                    <td className="py-2.5 text-black/70">{stdCap}</td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 pr-3 font-medium text-black">Pro Early Bird</td>
+                    <td className="py-2.5 pr-3">{proPaid.length}</td>
+                    <td className="py-2.5 pr-3">{proHeld}</td>
+                    <td className="py-2.5 pr-3 font-semibold text-[#6408cd]">
+                      {config.proEbRemaining}
+                    </td>
+                    <td className="py-2.5 text-black/70">{proCap}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div className="mt-4 flex flex-wrap gap-4 border-t border-black/8 pt-3 font-switzer text-[13px] text-black/65 tabular-nums">
+              <span>
+                Regular sold: <strong className="text-black">Std {stdRegularSold}</strong> ·{" "}
+                <strong className="text-black">Pro {proRegularSold}</strong>
+              </span>
+              <span>
+                Comp passes: <strong className="text-black">{totalCompPasses}</strong>
+                {totalCompPasses > 0
+                  ? ` (${Object.entries(compByType)
+                      .map(([k, v]) => `${k}: ${v}`)
+                      .join(", ")})`
+                  : ""}
+              </span>
+              <span>
+                Refunded: <strong className="text-black">{refundedCount}</strong>
+              </span>
+            </div>
+          </Card>
+
+          {/* Action Queue & Quick Shortcuts */}
+          <Card
+            title="Action Queue"
+            kicker="Priority Items & Common Shortcuts"
+            className="col-span-12 lg:col-span-5"
+          >
+            {needsAttentionItems.length === 0 ? (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3.5">
+                <p className="font-space-grotesk text-[14px] font-semibold text-emerald-900">
+                  All clear
+                </p>
+                <p className="mt-0.5 font-switzer text-[13px] text-emerald-800/80">
+                  No flagged orders, pending refunds, or missing speaker checklists.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {needsAttentionItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className={`flex items-center justify-between gap-3 rounded-lg border p-3 ${
+                      item.severity === "red"
+                        ? "border-red-200 bg-red-50/80"
+                        : "border-amber-200 bg-amber-50/80"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="font-space-grotesk text-[13px] font-semibold text-black">
+                        {item.title}
+                      </p>
+                      <p className="mt-0.5 font-switzer text-[12px] text-black/70">{item.detail}</p>
+                    </div>
+                    {canAccessNav(role, item.target) ? (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate(item.target)}
+                        className="cursor-pointer shrink-0 font-switzer text-[12px] font-semibold text-[#6408cd] hover:underline"
+                      >
+                        Fix →
+                      </button>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="mt-4 border-t border-black/8 pt-4">
+              <p className="mb-2.5 font-switzer text-[12px] font-medium text-black/55">
+                Jump to common tasks
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {(
+                  [
+                    { key: "programme", label: "Edit Programme" },
+                    { key: "attendees", label: "Find Attendee" },
+                    { key: "orders", label: "Review Orders" },
+                    { key: "links", label: "Access Links" },
+                  ] as const
+                )
+                  .filter((shortcut) => canAccessNav(role, shortcut.key))
+                  .map((shortcut) => (
+                    <button
+                      key={shortcut.key}
+                      type="button"
+                      onClick={() => onNavigate(shortcut.key)}
+                      className="cursor-pointer rounded-md border border-black/10 bg-[#fafafa] px-3 py-2 text-left font-space-grotesk text-[13px] font-medium text-black transition-colors hover:border-[#6408cd]/40 hover:bg-[#f4ebff]/40"
+                    >
+                      {shortcut.label} →
+                    </button>
+                  ))}
+              </div>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* TAB 2: LIVE DAY CONTROLS */}
+      {dashTab === "live" && (
+        <div className="space-y-5">
+          <Card
+            title={
+              config.liveSessionN === "break"
+                ? `Stage on Break (Back ${config.liveBreakTime})`
+                : `Stage: Session ${config.liveSessionN}`
+            }
+            kicker="Live Stage Control & Quick Safeguards"
+            right={<StatusPill tone={zoomTone}>Zoom Cap: {totalZoomPaid} / 300</StatusPill>}
+          >
+            {can(role, "kill_switches") ? (
+              <div className="flex flex-wrap gap-2">
+                {sessions.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() =>
+                      admin.updateSummitConfigAudited(
+                        { liveSessionN: s.n },
+                        "set_live_session",
+                        `Switched live stage to Session ${s.n}`,
+                      )
+                    }
+                    className={`cursor-pointer rounded-md px-3.5 py-2 font-space-grotesk text-[13px] font-semibold transition-colors ${
+                      config.liveSessionN === s.n
+                        ? "bg-[#6408cd] text-white"
+                        : "border border-black/15 bg-white text-black hover:bg-black/5"
+                    }`}
+                  >
+                    Session {s.n}
+                  </button>
+                ))}
+                <button
                   type="button"
                   onClick={() =>
                     admin.updateSummitConfigAudited(
-                      { liveSessionN: s.n },
-                      "set_live_session",
-                      `Switched live stage to Session ${s.n}`,
+                      { liveSessionN: "break", liveBreakTime: config.liveBreakTime || "13:30 WAT" },
+                      "set_live_break",
+                      "Switched stage to Break",
                     )
                   }
-                  className={`cursor-pointer px-3 py-2 font-space-mono text-[12px] font-bold uppercase ${
-                    config.liveSessionN === s.n
-                      ? "bg-[#6408cd] text-white"
-                      : "border border-black/30 bg-white text-black hover:bg-black hover:text-white"
+                  className={`cursor-pointer rounded-md px-3.5 py-2 font-space-grotesk text-[13px] font-semibold transition-colors ${
+                    config.liveSessionN === "break"
+                      ? "bg-amber-600 text-white"
+                      : "border border-black/15 bg-white text-black hover:bg-amber-50"
                   }`}
                 >
-                  S{s.n}
+                  Break
                 </button>
-              ))}
+              </div>
+            ) : null}
+
+            <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+              {safeExternalUrl(vaultStandard.zoomJoinUrl) ? (
+                <a
+                  href={safeExternalUrl(vaultStandard.zoomJoinUrl) || undefined}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex min-h-[44px] items-center justify-center rounded-md border border-black/15 bg-white px-3 text-center font-space-grotesk text-[13px] font-semibold text-black hover:bg-[#e2ff51]"
+                >
+                  Zoom Room ↗
+                </a>
+              ) : (
+                <span className="flex min-h-[44px] items-center justify-center rounded-md border border-black/10 bg-black/[0.02] px-3 text-center font-space-grotesk text-[13px] text-black/45">
+                  Zoom Unset
+                </span>
+              )}
+              {safeExternalUrl(vaultFree.youtubeStreamUrl) ? (
+                <a
+                  href={safeExternalUrl(vaultFree.youtubeStreamUrl) || undefined}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex min-h-[44px] items-center justify-center rounded-md border border-black/15 bg-white px-3 text-center font-space-grotesk text-[13px] font-semibold text-black hover:bg-[#e2ff51]"
+                >
+                  YouTube ↗
+                </a>
+              ) : (
+                <span className="flex min-h-[44px] items-center justify-center rounded-md border border-black/10 bg-black/[0.02] px-3 text-center font-space-grotesk text-[13px] text-black/45">
+                  YouTube Unset
+                </span>
+              )}
               <button
                 type="button"
-                onClick={() =>
-                  admin.updateSummitConfigAudited(
-                    { liveSessionN: "break", liveBreakTime: config.liveBreakTime || "13:30 WAT" },
-                    "set_live_break",
-                    "Switched stage to Break",
-                  )
-                }
-                className={`cursor-pointer px-3 py-2 font-space-mono text-[12px] font-bold uppercase ${
-                  config.liveSessionN === "break"
-                    ? "bg-amber-600 text-white"
-                    : "border border-black/30 bg-white text-black hover:bg-amber-100"
-                }`}
+                onClick={() => onNavigate("links")}
+                className={`${ADMIN_BTN_PRIMARY} min-h-[44px]`}
               >
-                Break
+                Rotate Link
               </button>
+              {can(role, "kill_switches") ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onRequestConfirm({
+                        level: 2,
+                        title: config.maintenance
+                          ? "Disable Maintenance Mode?"
+                          : "Enable Maintenance Mode?",
+                        summary: config.maintenance
+                          ? "Restores public storefront immediately."
+                          : "Hides public landing page behind maintenance screen.",
+                        requireReason: !config.maintenance,
+                        minReasonLength: 10,
+                        onConfirm: async (reason) => {
+                          await admin.toggleFlagServer("maintenance", !config.maintenance, reason);
+                        },
+                      })
+                    }
+                    className={config.maintenance ? ADMIN_BTN_DANGER : ADMIN_BTN_OUTLINE}
+                  >
+                    {config.maintenance ? "Maintenance: ON" : "Maintenance: OFF"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onRequestConfirm({
+                        level: 2,
+                        title:
+                          config.paymentsEnabled === false ? "Resume Payments?" : "Pause Payments?",
+                        summary: "Pauses or resumes Paystack checkout server-side.",
+                        requireReason: config.paymentsEnabled !== false,
+                        minReasonLength: 10,
+                        onConfirm: async (reason) => {
+                          await admin.toggleFlagServer(
+                            "paymentsEnabled",
+                            !(config.paymentsEnabled !== false),
+                            reason,
+                          );
+                        },
+                      })
+                    }
+                    className={config.paymentsEnabled === false ? ADMIN_BTN_DANGER : ADMIN_BTN_OUTLINE}
+                  >
+                    {config.paymentsEnabled === false ? "Payments: PAUSED" : "Payments: ON"}
+                  </button>
+                </>
+              ) : null}
             </div>
-          ) : null}
+          </Card>
 
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
-            <a
-              href={vaultStandard.zoomJoinUrl || "#"}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex min-h-[48px] items-center justify-center border border-black bg-white px-3 text-center font-space-grotesk text-[13px] font-bold uppercase text-black hover:bg-[#e2ff51]"
-            >
-              Zoom Room ↗
-            </a>
-            <a
-              href={vaultFree.youtubeStreamUrl || "#"}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex min-h-[48px] items-center justify-center border border-black bg-white px-3 text-center font-space-grotesk text-[13px] font-bold uppercase text-black hover:bg-[#e2ff51]"
-            >
-              YouTube ↗
-            </a>
-            <button
-              type="button"
-              onClick={() => onNavigate("links")}
-              className="min-h-[48px] cursor-pointer border border-black bg-[#121212] px-3 font-space-grotesk text-[13px] font-bold uppercase text-[#e2ff51] hover:bg-[#6408cd] hover:text-white"
-            >
-              Rotate Link
-            </button>
-            {can(role, "kill_switches") ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onRequestConfirm({
-                      level: 2,
-                      title: config.maintenance ? "Disable Maintenance Mode?" : "Enable Maintenance Mode?",
-                      summary: config.maintenance
-                        ? "Restores public storefront immediately."
-                        : "Hides public landing page behind maintenance screen.",
-                      requireReason: !config.maintenance,
-                      minReasonLength: 10,
-                      onConfirm: async (reason) => {
-                        await admin.toggleFlagServer("maintenance", !config.maintenance, reason);
-                      },
-                    })
-                  }
-                  className={config.maintenance ? ADMIN_BTN_DANGER : ADMIN_BTN_OUTLINE}
-                >
-                  {config.maintenance ? "Maintenance: ON" : "Maintenance: OFF"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onRequestConfirm({
-                      level: 2,
-                      title: config.paymentsEnabled === false ? "Resume Payments?" : "Pause Payments?",
-                      summary: "Pauses or resumes Paystack checkout server-side.",
-                      requireReason: config.paymentsEnabled !== false,
-                      minReasonLength: 10,
-                      onConfirm: async (reason) => {
-                        await admin.toggleFlagServer(
-                          "paymentsEnabled",
-                          !(config.paymentsEnabled !== false),
-                          reason,
-                        );
-                      },
-                    })
-                  }
-                  className={config.paymentsEnabled === false ? ADMIN_BTN_DANGER : ADMIN_BTN_OUTLINE}
-                >
-                  {config.paymentsEnabled === false ? "Payments: PAUSED" : "Payments: ON"}
-                </button>
-              </>
-            ) : null}
-          </div>
-
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid gap-5 lg:grid-cols-2">
             <Card title="Quick Attendee Lookup" kicker="Instant Access Resend">
               <input
                 type="search"
@@ -841,10 +1002,15 @@ export function DashboardScreen({
                 className={ADMIN_INPUT}
               />
               <div className="mt-3 space-y-2">
+                {quickMatch.length === 0 && quickEmail.trim() ? (
+                  <p className="font-switzer text-[13px] text-black/55">
+                    No matching attendee found.
+                  </p>
+                ) : null}
                 {quickMatch.map((att) => (
                   <div
                     key={att.uid}
-                    className="flex flex-wrap items-center justify-between gap-2 border border-black/15 bg-[#f8f8f8] p-2.5"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-black/10 bg-[#fafafa] p-3"
                   >
                     <div className="min-w-0">
                       <p className="truncate font-space-mono text-[12px] font-bold text-black">
@@ -859,7 +1025,7 @@ export function DashboardScreen({
                         type="button"
                         disabled={resendingUid === att.uid}
                         onClick={() => void quickResendAccess(att.uid, att.email, att.status)}
-                        className="cursor-pointer bg-[#121212] px-2.5 py-1.5 font-space-mono text-[12px] font-bold uppercase text-[#e2ff51] hover:bg-[#6408cd] hover:text-white"
+                        className={ADMIN_BTN_PRIMARY}
                       >
                         {resendingUid === att.uid ? "Sending…" : "Resend Access"}
                       </button>
@@ -869,14 +1035,14 @@ export function DashboardScreen({
               </div>
             </Card>
 
-            <Card title="Live Runbook" kicker="Emergency Checklist">
+            <Card title="Live Runbook" kicker="Day-of Checklist">
               <div className="space-y-2">
                 {DEFAULT_RUNBOOK_STEPS.map((step) => {
                   const checked = Boolean(admin.runbookChecks[step.id]);
                   return (
                     <label
                       key={step.id}
-                      className="flex cursor-pointer items-start gap-2.5 border border-black/15 p-2 hover:bg-[#f8f8f8]"
+                      className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-black/10 p-2.5 hover:bg-black/[0.02]"
                     >
                       <input
                         type="checkbox"
@@ -899,52 +1065,94 @@ export function DashboardScreen({
             </Card>
           </div>
         </div>
-      ) : (
-        /* Normal Row 2: Sponsor Pipeline (4) + Health 9-Checks (4) + Needs Attention (4) */
-        <div className="grid grid-cols-12 gap-4">
-          {/* Sponsor Pipeline */}
+      )}
+
+      {/* TAB 3: HEALTH & SPONSORS */}
+      {dashTab === "health" && (
+        <div className="grid grid-cols-12 gap-5">
+          <Card
+            title="System Health"
+            kicker="9 Operational Checks"
+            className="col-span-12 lg:col-span-7"
+            right={isHealthStale ? <StatusPill tone="amber">Health data stale</StatusPill> : null}
+          >
+            <div className="divide-y divide-black/8">
+              {healthChecks.map((hc) => (
+                <div key={hc.label} className="flex items-center justify-between gap-3 py-2.5">
+                  <div className="min-w-0">
+                    <p className="truncate font-space-grotesk text-[14px] font-medium text-black">
+                      {hc.label}
+                    </p>
+                    <p className="truncate font-switzer text-[12px] text-black/60">{hc.value}</p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2.5">
+                    <StatusPill tone={hc.status}>
+                      {hc.status === "green"
+                        ? "Ready"
+                        : hc.status === "amber"
+                          ? "Check"
+                          : "Action needed"}
+                    </StatusPill>
+                    {hc.status !== "green" && hc.fixTarget && canAccessNav(role, hc.fixTarget) ? (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate(hc.fixTarget!)}
+                        className="cursor-pointer font-switzer text-[12px] font-medium text-[#6408cd] hover:underline"
+                      >
+                        Fix →
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Card>
+
           <Card
             title="Sponsor Pipeline"
-            kicker="6 Session Partners"
-            className="col-span-12 lg:col-span-4"
+            kicker="6 Founding Session Partners"
+            className="col-span-12 lg:col-span-5"
             right={
               canAccessNav(role, "sponsors") ? (
                 <button
                   type="button"
                   onClick={() => onNavigate("sponsors")}
-                  className="cursor-pointer font-space-mono text-[12px] uppercase text-[#6408cd] underline"
+                  className="cursor-pointer font-switzer text-[13px] font-medium text-[#6408cd] hover:underline"
                 >
-                  Open →
+                  Open Pipeline →
                 </button>
               ) : null
             }
           >
-            <p className="font-jost text-[30px] font-medium leading-none">
+            <p className="font-jost text-[28px] font-medium leading-none tabular-nums">
               {sponsorPaidOrSigned} / 6{" "}
-              <span className="text-[15px] text-black/60">confirmed</span>
+              <span className="font-switzer text-[14px] font-normal text-black/60">confirmed</span>
             </p>
             {canSeeMoney ? (
-              <p className="mt-1 font-space-mono text-[12px] text-[#6408cd]">
-                Pledged: {naira(revenueStats.sponsorPledged)} · Paid: {naira(revenueStats.sponsorCollected)}
+              <p className="mt-1.5 font-switzer text-[13px] text-[#6408cd] tabular-nums">
+                Pledged: {naira(revenueStats.sponsorPledged)} · Collected:{" "}
+                {naira(revenueStats.sponsorCollected)}
               </p>
             ) : null}
 
-            <div className="mt-3 grid grid-cols-3 gap-1.5 border-t border-black/10 pt-3 font-space-mono text-[12px]">
-              {(["prospect", "contacted", "call_booked", "proposal_sent", "signed", "paid"] as const).map(
-                (stg) => (
-                  <div key={stg} className="bg-[#f6f6f6] p-1.5">
-                    <span className="block truncate text-[12px] uppercase text-black/60">
-                      {stg.replace("_", " ")}
-                    </span>
-                    <strong>{sponsors.filter((s) => s.stage === stg).length}</strong>
-                  </div>
-                ),
-              )}
+            <div className="mt-4 grid grid-cols-3 gap-2 border-t border-black/8 pt-4 font-switzer text-[12px] tabular-nums">
+              {(
+                ["prospect", "contacted", "call_booked", "proposal_sent", "signed", "paid"] as const
+              ).map((stg) => (
+                <div key={stg} className="rounded-md bg-[#f6f6f6] px-2.5 py-2">
+                  <span className="block truncate capitalize text-black/60">
+                    {stg.replace("_", " ")}
+                  </span>
+                  <strong className="text-[14px] text-black">
+                    {sponsors.filter((s) => s.stage === stg).length}
+                  </strong>
+                </div>
+              ))}
             </div>
 
             {dueSponsorActions.length > 0 ? (
-              <div className="mt-3 space-y-1.5 border-t border-black/10 pt-2">
-                <p className="font-space-mono text-[12px] uppercase text-black/60">Next Actions</p>
+              <div className="mt-4 space-y-1.5 border-t border-black/8 pt-3">
+                <p className="font-switzer text-[12px] font-medium text-black/55">Next actions</p>
                 {dueSponsorActions.map((s) => (
                   <p key={s.id} className="font-switzer text-[13px] text-black/80">
                     <strong>{s.company}:</strong> {s.nextAction}{" "}
@@ -954,189 +1162,123 @@ export function DashboardScreen({
               </div>
             ) : null}
           </Card>
-
-          {/* Health (9 checks) */}
-          <Card
-            title="System Health"
-            kicker="9 Diagnostics"
-            className="col-span-12 lg:col-span-4"
-            right={isHealthStale ? <StatusPill tone="amber">HEALTH DATA STALE</StatusPill> : null}
-          >
-            <div className="space-y-2">
-              {healthChecks.map((hc) => (
-                <div
-                  key={hc.label}
-                  className="flex items-center justify-between gap-2 border border-black/10 px-2.5 py-1.5"
-                >
-                  <div className="min-w-0">
-                    <p className="truncate font-space-grotesk text-[13px] font-bold text-black">
-                      {hc.label}
-                    </p>
-                    <p className="truncate font-space-mono text-[12px] text-black/65">{hc.value}</p>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <StatusPill tone={hc.status}>{hc.status.toUpperCase()}</StatusPill>
-                    {hc.status !== "green" && hc.fixTarget && canAccessNav(role, hc.fixTarget) ? (
-                      <button
-                        type="button"
-                        onClick={() => onNavigate(hc.fixTarget!)}
-                        className="cursor-pointer font-space-mono text-[12px] text-[#6408cd] underline"
-                      >
-                        Fix
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </Card>
-
-          {/* Needs Attention Queue */}
-          <Card title="Needs Attention" kicker="Priority Queue" className="col-span-12 lg:col-span-4">
-            {needsAttentionItems.length === 0 ? (
-              <p className="py-6 text-center font-switzer text-[14px] text-black/65">
-                No urgent issues right now.
-              </p>
-            ) : (
-              <div className="space-y-2.5">
-                {needsAttentionItems.map((item) => (
-                  <div
-                    key={item.id}
-                    className={`border p-3 ${
-                      item.severity === "red"
-                        ? "border-red-600 bg-red-50"
-                        : "border-amber-600 bg-amber-50"
-                    }`}
-                  >
-                    <p className="font-space-grotesk text-[14px] font-bold text-black">
-                      {item.title}
-                    </p>
-                    <p className="mt-0.5 font-switzer text-[13px] text-black/80">{item.detail}</p>
-                    {canAccessNav(role, item.target) ? (
-                      <button
-                        type="button"
-                        onClick={() => onNavigate(item.target)}
-                        className="mt-1.5 cursor-pointer font-space-mono text-[12px] font-bold uppercase text-[#6408cd] underline"
-                      >
-                        Resolve →
-                      </button>
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            )}
-          </Card>
         </div>
       )}
 
-      {/* Row 3: Activity Feed (8) + Breakdown (4) */}
-      <div className="grid grid-cols-12 gap-4">
-        <Card
-          title="Recent Admin Activity"
-          kicker="Last 20 Audit Writes"
-          className="col-span-12 lg:col-span-8"
-          right={
-            can(role, "audit_own") ? (
-              <button
-                type="button"
-                onClick={() => onNavigate("audit")}
-                className="cursor-pointer font-space-mono text-[12px] uppercase text-[#6408cd] underline"
-              >
-                Full Audit Log →
-              </button>
-            ) : null
-          }
-        >
-          {auditLogs.length === 0 ? (
-            <p className="font-switzer text-[14px] text-black/65">
-              No audit events recorded yet. Actions taken in this console appear here immediately.
-            </p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left font-space-mono text-[12px]">
-                <thead>
-                  <tr className="border-b border-black/20 text-black/65">
-                    <th className="py-2 pr-3">When</th>
-                    <th className="py-2 pr-3">Actor</th>
-                    <th className="py-2 pr-3">Action</th>
-                    <th className="py-2 pr-3">Reason</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {auditLogs.slice(0, 20).map((log) => (
-                    <tr key={log.id} className="border-b border-black/10">
-                      <td className="py-2 pr-3 whitespace-nowrap text-black/70">
-                        {formatWatTimestamp(log.createdAt)}
-                      </td>
-                      <td className="py-2 pr-3">{log.actorEmail}</td>
-                      <td className="py-2 pr-3 font-bold text-[#6408cd]">{log.action}</td>
-                      <td className="py-2 pr-3 font-switzer text-[13px]">{log.reason}</td>
+      {/* TAB 4: ACTIVITY & AUDIENCE */}
+      {dashTab === "activity" && (
+        <div className="grid grid-cols-12 gap-5">
+          <Card
+            title="Recent Admin Activity"
+            kicker="Last 20 Changes"
+            className="col-span-12 lg:col-span-8"
+            right={
+              can(role, "audit_own") ? (
+                <button
+                  type="button"
+                  onClick={() => onNavigate("audit")}
+                  className="cursor-pointer font-switzer text-[13px] font-medium text-[#6408cd] hover:underline"
+                >
+                  Full Audit Log →
+                </button>
+              ) : null
+            }
+          >
+            {auditLogs.length === 0 ? (
+              <p className="font-switzer text-[14px] text-black/60">
+                No audit events recorded yet. Changes made in this console appear here automatically.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left font-switzer text-[13px]">
+                  <thead>
+                    <tr className="border-b border-black/10 text-black/55">
+                      <th className="py-2 pr-3 font-medium">When</th>
+                      <th className="py-2 pr-3 font-medium">Actor</th>
+                      <th className="py-2 pr-3 font-medium">Action</th>
+                      <th className="py-2 pr-3 font-medium">Reason</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
+                  </thead>
+                  <tbody>
+                    {auditLogs.slice(0, 20).map((log) => (
+                      <tr key={log.id} className="border-b border-black/8 last:border-b-0">
+                        <td className="py-2.5 pr-3 whitespace-nowrap text-black/60 tabular-nums">
+                          {formatWatTimestamp(log.createdAt)}
+                        </td>
+                        <td className="py-2.5 pr-3">{log.actorEmail}</td>
+                        <td className="py-2.5 pr-3 font-medium text-[#6408cd]">{log.action}</td>
+                        <td className="py-2.5 pr-3 text-black/75">{log.reason}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
 
-        <Card title="Audience & Referrers" kicker="Breakdown" className="col-span-12 lg:col-span-4">
-          <div className="space-y-4">
-            <div>
-              <p className="font-space-mono text-[12px] font-bold uppercase text-black/65">
-                Top Cities / Countries
-              </p>
-              <div className="mt-1.5 space-y-1 font-space-mono text-[12px]">
-                {topCountries.length === 0 ? (
-                  <p className="text-black/55">No data yet</p>
-                ) : (
-                  topCountries.map(([c, n]) => (
-                    <div key={c} className="flex justify-between">
-                      <span className="truncate">{c}</span>
-                      <strong>{n}</strong>
-                    </div>
-                  ))
-                )}
+          <Card
+            title="Audience & Referrers"
+            kicker="Top Segments"
+            className="col-span-12 lg:col-span-4"
+          >
+            <div className="space-y-4">
+              <div>
+                <p className="font-switzer text-[12px] font-semibold text-black/55">
+                  Top Cities / Countries
+                </p>
+                <div className="mt-1.5 space-y-1 font-switzer text-[13px] tabular-nums">
+                  {topCountries.length === 0 ? (
+                    <p className="text-black/55">No data yet</p>
+                  ) : (
+                    topCountries.map(([c, n]) => (
+                      <div key={c} className="flex justify-between">
+                        <span className="truncate">{c}</span>
+                        <strong>{n}</strong>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div className="border-t border-black/8 pt-3">
+                <p className="font-switzer text-[12px] font-semibold text-black/55">
+                  Top Disciplines
+                </p>
+                <div className="mt-1.5 space-y-1 font-switzer text-[13px] tabular-nums">
+                  {topDisciplines.length === 0 ? (
+                    <p className="text-black/55">No data yet</p>
+                  ) : (
+                    topDisciplines.map(([d, n]) => (
+                      <div key={d} className="flex justify-between">
+                        <span className="truncate">{d}</span>
+                        <strong>{n}</strong>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div className="border-t border-black/8 pt-3">
+                <p className="font-switzer text-[12px] font-semibold text-black/55">
+                  Top Referrers
+                </p>
+                <div className="mt-1.5 space-y-1 font-switzer text-[13px] tabular-nums">
+                  {topReferrers.length === 0 ? (
+                    <p className="text-black/55">No referrals yet</p>
+                  ) : (
+                    topReferrers.map((r) => (
+                      <div key={r.uid} className="flex justify-between">
+                        <span className="truncate">{maskEmail(r.email)}</span>
+                        <strong className="text-[#6408cd]">{r.count}</strong>
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
             </div>
-
-            <div className="border-t border-black/10 pt-3">
-              <p className="font-space-mono text-[12px] font-bold uppercase text-black/65">
-                Top Disciplines
-              </p>
-              <div className="mt-1.5 space-y-1 font-space-mono text-[12px]">
-                {topDisciplines.length === 0 ? (
-                  <p className="text-black/55">No data yet</p>
-                ) : (
-                  topDisciplines.map(([d, n]) => (
-                    <div key={d} className="flex justify-between">
-                      <span className="truncate">{d}</span>
-                      <strong>{n}</strong>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-
-            <div className="border-t border-black/10 pt-3">
-              <p className="font-space-mono text-[12px] font-bold uppercase text-black/65">
-                Top Referrers
-              </p>
-              <div className="mt-1.5 space-y-1 font-space-mono text-[12px]">
-                {topReferrers.length === 0 ? (
-                  <p className="text-black/55">No referrals yet</p>
-                ) : (
-                  topReferrers.map((r) => (
-                    <div key={r.uid} className="flex justify-between">
-                      <span className="truncate">{maskEmail(r.email)}</span>
-                      <strong className="text-[#6408cd]">{r.count}</strong>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          </div>
-        </Card>
-      </div>
+          </Card>
+        </div>
+      )}
     </div>
   );
 }

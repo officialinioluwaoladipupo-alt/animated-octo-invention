@@ -22,6 +22,8 @@ import {
   Card,
   SectionHeader,
   StatusPill,
+  SummaryStrip,
+  TabBar,
   type ConfirmSpec,
 } from "../components/AdminUi";
 
@@ -55,6 +57,7 @@ export function LinksVaultScreen({
   const [simPhase, setSimPhase] = useState<string>(config.phase);
   const [simResult, setSimResult] = useState<VaultTestSimulationResult | null>(null);
   const [checkingLinks, setCheckingLinks] = useState(false);
+  const [linkCat, setLinkCat] = useState<"all" | "live" | "replays" | "vault">("all");
 
   // Sync incoming Firestore vault data into editable state cleanly
   useEffect(() => {
@@ -160,12 +163,35 @@ export function LinksVaultScreen({
     return Boolean(u) && !/^https:\/\//i.test(u);
   });
 
+  const filteredLinkDefs = useMemo(() => {
+    if (linkCat === "live") {
+      return DEFAULT_VAULT_LINK_DEFS.filter(
+        (d) => d.key.startsWith("youtube_") || d.key.startsWith("zoom_"),
+      );
+    }
+    if (linkCat === "replays") {
+      return DEFAULT_VAULT_LINK_DEFS.filter(
+        (d) => d.key.startsWith("replay_") || d.key === "build_day_replay",
+      );
+    }
+    if (linkCat === "vault") {
+      return DEFAULT_VAULT_LINK_DEFS.filter(
+        (d) =>
+          !d.key.startsWith("youtube_") &&
+          !d.key.startsWith("zoom_") &&
+          !d.key.startsWith("replay_") &&
+          d.key !== "build_day_replay",
+      );
+    }
+    return DEFAULT_VAULT_LINK_DEFS;
+  }, [linkCat]);
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <SectionHeader
-        kicker="Screen 9 // Access Vault"
-        title="Links Vault & Entitlement Proof"
-        subtitle="HTTPS-only links across Free, Standard & Pro tiers. Passcodes stay masked and redacted in audit diffs."
+        kicker="Comms & Settings · Access Links"
+        title="Access Links & Entitlements"
+        subtitle="HTTPS-only room, replay, and vault links with tier simulation and audited passcode reveal."
         actions={
           <div className="flex flex-wrap gap-2">
             <button
@@ -196,13 +222,13 @@ export function LinksVaultScreen({
       />
 
       {/* Readiness & 24h Test Guard Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border border-[#383838] bg-white p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-black/10 bg-white p-4">
         <div className="flex flex-wrap items-center gap-2">
           <StatusPill tone={lastTestFresh ? "green" : "amber"}>
             {lastTestFresh ? "Links tested < 24h ✓" : "Test as tier required before Go Live"}
           </StatusPill>
           {config.lastLinksTestAt ? (
-            <span className="font-space-mono text-[12px] text-black/70">
+            <span className="font-space-mono text-[12px] text-black/65">
               Last test: {formatWatTimestamp(config.lastLinksTestAt)} ({config.lastLinksTestSummary || ""})
             </span>
           ) : null}
@@ -212,7 +238,7 @@ export function LinksVaultScreen({
             value={simPhase}
             onChange={(e) => setSimPhase(e.target.value)}
             aria-label="Simulation phase"
-            className="border border-[#383838] bg-[#f8f8f8] px-2.5 py-1.5 font-space-mono text-[12px]"
+            className="rounded-md border border-black/15 bg-[#f8f8f8] px-2.5 py-1.5 font-space-mono text-[12px]"
           >
             <option value="waitlist">Phase: Waitlist</option>
             <option value="open">Phase: Open</option>
@@ -247,7 +273,7 @@ export function LinksVaultScreen({
             {simResult.notes.map((n, i) => (
               <span
                 key={i}
-                className="border border-black/20 bg-[#f6f6f6] px-2.5 py-1 font-space-mono text-[12px]"
+                className="rounded-md border border-black/10 bg-[#fafafa] px-2.5 py-1 font-space-mono text-[12px]"
               >
                 {n}
               </span>
@@ -255,7 +281,7 @@ export function LinksVaultScreen({
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {simResult.tiers.map((t) => (
-              <div key={t.tier} className="border border-black/20 bg-[#fafafa] p-3">
+              <div key={t.tier} className="rounded-lg border border-black/10 bg-[#fafafa] p-3">
                 <p className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
                   {t.tier} ({t.allowedKeys.length} active)
                 </p>
@@ -276,13 +302,18 @@ export function LinksVaultScreen({
         </Card>
       ) : null}
 
-      {/* Zoom Passcode + Rotation Control */}
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card title="Zoom Passcode & Live Stream Note" kicker="Audited Reveal">
+      {/* Zoom Passcode & Rotation Broadcast (Collapsible) */}
+      <Card
+        title="Passcode, Stream Notes & Link Rotation"
+        kicker={vaultStandard.zoomPasscode ? "Zoom Passcode Set" : "No Passcode Set"}
+        collapsible
+        defaultOpen={false}
+      >
+        <div className="grid gap-4 lg:grid-cols-2">
           <div className="space-y-3">
             <div>
-              <label className="mb-1 block font-space-mono text-[12px] font-bold uppercase">
-                Zoom Meeting Passcode (Masked in audit diffs as [changed])
+              <label className="mb-1 block font-space-mono text-[11px] font-bold uppercase">
+                Zoom Meeting Passcode (Masked in audit diffs)
               </label>
               <div className="flex flex-wrap gap-2">
                 <input
@@ -304,7 +335,7 @@ export function LinksVaultScreen({
             </div>
 
             <div>
-              <label className="mb-1 block font-space-mono text-[12px] font-bold uppercase">
+              <label className="mb-1 block font-space-mono text-[11px] font-bold uppercase">
                 Free Stream Note
               </label>
               <input
@@ -315,13 +346,11 @@ export function LinksVaultScreen({
               />
             </div>
           </div>
-        </Card>
 
-        <Card title="Rotate & Schedule Notes" kicker="Link Rotation Broadcast">
           <div className="space-y-3">
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block font-space-mono text-[12px] font-bold uppercase">
+                <label className="mb-1 block font-space-mono text-[11px] font-bold uppercase">
                   Roundtable Schedule (Pro)
                 </label>
                 <input
@@ -332,7 +361,7 @@ export function LinksVaultScreen({
                 />
               </div>
               <div>
-                <label className="mb-1 block font-space-mono text-[12px] font-bold uppercase">
+                <label className="mb-1 block font-space-mono text-[11px] font-bold uppercase">
                   Certificate Vault Note
                 </label>
                 <input
@@ -344,7 +373,7 @@ export function LinksVaultScreen({
               </div>
             </div>
 
-            <label className="flex cursor-pointer items-start gap-2.5 border border-amber-700/40 bg-amber-50 p-3">
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50/70 p-3">
               <input
                 type="checkbox"
                 checked={notifyPaidOnRotate}
@@ -357,29 +386,38 @@ export function LinksVaultScreen({
               </span>
             </label>
           </div>
-        </Card>
-      </div>
+        </div>
+      </Card>
 
       {hasInvalidHttpUrl ? (
-        <div className="border-2 border-red-700 bg-red-50 p-3 font-space-mono text-[12px] font-bold text-red-900">
+        <div className="rounded-lg border border-red-300 bg-red-50 p-3 font-space-mono text-[12px] font-bold text-red-900">
           BLOCKED: One or more non-empty URLs do not start with https://.
         </div>
       ) : null}
 
-      {/* Canonical 18-Row Access Links Table */}
+      <TabBar<typeof linkCat>
+        active={linkCat}
+        onChange={setLinkCat}
+        tabs={[
+          { id: "all", label: "All Links", count: DEFAULT_VAULT_LINK_DEFS.length },
+          { id: "live", label: "Live Rooms", count: 5 },
+          { id: "replays", label: "Replays", count: 7 },
+          { id: "vault", label: "Vault & Certs", count: 6 },
+        ]}
+      />
+
       <Card
-        title="All Access & Vault Links (18 Canonical Keys)"
+        title={`Access & Vault Links (${filteredLinkDefs.length})`}
         kicker="Server-Enforced Phase & Tier Visibility"
       >
-        <p className="mb-3 font-switzer text-[13px] text-black/70">
-          Links marked <strong>visibleFrom: live</strong> are never returned before Live phase, even to
-          paid users. Zoom and YouTube block automated bots, so Bulk Check results are advisory.
+        <p className="mb-3 font-switzer text-[13px] text-black/65">
+          Links marked <strong>Live</strong> stay hidden before Live phase even for paid users.
         </p>
 
         <div className="overflow-x-auto">
           <table className="w-full min-w-[820px] border-collapse text-left">
             <thead>
-              <tr className="border-b-2 border-black bg-[#f6f6f6] font-space-mono text-[11px] uppercase text-black/70">
+              <tr className="border-b border-black/15 bg-[#fafafa] font-space-mono text-[11px] uppercase text-black/70">
                 <th className="p-2.5">Key &amp; Resource</th>
                 <th className="p-2.5">HTTPS URL</th>
                 <th className="p-2.5">Visible From</th>
@@ -388,7 +426,7 @@ export function LinksVaultScreen({
               </tr>
             </thead>
             <tbody className="divide-y divide-black/10 text-[13px]">
-              {DEFAULT_VAULT_LINK_DEFS.map((def) => {
+              {filteredLinkDefs.map((def) => {
                 const draft = linkDrafts[def.key] || {
                   url: "",
                   visibleFrom: def.defaultVisibleFrom,
@@ -412,7 +450,7 @@ export function LinksVaultScreen({
                           }))
                         }
                         placeholder="https://..."
-                        className={`${ADMIN_INPUT} ${badUrl ? "border-red-700 bg-red-50" : ""}`}
+                        className={`${ADMIN_INPUT} ${badUrl ? "border-red-500 bg-red-50" : ""}`}
                       />
                     </td>
                     <td className="p-2.5 align-top">
@@ -427,7 +465,7 @@ export function LinksVaultScreen({
                             },
                           }))
                         }
-                        className="border border-[#383838] bg-white px-2 py-2 font-space-mono text-[12px]"
+                        className="rounded-md border border-black/15 bg-white px-2 py-2 font-space-mono text-[12px]"
                       >
                         <option value="open">Open</option>
                         <option value="live">Live</option>
@@ -708,39 +746,31 @@ export function EmailCommsScreen({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <SectionHeader
-        kicker="Screen 10 // Communications"
-        title="Email Templates, Queue & Campaigns"
-        subtitle="Fixed transactional/marketing rules, pre-send lint, opt-in enforcement, reminders & suppression list."
-        actions={
-          <div className="flex flex-wrap gap-1.5">
-            {(
-              [
-                canTemplates ? { id: "templates", label: "Templates" } : null,
-                { id: "queue", label: `Queue (${queueMetrics.queued.length})` },
-                canCampaigns ? { id: "campaigns", label: "Campaigns" } : null,
-                canTemplates ? { id: "reminders", label: `Reminders (${emailReminders.length})` } : null,
-                { id: "suppression", label: `Suppression (${emailSuppression.length})` },
-              ].filter(Boolean) as { id: EmailSubTab; label: string }[]
-            ).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTab(t.id)}
-                className={tab === t.id ? ADMIN_BTN_PRIMARY : ADMIN_BTN_OUTLINE}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-        }
+        kicker="Comms & Settings · Email"
+        title="Email & Campaigns"
+        subtitle="Templates, sending queue, segmented campaigns, reminders, and suppression list."
+      />
+
+      <TabBar<EmailSubTab>
+        active={tab}
+        onChange={setTab}
+        tabs={[
+          ...(canTemplates ? [{ id: "templates" as const, label: "Templates" }] : []),
+          { id: "queue", label: "Queue", count: queueMetrics.queued.length },
+          ...(canCampaigns ? [{ id: "campaigns" as const, label: "Campaigns" }] : []),
+          ...(canTemplates
+            ? [{ id: "reminders" as const, label: "Reminders", count: emailReminders.length }]
+            : []),
+          { id: "suppression", label: "Suppression", count: emailSuppression.length },
+        ]}
       />
 
       {/* TAB A: TEMPLATES */}
       {tab === "templates" && tplDraft ? (
         <div className="grid gap-4 lg:grid-cols-12">
-          <Card title="Templates (11)" kicker="Fixed Category" className="lg:col-span-4">
+          <Card title="Templates" kicker={`${emailTemplates.length} Fixed Categories`} className="lg:col-span-4">
             <div className="space-y-1.5">
               {emailTemplates.map((t) => {
                 const active = t.key === tplDraft.key;
@@ -749,10 +779,10 @@ export function EmailCommsScreen({
                     key={t.key}
                     type="button"
                     onClick={() => setSelectedTplKey(t.key)}
-                    className={`flex w-full cursor-pointer items-center justify-between border px-3 py-2 text-left transition-colors ${
+                    className={`flex w-full cursor-pointer items-center justify-between rounded-lg border px-3 py-2 text-left transition-colors ${
                       active
                         ? "border-black bg-[#121212] text-[#e2ff51]"
-                        : "border-black/15 bg-white text-black hover:bg-[#f6f6f6]"
+                        : "border-black/10 bg-white text-black hover:bg-[#fafafa]"
                     }`}
                   >
                     <div className="min-w-0">
@@ -865,7 +895,7 @@ export function EmailCommsScreen({
                       className={ADMIN_INPUT}
                     />
                   </div>
-                  <label className="flex cursor-pointer items-center gap-2 self-end border border-black/15 bg-[#f8f8f8] px-3 py-2">
+                  <label className="flex cursor-pointer items-center gap-2 self-end rounded-lg border border-black/10 bg-[#fafafa] px-3 py-2">
                     <input
                       type="checkbox"
                       checked={tplDraft.paused}
@@ -879,7 +909,7 @@ export function EmailCommsScreen({
                 </div>
 
                 {/* Email Lint Engine */}
-                <div className="border border-black/15 bg-[#f8f8f8] p-3">
+                <div className="rounded-lg border border-black/10 bg-[#fafafa] p-3">
                   <p className="font-space-mono text-[11px] font-bold uppercase text-[#6408cd]">
                     Email Lint Checks
                   </p>
@@ -904,7 +934,7 @@ export function EmailCommsScreen({
                 </div>
 
                 {/* Desktop / Mobile Preview */}
-                <div className="border border-black/20 p-3">
+                <div className="rounded-lg border border-black/10 p-3">
                   <div className="mb-2 flex items-center justify-between">
                     <p className="font-space-mono text-[11px] font-bold uppercase text-black/65">
                       Rendered Preview
@@ -913,7 +943,7 @@ export function EmailCommsScreen({
                       <button
                         type="button"
                         onClick={() => setPreviewMode("desktop")}
-                        className={`px-2 py-0.5 font-space-mono text-[11px] ${
+                        className={`rounded-md px-2 py-0.5 font-space-mono text-[11px] ${
                           previewMode === "desktop" ? "bg-black text-[#e2ff51]" : "bg-[#f2f2f2]"
                         }`}
                       >
@@ -922,7 +952,7 @@ export function EmailCommsScreen({
                       <button
                         type="button"
                         onClick={() => setPreviewMode("mobile")}
-                        className={`px-2 py-0.5 font-space-mono text-[11px] ${
+                        className={`rounded-md px-2 py-0.5 font-space-mono text-[11px] ${
                           previewMode === "mobile" ? "bg-black text-[#e2ff51]" : "bg-[#f2f2f2]"
                         }`}
                       >
@@ -931,7 +961,7 @@ export function EmailCommsScreen({
                     </div>
                   </div>
                   <div
-                    className={`border border-black/15 bg-white p-4 ${
+                    className={`rounded-lg border border-black/10 bg-white p-4 ${
                       previewMode === "mobile" ? "mx-auto max-w-[340px]" : "w-full"
                     }`}
                   >
@@ -950,7 +980,7 @@ export function EmailCommsScreen({
                 </div>
 
                 {tplHistory.length > 0 ? (
-                  <div className="border-t border-black/15 pt-3">
+                  <div className="border-t border-black/10 pt-3">
                     <p className="mb-2 font-space-mono text-[11px] font-bold uppercase text-black/65">
                       Version History
                     </p>
@@ -958,7 +988,7 @@ export function EmailCommsScreen({
                       {tplHistory.map((h) => (
                         <div
                           key={h.version}
-                          className="flex flex-wrap items-center justify-between gap-2 border border-black/10 bg-[#fafafa] px-2.5 py-1.5 text-[12px]"
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-black/10 bg-[#fafafa] px-2.5 py-1.5 text-[12px]"
                         >
                           <span className="font-space-mono">
                             v{h.version} · {h.note} ({h.by})
@@ -992,20 +1022,14 @@ export function EmailCommsScreen({
       {/* TAB B: QUEUE */}
       {tab === "queue" ? (
         <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <Card title="Queued" kicker="Pending Dispatch">
-              <p className="font-jost text-[28px]">{queueMetrics.queued.length}</p>
-            </Card>
-            <Card title="Sent" kicker="Delivered">
-              <p className="font-jost text-[28px] text-emerald-800">{queueMetrics.sent.length}</p>
-            </Card>
-            <Card title="Failed" kicker="Needs Retry">
-              <p className="font-jost text-[28px] text-red-700">{queueMetrics.failed.length}</p>
-            </Card>
-            <Card title="Suppressed / Opt-Out" kicker="Blocked Automatically">
-              <p className="font-jost text-[28px] text-amber-800">{queueMetrics.skipped.length}</p>
-            </Card>
-          </div>
+          <SummaryStrip
+            items={[
+              { label: "Queued", value: queueMetrics.queued.length },
+              { label: "Sent", value: queueMetrics.sent.length },
+              { label: "Failed", value: queueMetrics.failed.length, tone: queueMetrics.failed.length > 0 ? "red" : "default" },
+              { label: "Suppressed / Opt-Out", value: queueMetrics.skipped.length, tone: queueMetrics.skipped.length > 0 ? "amber" : "default" },
+            ]}
+          />
 
           <Card
             title="Dispatch Queue"
@@ -1050,7 +1074,7 @@ export function EmailCommsScreen({
             <div className="overflow-x-auto">
               <table className="w-full min-w-[760px] border-collapse text-left font-space-mono text-[12px]">
                 <thead>
-                  <tr className="border-b-2 border-black bg-[#f6f6f6] text-[11px] uppercase text-black/70">
+                  <tr className="border-b border-black/15 bg-[#fafafa] text-[11px] uppercase text-black/70">
                     <th className="p-2">Template &amp; Subject</th>
                     <th className="p-2">Recipient</th>
                     <th className="p-2">Category</th>
@@ -1131,7 +1155,7 @@ export function EmailCommsScreen({
           title="5-Step Campaign Wizard"
           kicker={`Step ${cmpStep} of 5 · Opt-in & Suppression Enforced`}
         >
-          <div className="mb-5 grid grid-cols-5 gap-1.5 font-space-mono text-[11px]">
+          <div className="mb-5 grid grid-cols-2 gap-1.5 font-space-mono text-[11px] sm:grid-cols-5">
             {[
               "1. Template",
               "2. Segment",
@@ -1145,12 +1169,12 @@ export function EmailCommsScreen({
                   key={lbl}
                   type="button"
                   onClick={() => setCmpStep(stepNum)}
-                  className={`border px-2 py-1.5 text-center font-bold uppercase ${
+                  className={`rounded-md border px-2 py-1.5 text-center font-bold uppercase transition ${
                     cmpStep === stepNum
                       ? "border-black bg-[#121212] text-[#e2ff51]"
                       : cmpStep > stepNum
-                        ? "border-emerald-700 bg-emerald-50 text-emerald-900"
-                        : "border-black/20 bg-white text-black/65"
+                        ? "border-emerald-300 bg-emerald-50 text-emerald-900"
+                        : "border-black/15 bg-white text-black/65 hover:bg-[#fafafa]"
                   }`}
                 >
                   {lbl}
@@ -1458,7 +1482,7 @@ export function EmailCommsScreen({
                 .slice()
                 .sort((a, b) => a.sendAtIso.localeCompare(b.sendAtIso))
                 .map((rem) => (
-                  <div key={rem.id} className="border border-black/20 bg-[#fafafa] p-3">
+                  <div key={rem.id} className="rounded-lg border border-black/10 bg-[#fafafa] p-3">
                     <div className="flex items-start justify-between gap-2">
                       <p className="font-space-grotesk text-[14px] font-bold text-black">
                         {rem.label}
@@ -1548,7 +1572,7 @@ export function EmailCommsScreen({
             <div className="overflow-x-auto">
               <table className="w-full min-w-[680px] border-collapse text-left font-space-mono text-[12px]">
                 <thead>
-                  <tr className="border-b-2 border-black bg-[#f6f6f6] text-[11px] uppercase text-black/70">
+                  <tr className="border-b border-black/15 bg-[#fafafa] text-[11px] uppercase text-black/70">
                     <th className="p-2">Email</th>
                     <th className="p-2">Reason</th>
                     <th className="p-2">Note</th>

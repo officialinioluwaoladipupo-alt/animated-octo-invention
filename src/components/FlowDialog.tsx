@@ -9,6 +9,7 @@ import {
   downloadSummitIcs,
   formatSessionTimes,
   naira,
+  safeExternalUrl,
   tierName,
   type InquiryKind,
   type PaidTier,
@@ -25,22 +26,12 @@ const TITLES = {
   waitlist: "Join the waitlist",
   free: "Free live seat",
   checkout: "Pass checkout",
-  lookup: "My pass & vault",
+  lookup: "My pass",
   inquiry: "Application",
   session: "Session details",
   speaker: "Speaker bio",
   legal: "Legal notice",
 } as const;
-
-function safeExternalUrl(url: string): string | null {
-  if (!url) return null;
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === "https:" ? parsed.toString() : null;
-  } catch {
-    return null;
-  }
-}
 
 export function FlowDialog() {
   const { dialog, close } = useFlow();
@@ -431,7 +422,7 @@ function FreeForm() {
       else if (result === "sold_out") {
         setSoldOut(true);
         setError(
-          `All ${SEAT_CAPS.free} free spots are taken. A Standard pass gets you into the interactive room, with replays and a certificate, from ${naira(standardFrom)}.`,
+          `All ${store.seatCaps.free} free spots are taken. A Standard pass gets you into the interactive room, with replays and a certificate, from ${naira(standardFrom)}.`,
         );
       }
     } catch {
@@ -446,7 +437,7 @@ function FreeForm() {
       <p className="font-switzer text-[15px] leading-[1.45] tracking-[-0.3px] text-black">
         Watch the live broadcast on YouTube.{" "}
         <span className="font-space-mono text-[13px] uppercase tracking-[-0.2px] text-[#6408cd]">
-          {store.freeSeatsRemaining} of {SEAT_CAPS.free} left
+          {store.freeSeatsRemaining} of {store.seatCaps.free} left
         </span>
       </p>
 
@@ -795,7 +786,7 @@ function CheckoutForm({ tier }: { tier: PaidTier }) {
           <div className="border border-black/15 bg-[#f6f6f6] p-3.5 font-space-mono text-[12px] uppercase text-black/75">
             <p>
               {price.earlyBird
-                ? `Early bird · ${earlyLeft} of ${SEAT_CAPS[tier]} seats left`
+                ? `Early bird · ${earlyLeft} of ${store.seatCaps[tier]} seats left`
                 : "Regular price"}
             </p>
             {isUpgrade ? (
@@ -914,20 +905,20 @@ function VaultLinkRow({
     <div className="flex items-center justify-between gap-3 border-b border-black/10 py-2.5 last:border-b-0">
       <div className="min-w-0">
         <p className="font-space-grotesk text-[14px] font-medium text-black">{label}</p>
-        {note ? <p className="font-space-mono text-[12px] text-black/65">{note}</p> : null}
+        {note ? <p className="font-space-mono text-[12px] text-black/60">{note}</p> : null}
       </div>
       {safeUrl ? (
         <a
           href={safeUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className="shrink-0 border border-[#2c2c2c] bg-[#2c2c2c] px-3 py-1.5 font-space-mono text-[12px] uppercase text-[#e2ff51] hover:bg-black"
+          className="shrink-0 whitespace-nowrap bg-[#121212] px-3 py-1.5 font-space-mono text-[12px] uppercase text-[#e2ff51] transition-colors hover:bg-[#6408cd] hover:text-white"
         >
           Open →
         </a>
       ) : (
-        <span className="shrink-0 font-space-mono text-[12px] uppercase text-black/50">
-          Pending link
+        <span className="shrink-0 whitespace-nowrap font-space-mono text-[11px] uppercase text-black/45">
+          Upcoming
         </span>
       )}
     </div>
@@ -937,23 +928,37 @@ function VaultLinkRow({
 function PassPortal() {
   const store = useSummit();
   const { open } = useFlow();
+  const [tab, setTab] = useState<"access" | "details">("access");
+  const [showUpcoming, setShowUpcoming] = useState(false);
   const [copied, setCopied] = useState(false);
 
   if (!store.user) {
     return (
-      <div>
-        <p className="font-switzer text-[15px] leading-[1.45] text-black">
-          Already registered or paid? Sign in with the Google account you used to view your pass,
-          receipt, room links and vault.
+      <div className="space-y-4">
+        <p className="font-switzer text-[15px] leading-[1.45] text-black/85">
+          Sign in with the Google account you used to register. Your pass, room links, and vault
+          stay synced here across devices.
         </p>
-        <div className="mt-4">
-          <GoogleAccountBar />
-        </div>
+        <Button type="button" onClick={store.signInWithGoogle} className="w-full">
+          Continue with Google
+        </Button>
       </div>
     );
   }
 
   const { attendee } = store;
+  const isPaid = attendee.status === "paid_standard" || attendee.status === "paid_pro";
+  const statusLabel =
+    attendee.status === "waitlisted"
+      ? "Waitlist"
+      : attendee.status === "free_live"
+        ? "Free Live Seat"
+        : attendee.status === "paid_standard"
+          ? "Standard Pass"
+          : attendee.status === "paid_pro"
+            ? "Pro Pass"
+            : "Not registered";
+
   const displayRefUrl = attendee.referralCode
     ? `${CANONICAL_SHARE_HOST}/?ref=${attendee.referralCode}`
     : "";
@@ -973,16 +978,100 @@ function PassPortal() {
     }
   }
 
+  function handleCalendarDownload() {
+    downloadSummitIcs(
+      attendee.status === "paid_pro" ? "Pro" : attendee.status === "paid_standard" ? "Standard" : "Live",
+      store.vaultStandard?.zoomJoinUrl,
+      {
+        buildDayDate: store.buildDayDate,
+        summitDate: store.summitDate,
+      },
+    );
+    store.toast("Calendar invite (.ics) downloaded.", "success");
+  }
+
+  const vaultItems: { label: string; url?: string; note?: string }[] = [];
+  if (store.vaultFree) {
+    vaultItems.push({
+      label: "YouTube Live Stream",
+      url: store.vaultFree.youtubeStreamUrl,
+      note: store.vaultFree.streamNote,
+    });
+  }
+  if (store.vaultStandard) {
+    vaultItems.push(
+      {
+        label: "Interactive Zoom Room",
+        url: store.vaultStandard.zoomJoinUrl,
+        note: store.vaultStandard.zoomPasscode
+          ? `Passcode: ${store.vaultStandard.zoomPasscode}`
+          : undefined,
+      },
+      {
+        label: "Session Replays",
+        url: store.vaultStandard.replayPlaylistUrl,
+      },
+      {
+        label: "Workflow Workshop",
+        url: store.vaultStandard.workshopJoinUrl,
+      },
+      {
+        label: "Downloads & Packs",
+        url: store.vaultStandard.resourcePackUrl,
+      },
+    );
+    if (store.vaultStandard.reportUrl) {
+      vaultItems.push({
+        label: `State of African AEC Tech (${store.summitYear})`,
+        url: store.vaultStandard.reportUrl,
+        note: store.vaultStandard.certificateNote,
+      });
+    }
+  }
+  if (store.vaultPro) {
+    vaultItems.push(
+      {
+        label: "Speaker & Founder Roundtable",
+        url: store.vaultPro.roundtableUrl,
+        note: store.vaultPro.roundtableSchedule,
+      },
+      {
+        label: "Builder Directory",
+        url: store.vaultPro.directoryUrl,
+      },
+    );
+  }
+
+  const activeLinks = vaultItems.filter((item) => Boolean(item.url && safeExternalUrl(item.url)));
+  const upcomingLinks = vaultItems.filter((item) => !item.url || !safeExternalUrl(item.url));
+
+  const metaParts = [attendee.displayName, attendee.city].filter(Boolean);
+  if (attendee.refundStatus !== "none") {
+    metaParts.push(`Refund ${attendee.refundStatus}`);
+  }
+
   return (
-    <div className="space-y-5">
-      <GoogleAccountBar />
+    <div className="space-y-4">
+      {/* Slim signed-in account strip */}
+      <div className="flex items-center justify-between gap-3 border-b border-black/10 pb-3">
+        <p className="min-w-0 truncate font-space-mono text-[12px] text-black/70">
+          {store.user.email}
+        </p>
+        <button
+          type="button"
+          onClick={store.signOutUser}
+          className="shrink-0 whitespace-nowrap font-space-mono text-[12px] uppercase text-black/65 underline underline-offset-4 hover:text-black"
+        >
+          Switch account
+        </button>
+      </div>
 
       {attendee.status === "unregistered" ? (
-        <div className="border border-[#383838] p-4">
-          <p className="font-switzer text-[15px] text-black">
-            No pass or waitlist entry found for <strong>{store.user.email}</strong> yet.
+        <div className="space-y-4">
+          <p className="font-switzer text-[15px] leading-[1.45] text-black/85">
+            No pass or waitlist spot is linked to <strong>{store.user.email}</strong> yet.
           </p>
-          <div className="mt-4 flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2">
             {store.phase === "waitlist" ? (
               <Button onClick={() => open({ kind: "waitlist" })} className="w-full">
                 Join the waitlist
@@ -1002,200 +1091,246 @@ function PassPortal() {
               </>
             )}
           </div>
+          {store.myInquiries.length > 0 ? (
+            <div className="border-t border-black/10 pt-3">
+              <p className="font-space-mono text-[12px] uppercase text-black/60">
+                Your applications
+              </p>
+              <ul className="mt-2 divide-y divide-black/10">
+                {store.myInquiries.map((inq) => (
+                  <li
+                    key={inq.id}
+                    className="flex items-center justify-between py-2 font-switzer text-[13px]"
+                  >
+                    <span>
+                      {inq.kind === "studio"
+                        ? "Studio group"
+                        : inq.kind === "partner"
+                          ? "Founding partner"
+                          : "Country lead"}{" "}
+                      · {inq.organization}
+                    </span>
+                    <span className="font-space-mono text-[12px] uppercase text-[#6408cd]">
+                      {inq.status}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </div>
       ) : (
-        <div className="border border-[#383838] p-4">
-          <div className="flex items-baseline justify-between gap-2 border-b border-black/10 pb-3">
-            <div>
-              <p className="font-space-mono text-[12px] uppercase text-[#6408cd]">Status</p>
-              <p className="mt-0.5 font-jost text-[26px] leading-none">
-                {attendee.status === "waitlisted"
-                  ? "Waitlist"
-                  : attendee.status === "free_live"
-                    ? "Free Live Seat"
-                    : attendee.status === "paid_standard"
-                      ? "Standard Pass"
-                      : "Pro Pass"}
-              </p>
-            </div>
-            {attendee.amountPaidNgn > 0 ? (
-              <span className="font-space-mono text-[13px] text-black/70">
-                {naira(attendee.amountPaidNgn)}
-              </span>
-            ) : null}
-          </div>
-
-          <dl className="mt-3 grid grid-cols-2 gap-2 font-space-mono text-[12px] text-black/70">
-            <div>
-              <dt className="uppercase text-black/50">Name</dt>
-              <dd className="mt-0.5 text-black">{attendee.displayName || "—"}</dd>
-            </div>
-            <div>
-              <dt className="uppercase text-black/50">Country</dt>
-              <dd className="mt-0.5 text-black">{attendee.city || "—"}</dd>
-            </div>
-            {attendee.paymentReference ? (
-              <div className="col-span-2">
-                <dt className="uppercase text-black/50">Reference</dt>
-                <dd className="mt-0.5 text-black">{attendee.paymentReference}</dd>
+        <>
+          {/* Single Primary Pass Summary Card */}
+          <div className="border border-[#383838] bg-[#f9f9f9] p-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="font-jost text-[26px] leading-tight text-black">{statusLabel}</p>
+                {metaParts.length > 0 ? (
+                  <p className="mt-1 font-space-mono text-[12px] text-black/65">
+                    {metaParts.join(" · ")}
+                  </p>
+                ) : null}
               </div>
-            ) : null}
-          </dl>
-
-          {attendee.status === "paid_standard" ? (
-            <Button
-              type="button"
-              onClick={() => open({ kind: "checkout", tier: "pro" })}
-              className="mt-4 w-full"
-            >
-              Upgrade to Pro (pay difference) →
-            </Button>
-          ) : null}
-
-          {(attendee.status === "paid_standard" || attendee.status === "paid_pro") && (
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-black/10 pt-3">
-              <button
-                type="button"
-                onClick={() => {
-                  downloadSummitIcs(
-                    attendee.status === "paid_pro" ? "Pro" : "Standard",
-                    store.vaultStandard?.zoomJoinUrl,
-                    {
-                      buildDayDate: store.buildDayDate,
-                      summitDate: store.summitDate,
-                    },
-                  );
-                  store.toast("Calendar invite (.ics) downloaded.", "success");
-                }}
-                className="font-space-mono text-[12px] uppercase text-[#6408cd] underline underline-offset-4"
-              >
-                Add to calendar
-              </button>
-              <div className="flex items-center gap-3">
-                <span className="font-space-mono text-[12px] uppercase text-black/60">
-                  Refund: {attendee.refundStatus}
+              {attendee.amountPaidNgn > 0 ? (
+                <span className="shrink-0 font-space-mono text-[13px] font-bold tabular-nums text-black/80">
+                  {naira(attendee.amountPaidNgn)}
                 </span>
-                {attendee.refundStatus === "none" ? (
-                  <button
-                    type="button"
-                    onClick={store.requestRefund}
-                    className="font-space-mono text-[12px] uppercase text-black/70 underline underline-offset-4 hover:text-black"
-                  >
-                    Request refund
-                  </button>
-                ) : null}
-              </div>
+              ) : null}
             </div>
-          )}
-        </div>
-      )}
 
-      {/* Tiered Stream & Vault Access */}
-      {store.vaultFree || store.vaultStandard || store.vaultPro ? (
-        <div className="border border-[#383838] p-4">
-          <p className="font-space-mono text-[12px] uppercase tracking-[-0.18px] text-[#6408cd]">
-            Your stream &amp; vault access
-          </p>
-          <div className="mt-2">
-            {store.vaultFree ? (
-              <VaultLinkRow
-                label="YouTube Live Stream"
-                url={store.vaultFree.youtubeStreamUrl}
-                note={store.vaultFree.streamNote}
-              />
-            ) : null}
-            {store.vaultStandard ? (
-              <>
-                <VaultLinkRow
-                  label="Interactive Zoom Room"
-                  url={store.vaultStandard.zoomJoinUrl}
-                  note={
-                    store.vaultStandard.zoomPasscode
-                      ? `Passcode: ${store.vaultStandard.zoomPasscode}`
-                      : undefined
-                  }
-                />
-                <VaultLinkRow
-                  label="Session Replays"
-                  url={store.vaultStandard.replayPlaylistUrl}
-                />
-                <VaultLinkRow
-                  label="Workflow Workshop"
-                  url={store.vaultStandard.workshopJoinUrl}
-                />
-                <VaultLinkRow label="Downloads" url={store.vaultStandard.resourcePackUrl} />
-                {store.vaultStandard.reportUrl ? (
-                  <VaultLinkRow
-                    label={`State of African AEC Tech (${store.summitYear})`}
-                    url={store.vaultStandard.reportUrl}
-                    note={store.vaultStandard.certificateNote}
-                  />
-                ) : null}
-              </>
-            ) : null}
-            {store.vaultPro ? (
-              <>
-                <VaultLinkRow
-                  label="Speaker & Founder Roundtable"
-                  url={store.vaultPro.roundtableUrl}
-                  note={store.vaultPro.roundtableSchedule}
-                />
-                <VaultLinkRow label="Builder Directory" url={store.vaultPro.directoryUrl} />
-              </>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
-
-      {/* Referral Card */}
-      {displayRefUrl ? (
-        <div className="border border-[#383838] p-4">
-          <div className="flex items-center justify-between">
-            <p className="font-space-mono text-[12px] uppercase text-black/65">
-              Share with 3 colleagues ({attendee.referralCount}/3)
-            </p>
-          </div>
-          <div className="mt-2 flex items-stretch gap-2">
-            <div className="min-w-0 flex-1 truncate border border-[#383838] bg-[#f6f6f6] px-2.5 py-2 font-space-mono text-[12px] text-black/75">
-              {displayRefUrl}
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              {attendee.status === "paid_standard" ? (
+                <Button
+                  type="button"
+                  onClick={() => open({ kind: "checkout", tier: "pro" })}
+                  className="flex-1 whitespace-nowrap"
+                >
+                  Upgrade to Pro →
+                </Button>
+              ) : attendee.status === "free_live" && store.phase !== "waitlist" ? (
+                <Button
+                  type="button"
+                  onClick={() => open({ kind: "checkout", tier: "standard" })}
+                  className="flex-1 whitespace-nowrap"
+                >
+                  Upgrade to Standard →
+                </Button>
+              ) : null}
+              {isPaid ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleCalendarDownload}
+                  className="whitespace-nowrap"
+                >
+                  Add to calendar
+                </Button>
+              ) : null}
             </div>
+          </div>
+
+          {/* Clean 2-tab workspace: Access vs. Details & Share */}
+          <div
+            role="tablist"
+            aria-label="Pass sections"
+            className="grid grid-cols-2 gap-1 bg-[#f2f2f2] p-1"
+          >
             <button
               type="button"
-              onClick={copyRef}
-              className="shrink-0 bg-[#2c2c2c] px-3 font-space-grotesk text-[13px] font-bold uppercase text-[#e2ff51] hover:bg-black"
+              role="tab"
+              aria-selected={tab === "access"}
+              onClick={() => setTab("access")}
+              className={`px-3 py-2 font-space-mono text-[12px] uppercase whitespace-nowrap transition-colors ${
+                tab === "access"
+                  ? "bg-white font-bold text-black shadow-xs"
+                  : "text-black/65 hover:text-black"
+              }`}
             >
-              {copied ? "Copied" : "Copy"}
+              Access &amp; links
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "details"}
+              onClick={() => setTab("details")}
+              className={`px-3 py-2 font-space-mono text-[12px] uppercase whitespace-nowrap transition-colors ${
+                tab === "details"
+                  ? "bg-white font-bold text-black shadow-xs"
+                  : "text-black/65 hover:text-black"
+              }`}
+            >
+              Share &amp; details
             </button>
           </div>
-        </div>
-      ) : null}
 
-      {/* My Applications */}
-      {store.myInquiries.length > 0 ? (
-        <div className="border border-[#383838] p-4">
-          <p className="font-space-mono text-[12px] uppercase text-black/65">Your applications</p>
-          <ul className="mt-2 space-y-2">
-            {store.myInquiries.map((inq) => (
-              <li
-                key={inq.id}
-                className="flex items-center justify-between border-b border-black/10 pb-2 text-[13px] last:border-b-0 last:pb-0"
-              >
-                <span>
-                  {inq.kind === "studio"
-                    ? "Studio group"
-                    : inq.kind === "partner"
-                      ? "Founding partner"
-                      : "Country lead"}{" "}
-                  · {inq.organization}
-                </span>
-                <span className="font-space-mono text-[12px] uppercase text-[#6408cd]">
-                  {inq.status}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
+          {tab === "access" ? (
+            <div className="space-y-3 pt-1">
+              {activeLinks.length > 0 ? (
+                <div className="border-t border-b border-black/10">
+                  {activeLinks.map((item) => (
+                    <VaultLinkRow
+                      key={item.label}
+                      label={item.label}
+                      url={item.url}
+                      note={item.note}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <p className="font-switzer text-[14px] leading-[1.45] text-black/75">
+                  {attendee.status === "waitlisted"
+                    ? "You are on the early-bird waitlist. Room links unlock once you claim a seat."
+                    : "Your room and vault links will unlock here before the summit starts."}
+                </p>
+              )}
+
+              {upcomingLinks.length > 0 ? (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowUpcoming((v) => !v)}
+                    className="font-space-mono text-[12px] text-[#6408cd] underline underline-offset-4 hover:text-black"
+                  >
+                    {showUpcoming
+                      ? "Hide upcoming links"
+                      : `View ${upcomingLinks.length} upcoming link${upcomingLinks.length === 1 ? "" : "s"}`}
+                  </button>
+                  {showUpcoming ? (
+                    <div className="mt-2 border-t border-black/10">
+                      {upcomingLinks.map((item) => (
+                        <VaultLinkRow
+                          key={item.label}
+                          label={item.label}
+                          url={item.url}
+                          note={item.note}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <div className="space-y-4 pt-1">
+              {displayRefUrl ? (
+                <div>
+                  <div className="flex items-center justify-between font-space-mono text-[12px] text-black/70">
+                    <span className="uppercase">Invite colleagues</span>
+                    <span className="tabular-nums">{attendee.referralCount}/3 joined</span>
+                  </div>
+                  <div className="mt-2 flex items-stretch gap-2">
+                    <div className="min-w-0 flex-1 truncate border border-black/20 bg-[#f6f6f6] px-2.5 py-2 font-space-mono text-[12px] text-black/80">
+                      {displayRefUrl}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={copyRef}
+                      className="shrink-0 whitespace-nowrap bg-[#121212] px-3 font-space-grotesk text-[13px] font-bold uppercase text-[#e2ff51] transition-colors hover:bg-[#6408cd] hover:text-white"
+                    >
+                      {copied ? "Copied" : "Copy"}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              {store.myInquiries.length > 0 ? (
+                <div className="border-t border-black/10 pt-3">
+                  <p className="font-space-mono text-[12px] uppercase text-black/60">
+                    Your applications
+                  </p>
+                  <ul className="mt-2 divide-y divide-black/10">
+                    {store.myInquiries.map((inq) => (
+                      <li
+                        key={inq.id}
+                        className="flex items-center justify-between py-2 font-switzer text-[13px]"
+                      >
+                        <span>
+                          {inq.kind === "studio"
+                            ? "Studio group"
+                            : inq.kind === "partner"
+                              ? "Founding partner"
+                              : "Country lead"}{" "}
+                          · {inq.organization}
+                        </span>
+                        <span className="font-space-mono text-[12px] uppercase text-[#6408cd]">
+                          {inq.status}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+
+              {isPaid ? (
+                <div className="space-y-2 border-t border-black/10 pt-3 font-space-mono text-[12px]">
+                  {attendee.paymentReference ? (
+                    <div className="flex items-center justify-between gap-2 text-black/70">
+                      <span className="uppercase text-black/50">Reference</span>
+                      <span className="truncate text-black">{attendee.paymentReference}</span>
+                    </div>
+                  ) : null}
+                  <div className="flex items-center justify-between gap-2 text-black/70">
+                    <span className="uppercase text-black/50">Refund status</span>
+                    <div className="flex items-center gap-3">
+                      <span className="uppercase text-black">{attendee.refundStatus}</span>
+                      {attendee.refundStatus === "none" ? (
+                        <button
+                          type="button"
+                          onClick={store.requestRefund}
+                          className="uppercase text-[#6408cd] underline underline-offset-4 hover:text-black"
+                        >
+                          Request refund
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }

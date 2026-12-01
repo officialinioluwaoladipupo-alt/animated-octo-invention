@@ -8,7 +8,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { reauthenticateWithPopup, signInWithPopup } from "firebase/auth";
+import {
+  getRedirectResult,
+  reauthenticateWithPopup,
+  signInWithPopup,
+  signInWithRedirect,
+} from "firebase/auth";
 import {
   collection,
   deleteDoc,
@@ -92,6 +97,7 @@ export type AdminSignInState =
   | "session_expired"
   | "signin_failed"
   | "popup_blocked"
+  | "unauthorized_domain"
   | "rate_limited";
 
 const DEFAULT_EXT_CONFIG: ExtendedSummitConfig = {
@@ -181,6 +187,7 @@ export interface AdminConsoleContextValue {
   performReauth: () => Promise<boolean>;
   requireRecentAuth: () => Promise<boolean>;
   signInWithGoogleAdmin: () => Promise<void>;
+  signInWithGoogleRedirectAdmin: () => Promise<void>;
   signOutAdmin: () => Promise<void>;
   serverHealth: AdminServerHealth | null;
   versionSkew: boolean;
@@ -627,6 +634,9 @@ export interface AdminConsoleContextValue {
   testIntegrationsServer: () => Promise<
     { name: string; configured: boolean; ok: boolean; detail: string }[] | null
   >;
+  runCronTickServer: (
+    silent?: boolean,
+  ) => Promise<{ ok: boolean; ranAt?: string; actionsTaken?: string[]; summary?: string }>;
   saveDataRequestServer: (
     payload: Partial<DataRequestRecord> & { email: string },
   ) => Promise<boolean>;
@@ -753,6 +763,27 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
           "X-Requested-With": "XMLHttpRequest",
         },
       });
+      const contentType = (res.headers.get("content-type") || "").toLowerCase();
+      if (!contentType.includes("application/json")) {
+        if (currentUser.email === PRIMARY_ADMIN_EMAIL && currentUser.emailVerified) {
+          setRole("owner");
+          setAccessDenied(false);
+          setSessionExpired(false);
+          setSignInState("ok");
+          setSignInErrorMessage("");
+          setCheckingAccess(false);
+          return;
+        }
+        setAccessDenied(false);
+        setSignInState("signin_failed");
+        setSignInErrorMessage(
+          "Backend /api/admin/session did not return JSON on this subdomain. Make sure traffic to /api/* reaches the Node server.",
+        );
+        setRole(null);
+        setCheckingAccess(false);
+        return;
+      }
+
       const payload = (await res.json().catch(() => ({}))) as {
         authorized?: boolean;
         role?: AdminRoleName;
@@ -833,8 +864,56 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
   }, [store.authReady]);
 
   useEffect(() => {
+    void getRedirectResult(auth)
+      .then((res) => {
+        if (res?.user) {
+          void verifyAdminSession();
+        }
+      })
+      .catch((err) => {
+        const code = (err as { code?: string })?.code || "";
+        const host = typeof window !== "undefined" ? window.location.hostname : "this subdomain";
+        if (code === "auth/unauthorized-domain") {
+          setSignInState("unauthorized_domain");
+          setSignInErrorMessage(
+            `Subdomain "${host}" is not authorized in Firebase Authentication. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`,
+          );
+        } else if (code) {
+          setSignInState("signin_failed");
+          setSignInErrorMessage(`Google redirect sign-in failed (${code}).`);
+        }
+      });
+  }, [verifyAdminSession]);
+
+  useEffect(() => {
     void verifyAdminSession();
   }, [verifyAdminSession, store.user?.uid]);
+
+  const mapAuthError = useCallback((err: unknown) => {
+    const code = (err as { code?: string })?.code || "";
+    const host = typeof window !== "undefined" ? window.location.hostname : "this subdomain";
+    if (code === "auth/unauthorized-domain") {
+      setSignInState("unauthorized_domain");
+      setSignInErrorMessage(
+        `Subdomain "${host}" is not listed in Firebase Authentication Authorized domains.`,
+      );
+    } else if (code === "auth/popup-blocked") {
+      setSignInState("popup_blocked");
+      setSignInErrorMessage(
+        "Your browser blocked the Google sign-in popup. Allow popups for this domain or use redirect sign-in below.",
+      );
+    } else if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+      setSignInState("signin_failed");
+      setSignInErrorMessage("Sign-in popup was closed before completing.");
+    } else {
+      setSignInState("signin_failed");
+      setSignInErrorMessage(
+        code
+          ? `Google sign-in failed (${code}). Try redirect sign-in below.`
+          : "Google sign-in failed. Please try again.",
+      );
+    }
+  }, []);
 
   const signInWithGoogleAdmin = useCallback(async () => {
     setSignInErrorMessage("");
@@ -847,21 +926,18 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       }
       await verifyAdminSession();
     } catch (err) {
-      const code = (err as { code?: string })?.code || "";
-      if (code === "auth/popup-blocked") {
-        setSignInState("popup_blocked");
-        setSignInErrorMessage(
-          "Your browser blocked the Google sign-in popup. Allow popups for this domain and try again.",
-        );
-      } else if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
-        setSignInState("signin_failed");
-        setSignInErrorMessage("Sign-in popup was closed before completing.");
-      } else {
-        setSignInState("signin_failed");
-        setSignInErrorMessage("Google sign-in failed. Please try again.");
-      }
+      mapAuthError(err);
     }
-  }, [verifyAdminSession]);
+  }, [mapAuthError, verifyAdminSession]);
+
+  const signInWithGoogleRedirectAdmin = useCallback(async () => {
+    setSignInErrorMessage("");
+    try {
+      await signInWithRedirect(auth, googleProvider);
+    } catch (err) {
+      mapAuthError(err);
+    }
+  }, [mapAuthError]);
 
   const signOutAdmin = useCallback(async () => {
     try {
@@ -1022,17 +1098,48 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
     setLastUpdatedAt(Date.now());
   }, [refreshHealth]);
 
-  // 60-second visibility-aware health & status refresh
+  // 60-second visibility-aware health, status & automated cron tick
   useEffect(() => {
     if (!role) return;
-    void refreshHealth();
+    const canRunCron = role === "owner" || role === "ops";
+    const runCycle = async () => {
+      if (canRunCron) {
+        try {
+          const token = await store.getIdToken();
+          if (token) {
+            const r = await fetch("/api/admin/cron/tick", {
+              method: "POST",
+              credentials: "include",
+              headers: {
+                Authorization: `Bearer ${token}`,
+                "Content-Type": "application/json",
+              },
+            });
+            if (r.ok) {
+              const data = (await r.json()) as {
+                actionsTaken?: string[];
+                summary?: string;
+              };
+              if (data.actionsTaken && data.actionsTaken.length > 0) {
+                store.toast(`Auto-cron: ${data.summary}`, "info");
+              }
+            }
+          }
+        } catch {
+          /* ignore background tick error */
+        }
+      }
+      await refreshHealth();
+    };
+
+    void runCycle();
     const id = window.setInterval(() => {
       if (document.visibilityState === "visible") {
-        void refreshHealth();
+        void runCycle();
       }
     }, 60_000);
     return () => window.clearInterval(id);
-  }, [role, refreshHealth]);
+  }, [role, refreshHealth, store]);
 
   const versionSkew = Boolean(
     serverHealth?.buildVersion && serverHealth.buildVersion !== ADMIN_CLIENT_BUILD_VERSION,
@@ -1857,13 +1964,21 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
           lastEditedBy: currentUser.email || "admin",
           updatedAt: serverTimestamp(),
         };
+        const beforeSnap: Record<string, unknown> = {
+          phase: live.phase,
+          maintenance: live.maintenance,
+          paymentsEnabled: live.paymentsEnabled,
+        };
+        for (const key of Object.keys(patch) as (keyof ExtendedSummitConfig)[]) {
+          beforeSnap[key] = live[key];
+        }
         await setDoc(ref, nextDoc);
         await writeAudit({
           action,
           targetCollection: "config",
           targetId: "summit",
           reason,
-          before: { phase: live.phase, maintenance: live.maintenance, paymentsEnabled: live.paymentsEnabled },
+          before: beforeSnap,
           after: patch,
         });
         store.toast("Saved and audited.", "success");
@@ -3584,6 +3699,32 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
     return data.checks || [];
   }, [adminFetch, store]);
 
+  const runCronTickServer = useCallback(
+    async (silent = false) => {
+      const { ok, data } = await adminFetch<{
+        ok?: boolean;
+        ranAt?: string;
+        actionsTaken?: string[];
+        summary?: string;
+      }>("/api/admin/cron/tick", { method: "POST" });
+      if (!ok || !data.ok) {
+        if (!silent) store.toast(data.error || "Cron tick failed.", "error");
+        return { ok: false };
+      }
+      await refreshHealth();
+      if (!silent || (data.actionsTaken && data.actionsTaken.length > 0)) {
+        store.toast(`Cron tick: ${data.summary || "Completed"}`, "success");
+      }
+      return {
+        ok: true,
+        ranAt: data.ranAt,
+        actionsTaken: data.actionsTaken || [],
+        summary: data.summary,
+      };
+    },
+    [adminFetch, refreshHealth, store],
+  );
+
   const saveDataRequestServer = useCallback(
     async (payload: Partial<DataRequestRecord> & { email: string }) => {
       const { ok, data } = await adminFetch<{ ok?: boolean }>(
@@ -3712,6 +3853,7 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       performReauth,
       requireRecentAuth,
       signInWithGoogleAdmin,
+      signInWithGoogleRedirectAdmin,
       signOutAdmin,
       serverHealth,
       versionSkew,
@@ -3867,6 +4009,7 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       deletePollServer,
       savePayoutSettingsServer,
       testIntegrationsServer,
+      runCronTickServer,
       saveDataRequestServer,
       rotateSigningSecretServer,
       clearStagingDataServer,
@@ -3974,6 +4117,7 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       revokeCompPassServer,
       role,
       rotateSigningSecretServer,
+      runCronTickServer,
       runReconciliationServer,
       runbookChecks,
       saveAdminUser,
