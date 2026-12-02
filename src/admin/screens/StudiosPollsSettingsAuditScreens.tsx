@@ -2682,6 +2682,34 @@ export function SettingsScreen({
               </button>
             </div>
 
+            <div className="flex flex-wrap items-center justify-between gap-3 border border-red-700/40 bg-red-50 p-4">
+              <div>
+                <p className="font-space-grotesk text-[15px] font-bold text-red-950">
+                  Reset Attendee Database ({admin.attendees.length} attendees · {admin.orders.length} orders)
+                </p>
+                <p className="font-switzer text-[13px] text-red-900">
+                  Permanently deletes all registrations, orders, referrals, and referral codes, and resets Free/Early-Bird seat counters back to their caps. Programme, sponsors, and CMS copy remain untouched.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onRequestConfirm({
+                    level: 3,
+                    title: "Reset Entire Attendee Database?",
+                    summary: `Deletes ${admin.attendees.length} registration(s), ${admin.orders.length} order(s), and all referrals/codes, and restores Free (${config.freeCap ?? 100}) / Standard EB (${config.standardCap ?? 150}) / Pro EB (${config.proCap ?? 75}) seat counters.`,
+                    typedWord: "RESET",
+                    onConfirm: async (reason) => {
+                      await admin.resetAttendeeDatabaseServer(reason);
+                    },
+                  })
+                }
+                className={ADMIN_BTN_DANGER}
+              >
+                Reset Attendee DB
+              </button>
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-3 border border-[#6408cd]/40 bg-[#f4ebff] p-4">
               <div>
                 <p className="font-space-grotesk text-[15px] font-bold">

@@ -1169,6 +1169,7 @@ service cloud.firestore {
             )
           )
         );
+      allow delete: if isValidId(uid) && isRole(['owner']);
     }
 
     match /orders/{orderId} {
@@ -1189,6 +1190,7 @@ service cloud.firestore {
         && isValidOrder(incoming())
         && incoming().createdAt == existing().createdAt
         && incoming().uid == existing().uid;
+      allow delete: if isValidId(orderId) && isRole(['owner']);
     }
 
     match /sponsors/{sponsorId} {
@@ -1299,11 +1301,13 @@ service cloud.firestore {
 
     match /referralCodes/{code} {
       allow get: if isValidId(code);
+      allow list: if isRole(['owner', 'ops']);
       allow create: if isValidId(code)
         && isEmailVerified()
         && isValidReferralCode(incoming())
         && incoming().code == code
         && (incoming().uid == request.auth.uid || isRole(['owner', 'ops']));
+      allow delete: if isValidId(code) && isRole(['owner']);
     }
 
     match /referrals/{referredUid} {
@@ -1323,6 +1327,7 @@ service cloud.firestore {
         && isValidReferral(incoming())
         && exists(/databases/$(database)/documents/referralCodes/$(incoming().code))
         && get(/databases/$(database)/documents/referralCodes/$(incoming().code)).data.uid == incoming().referrerUid;
+      allow delete: if isValidId(referredUid) && isRole(['owner']);
     }
 
     match /inquiries/{inquiryId} {

@@ -642,6 +642,7 @@ export interface AdminConsoleContextValue {
   ) => Promise<boolean>;
   rotateSigningSecretServer: () => Promise<boolean>;
   clearStagingDataServer: () => Promise<boolean>;
+  resetAttendeeDatabaseServer: (reason?: string) => Promise<boolean>;
   exportFullBackupServer: () => Promise<boolean>;
   exportAuditCsvServer: (filters: {
     actor?: string;
@@ -765,19 +766,10 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       });
       const contentType = (res.headers.get("content-type") || "").toLowerCase();
       if (!contentType.includes("application/json")) {
-        if (currentUser.email === PRIMARY_ADMIN_EMAIL && currentUser.emailVerified) {
-          setRole("owner");
-          setAccessDenied(false);
-          setSessionExpired(false);
-          setSignInState("ok");
-          setSignInErrorMessage("");
-          setCheckingAccess(false);
-          return;
-        }
         setAccessDenied(false);
         setSignInState("signin_failed");
         setSignInErrorMessage(
-          "Backend /api/admin/session did not return JSON on this subdomain. Make sure traffic to /api/* reaches the Node server.",
+          "Backend /api/admin/session returned HTML instead of JSON. Ensure /api/* traffic reaches the Express/Vercel serverless backend.",
         );
         setRole(null);
         setCheckingAccess(false);
@@ -848,16 +840,10 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
         setLastUpdatedAt(Date.now());
       }
     } catch {
-      if (currentUser.email === PRIMARY_ADMIN_EMAIL && currentUser.emailVerified) {
-        setRole("owner");
-        setAccessDenied(false);
-        setSignInState("ok");
-      } else {
-        setAccessDenied(true);
-        setSignInState("signin_failed");
-        setSignInErrorMessage("Could not reach session server.");
-        setRole(null);
-      }
+      setAccessDenied(false);
+      setSignInState("signin_failed");
+      setSignInErrorMessage("Could not reach admin session server (/api/admin/session).");
+      setRole(null);
     } finally {
       setCheckingAccess(false);
     }
@@ -1028,6 +1014,20 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
           credentials: "include",
           headers,
         });
+        const contentType = (res.headers.get("content-type") || "").toLowerCase();
+        if (!contentType.includes("application/json")) {
+          return {
+            res: { ok: false, status: res.status || 502 } as Response,
+            data: {
+              error: "API route returned HTML instead of JSON. Check Vercel /api serverless deployment.",
+            } as T & {
+              error?: string;
+              code?: string;
+              lockedBy?: string;
+              remote?: unknown;
+            },
+          };
+        }
         const data = (await res.json().catch(() => ({}))) as T & {
           error?: string;
           code?: string;
@@ -3770,6 +3770,36 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
     return true;
   }, [adminFetch, store]);
 
+  const resetAttendeeDatabaseServer = useCallback(
+    async (reason?: string) => {
+      const { ok, data } = await adminFetch<{
+        ok?: boolean;
+        deletedCounts?: {
+          registrations: number;
+          orders: number;
+          referrals: number;
+          referralCodes: number;
+        };
+      }>("/api/admin/settings/danger/reset-attendees", {
+        method: "POST",
+        body: JSON.stringify({ confirmWord: "RESET", reason }),
+      });
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Failed to reset attendee database.", "error");
+        return false;
+      }
+      const c = data.deletedCounts;
+      store.toast(
+        c
+          ? `Attendee DB reset: removed ${c.registrations} registrations, ${c.orders} orders, ${c.referrals} referrals, and ${c.referralCodes} codes.`
+          : "Attendee database and seat counters reset.",
+        "success",
+      );
+      return true;
+    },
+    [adminFetch, store],
+  );
+
   const exportFullBackupServer = useCallback(async () => {
     const token = await store.getIdToken();
     const res = await fetch("/api/admin/settings/danger/backup", {
@@ -4013,6 +4043,7 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       saveDataRequestServer,
       rotateSigningSecretServer,
       clearStagingDataServer,
+      resetAttendeeDatabaseServer,
       exportFullBackupServer,
       exportAuditCsvServer,
     }),
@@ -4108,6 +4139,7 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       reorderStudiosServer,
       requireRecentAuth,
       reserveSponsorSlotServer,
+      resetAttendeeDatabaseServer,
       resolveOrderServer,
       restoreContentVersion,
       retryEmailQueueServer,

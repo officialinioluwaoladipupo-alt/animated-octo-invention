@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { getApp, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth, type DecodedIdToken } from "firebase-admin/auth";
-import { createServer as createViteServer } from "vite";
 import firebaseConfig from "./firebase-applet-config.json" with { type: "json" };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -272,6 +271,58 @@ async function fsDeleteDoc(docPath: string, bearerToken: string): Promise<{ ok: 
     return { ok: false, error: errText };
   }
   return { ok: true };
+}
+
+async function fsListAllDocIds(colPath: string, bearerToken: string): Promise<string[]> {
+  const ids: string[] = [];
+  let pageToken = "";
+  while (true) {
+    const qs = new URLSearchParams({ pageSize: "300" });
+    if (pageToken) qs.set("pageToken", pageToken);
+    const r = await fetch(`${FIRESTORE_DOC_BASE}/${colPath}?${qs.toString()}`, {
+      headers: { Authorization: `Bearer ${bearerToken}` },
+    });
+    if (!r.ok) {
+      const errText = await r.text().catch(() => `HTTP ${r.status}`);
+      throw new Error(`Failed listing ${colPath}: ${errText}`);
+    }
+    const json = (await r.json()) as {
+      documents?: { name?: string }[];
+      nextPageToken?: string;
+    };
+    for (const doc of json.documents || []) {
+      const id = doc.name ? doc.name.split("/").pop() || "" : "";
+      if (id) ids.push(id);
+    }
+    if (!json.nextPageToken) break;
+    pageToken = json.nextPageToken;
+  }
+  return ids;
+}
+
+async function fsDeleteDocIds(
+  colPath: string,
+  ids: string[],
+  bearerToken: string,
+): Promise<{ deleted: number; failed: number; lastError?: string }> {
+  let deleted = 0;
+  let failed = 0;
+  let lastError: string | undefined;
+  const batchSize = 15;
+  for (let i = 0; i < ids.length; i += batchSize) {
+    const chunk = ids.slice(i, i + batchSize);
+    const results = await Promise.all(
+      chunk.map((id) => fsDeleteDoc(`${colPath}/${encodeURIComponent(id)}`, bearerToken)),
+    );
+    for (const res of results) {
+      if (res.ok) deleted += 1;
+      else {
+        failed += 1;
+        lastError = res.error;
+      }
+    }
+  }
+  return { deleted, failed, lastError };
 }
 
 interface FsCommitWrite {
@@ -758,7 +809,8 @@ function safeCallbackOrigin(raw: unknown, req?: Request): string | null {
       host === "127.0.0.1" ||
       host === "thethinkingarchitects.com.ng" ||
       host.endsWith(".thethinkingarchitects.com.ng") ||
-      host.endsWith(".run.app");
+      host.endsWith(".run.app") ||
+      host.endsWith(".vercel.app");
     return allowed ? parsed.origin : null;
   } catch {
     return null;
@@ -906,7 +958,7 @@ function buildSummitConfigWrite(
   };
 }
 
-async function startServer() {
+export function createApiApp() {
   const app = express();
   app.set("trust proxy", 1);
   app.use(express.json({ limit: "1mb" }));
@@ -8710,6 +8762,122 @@ h1{font-size:32px;margin:12px 0}.meta{font-family:monospace;font-size:13px;color
   );
 
   app.post(
+    "/api/admin/settings/danger/reset-attendees",
+    requireAdminRoles(["owner"], { highRisk: true }),
+    async (req: AuthedRequest, res: Response) => {
+      const token = req.rawToken;
+      if (!token) {
+        res.status(401).json({ error: "Bearer token required." });
+        return;
+      }
+      const body = (req.body ?? {}) as { confirmWord?: string; reason?: string };
+      if (String(body.confirmWord || "").trim() !== "RESET") {
+        res.status(400).json({ error: "Type RESET exactly to confirm attendee database reset." });
+        return;
+      }
+
+      try {
+        const [regIds, orderIds, referralIds, refCodeIds, liveCfg] = await Promise.all([
+          fsListAllDocIds("registrations", token),
+          fsListAllDocIds("orders", token),
+          fsListAllDocIds("referrals", token),
+          fsListAllDocIds("referralCodes", token),
+          fetchPublicSummitConfig(),
+        ]);
+
+        const [regRes, orderRes, refRes, codeRes] = await Promise.all([
+          fsDeleteDocIds("registrations", regIds, token),
+          fsDeleteDocIds("orders", orderIds, token),
+          fsDeleteDocIds("referrals", referralIds, token),
+          fsDeleteDocIds("referralCodes", refCodeIds, token),
+        ]);
+
+        const totalFailed = regRes.failed + orderRes.failed + refRes.failed + codeRes.failed;
+        if (totalFailed > 0) {
+          const sampleErr =
+            regRes.lastError || orderRes.lastError || refRes.lastError || codeRes.lastError || "";
+          res.status(500).json({
+            error: `Partial reset: ${totalFailed} document(s) could not be deleted. ${sampleErr}`.trim(),
+          });
+          return;
+        }
+
+        const nextFree = Number(liveCfg.freeCap ?? 100);
+        const nextStandardEb = Number(liveCfg.standardCap ?? 150);
+        const nextProEb = Number(liveCfg.proCap ?? 75);
+        const reason = String(body.reason || "").trim() || "Owner reset attendee database and seat counters";
+
+        const commitRes = await fsCommitWrites(
+          [
+            buildSummitConfigWrite(
+              liveCfg,
+              {
+                freeSeatsRemaining: nextFree,
+                standardEbRemaining: nextStandardEb,
+                proEbRemaining: nextProEb,
+              },
+              req.user!.email!,
+            ),
+            newAuditWrite({
+              uid: req.user!.uid,
+              email: req.user!.email!,
+              role: req.adminRole!,
+              action: "reset_attendee_database",
+              targetCollection: "registrations",
+              targetId: "all",
+              reason,
+              before: {
+                registrationsCount: regIds.length,
+                ordersCount: orderIds.length,
+                referralsCount: referralIds.length,
+                referralCodesCount: refCodeIds.length,
+                freeSeatsRemaining: liveCfg.freeSeatsRemaining,
+                standardEbRemaining: liveCfg.standardEbRemaining,
+                proEbRemaining: liveCfg.proEbRemaining,
+              },
+              after: {
+                registrationsDeleted: regRes.deleted,
+                ordersDeleted: orderRes.deleted,
+                referralsDeleted: refRes.deleted,
+                referralCodesDeleted: codeRes.deleted,
+                freeSeatsRemaining: nextFree,
+                standardEbRemaining: nextStandardEb,
+                proEbRemaining: nextProEb,
+              },
+              severity: "high_risk",
+              req,
+            }),
+          ],
+          token,
+        );
+
+        if (!commitRes.ok) {
+          res.status(500).json({ error: commitRes.error || "Deleted records but failed to reset seat counters." });
+          return;
+        }
+
+        res.json({
+          ok: true,
+          deletedCounts: {
+            registrations: regRes.deleted,
+            orders: orderRes.deleted,
+            referrals: refRes.deleted,
+            referralCodes: codeRes.deleted,
+          },
+          resetCounters: {
+            freeSeatsRemaining: nextFree,
+            standardEbRemaining: nextStandardEb,
+            proEbRemaining: nextProEb,
+          },
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to reset attendee database.";
+        res.status(500).json({ error: msg });
+      }
+    },
+  );
+
+  app.post(
     "/api/admin/settings/danger/backup",
     requireAdminRoles(["owner"], { highRisk: true }),
     async (req: AuthedRequest, res: Response) => {
@@ -8895,6 +9063,11 @@ h1{font-size:32px;margin:12px 0}.meta{font-family:monospace;font-size:13px;color
     },
   );
 
+  return app;
+}
+
+async function startLocalServer() {
+  const app = createApiApp();
   if (IS_PROD) {
     const distDir = path.resolve(__dirname, "dist");
     app.use(express.static(distDir));
@@ -8902,6 +9075,7 @@ h1{font-size:32px;margin:12px 0}.meta{font-family:monospace;font-size:13px;color
       res.sendFile(path.join(distDir, "index.html"));
     });
   } else {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false },
       appType: "spa",
@@ -8914,7 +9088,9 @@ h1{font-size:32px;margin:12px 0}.meta{font-family:monospace;font-size:13px;color
   });
 }
 
-startServer().catch((err) => {
-  console.error("Failed to start server:", err);
-  process.exit(1);
-});
+if (process.env.VERCEL !== "1" && !process.env.VERCEL_ENV) {
+  startLocalServer().catch((err) => {
+    console.error("Failed to start server:", err);
+    process.exit(1);
+  });
+}
