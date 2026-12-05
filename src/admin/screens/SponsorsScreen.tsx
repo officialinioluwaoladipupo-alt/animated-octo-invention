@@ -129,7 +129,7 @@ export function SponsorsScreen({
     sponsors.forEach((s) => {
       if (s.stage === "declined") return;
       const fin = sponsorFinance[s.id];
-      if (!fin) return;
+      if (!fin || fin.invoiceStatus === "cancelled") return;
       totalAgreed += Number(fin.amountNgn || 0);
       totalReceived += Number(fin.depositNgn || 0);
       const outstanding = Math.max(0, Number(fin.amountNgn || 0) - Number(fin.depositNgn || 0));

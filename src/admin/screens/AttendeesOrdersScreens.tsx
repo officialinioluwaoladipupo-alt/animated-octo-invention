@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { AEC_LOCATIONS, DISCIPLINES, naira } from "../../config";
 import { useSummit } from "../../store";
+import { computeRevenueMetrics, resolveOrderChargeNgn } from "../revenue";
 import { can, maskEmail } from "../rbac";
 import { useAdminConsole } from "../store";
 import type { AdminRegistrationExtended, OrderRecord } from "../types";
@@ -74,7 +75,7 @@ export function AttendeesScreen({
 
   const [search, setSearch] = useState(admin.globalSearch);
   const [segmentTab, setSegmentTab] = useState<
-    "all" | "waitlisted" | "free_live" | "paid_standard" | "paid_pro" | "comp"
+    "all" | "waitlisted" | "free_live" | "paid_standard" | "paid_pro" | "comp" | "refund_requested"
   >("all");
   const [countryFilter, setCountryFilter] = useState<string>("all");
   const [consentFilter, setConsentFilter] = useState<"all" | "updates_only" | "partners_only">("all");
@@ -125,6 +126,7 @@ export function AttendeesScreen({
       paid_standard: 0,
       paid_pro: 0,
       comp: 0,
+      refund_requested: 0,
     };
     attendees.forEach((a) => {
       if (a.status === "waitlisted") c.waitlisted += 1;
@@ -132,6 +134,7 @@ export function AttendeesScreen({
       if (a.status === "paid_standard") c.paid_standard += 1;
       if (a.status === "paid_pro") c.paid_pro += 1;
       if (a.compType) c.comp += 1;
+      if (a.refundStatus === "requested") c.refund_requested += 1;
     });
     return c;
   }, [attendees]);
@@ -141,6 +144,8 @@ export function AttendeesScreen({
     return attendees.filter((a) => {
       if (segmentTab === "comp") {
         if (!a.compType) return false;
+      } else if (segmentTab === "refund_requested") {
+        if (a.refundStatus !== "requested") return false;
       } else if (segmentTab !== "all" && a.status !== segmentTab) {
         return false;
       }
@@ -314,6 +319,7 @@ export function AttendeesScreen({
           { id: "paid_standard", label: "Standard", count: countsBySeg.paid_standard },
           { id: "paid_pro", label: "Pro", count: countsBySeg.paid_pro },
           { id: "comp", label: "Comp", count: countsBySeg.comp },
+          { id: "refund_requested", label: "Refund Requests", count: countsBySeg.refund_requested },
         ]}
       />
 
@@ -495,6 +501,11 @@ export function AttendeesScreen({
                       <li key={i}>• {line}</li>
                     ))}
                   </ul>
+                  {drawerReg.refundStatus === "requested" ? (
+                    <div className="mt-2 rounded-md border border-red-300 bg-red-50 px-2.5 py-1.5 font-space-mono text-[11px] text-red-900">
+                      Refund requested by attendee{drawerReg.paymentReference ? ` (Ref: ${drawerReg.paymentReference})` : ""}. Issue the refund in Paystack Dashboard, then go to Orders → Refund Requests → Inspect → Mark Refunded.
+                    </div>
+                  ) : null}
                   {drawerReg.emailAliases && drawerReg.emailAliases.length > 0 ? (
                     <p className="mt-1 font-space-mono text-[11px] text-black/70">
                       Aliases:{" "}
@@ -1131,14 +1142,21 @@ export function AttendeesScreen({
                       </td>
                     ) : null}
                     <td className="py-2 pr-3">
-                      <StatusPill tone={att.status.startsWith("paid") ? "green" : "purple"}>
-                        {att.status}
-                      </StatusPill>
-                      {att.compType ? (
-                        <span className="ml-1 font-space-mono text-[11px] uppercase text-[#6408cd]">
-                          COMP ({att.compType})
-                        </span>
-                      ) : null}
+                      <div className="flex flex-wrap items-center gap-1">
+                        <StatusPill tone={att.status.startsWith("paid") ? "green" : "purple"}>
+                          {att.status}
+                        </StatusPill>
+                        {att.refundStatus === "requested" ? (
+                          <StatusPill tone="red">Refund Requested</StatusPill>
+                        ) : att.refundStatus === "refunded" ? (
+                          <StatusPill tone="red">Refunded</StatusPill>
+                        ) : null}
+                        {att.compType ? (
+                          <span className="font-space-mono text-[11px] uppercase text-[#6408cd]">
+                            COMP ({att.compType})
+                          </span>
+                        ) : null}
+                      </div>
                     </td>
                     {showCols.paid ? (
                       <td className="py-2 pr-3">{naira(att.amountPaidNgn || 0)}</td>
@@ -1209,7 +1227,9 @@ export function OrdersScreen({
   const isOwner = role === "owner";
   const isSupport = role === "support";
 
-  const [tab, setTab] = useState<"all" | "needs_review" | "holds" | "reconciliation">("all");
+  const [tab, setTab] = useState<
+    "all" | "refund_requests" | "needs_review" | "holds" | "reconciliation"
+  >("all");
   const [showSmokeTests, setShowSmokeTests] = useState(false);
   const [inspectOrd, setInspectOrd] = useState<OrderRecord | null>(null);
   const [showRawJson, setShowRawJson] = useState(false);
@@ -1242,6 +1262,28 @@ export function OrdersScreen({
     () => orders.filter((o) => showSmokeTests || !o.smokeTest),
     [orders, showSmokeTests],
   );
+  const refundRequestedSet = useMemo(() => {
+    const uids = new Set<string>();
+    const emails = new Set<string>();
+    attendees.forEach((a) => {
+      if (a.refundStatus === "requested") {
+        if (a.uid) uids.add(a.uid);
+        if (a.email) emails.add(a.email.toLowerCase());
+      }
+    });
+    return { uids, emails };
+  }, [attendees]);
+  function isOrderRefundRequested(ord: OrderRecord): boolean {
+    if (ord.status === "refunded") return false;
+    if (ord.status !== "verified" && ord.status !== "paid") return false;
+    if (ord.uid && refundRequestedSet.uids.has(ord.uid)) return true;
+    if (ord.email && refundRequestedSet.emails.has(ord.email.toLowerCase())) return true;
+    return false;
+  }
+  const refundRequestedOrders = useMemo(
+    () => baseOrders.filter((o) => isOrderRefundRequested(o)),
+    [baseOrders, refundRequestedSet],
+  );
   const needsReview = useMemo(
     () => baseOrders.filter((o) => o.status === "needs_review"),
     [baseOrders],
@@ -1252,17 +1294,31 @@ export function OrdersScreen({
   );
 
   const visibleOrders = useMemo(() => {
+    if (tab === "refund_requests") return refundRequestedOrders;
     if (tab === "needs_review") return needsReview;
     if (tab === "holds") return pendingHolds;
     return baseOrders;
-  }, [baseOrders, needsReview, pendingHolds, tab]);
+  }, [baseOrders, needsReview, pendingHolds, refundRequestedOrders, tab]);
 
-  const regTotalCollected = useMemo(
+  const regByUid = useMemo(() => {
+    const m = new Map<string, AdminRegistrationExtended>();
+    attendees.forEach((a) => {
+      if (a.uid) m.set(a.uid, a);
+    });
+    return m;
+  }, [attendees]);
+
+  const orderRevenue = useMemo(
     () =>
-      attendees
-        .filter((a) => a.refundStatus !== "refunded")
-        .reduce((sum, a) => sum + (a.amountPaidNgn || 0), 0),
-    [attendees],
+      computeRevenueMetrics({
+        orders,
+        attendees,
+        sponsors: admin.sponsors,
+        sponsorFinance: admin.sponsorFinance,
+        upgradeRule: admin.config.upgradeRule,
+        includeSmokeTests: showSmokeTests,
+      }),
+    [admin.config.upgradeRule, admin.sponsorFinance, admin.sponsors, attendees, orders, showSmokeTests],
   );
 
   const latestRec = reconciliationRuns[0];
@@ -1284,12 +1340,13 @@ export function OrdersScreen({
   const isPostSept3 = Date.now() > Date.parse("2027-09-03T23:59:59Z");
 
   function openInspect(ord: OrderRecord) {
+    const resolvedAmt = resolveOrderChargeNgn(ord, baseOrders, regByUid, admin.config.upgradeRule);
     setInspectOrd(ord);
     setShowRawJson(false);
     setVerifyChecks(null);
     setResolveNote("");
     setRefundRefInput(ord.refundReference || "");
-    setRefundAmountInput(ord.amountNgn || 0);
+    setRefundAmountInput(resolvedAmt);
     setRestoreEarlyBird(false);
   }
 
@@ -1377,9 +1434,23 @@ export function OrdersScreen({
 
       <SummaryStrip
         items={[
-          { label: "Settled Total", value: naira(regTotalCollected) },
+          {
+            label: "Settled Total",
+            value: naira(orderRevenue.ticketsGross),
+            sub: `Net ${naira(orderRevenue.ticketsNet)}`,
+          },
+          {
+            label: "Refund Requests",
+            value: refundRequestedOrders.length,
+            tone: refundRequestedOrders.length > 0 ? "red" : "default",
+          },
           { label: "Needs Review", value: needsReview.length, tone: needsReview.length > 0 ? "red" : "default" },
-          { label: "Pending Holds", value: pendingHolds.length, tone: pendingHolds.length > 0 ? "amber" : "default" },
+          {
+            label: "Pending Holds",
+            value: pendingHolds.length,
+            sub: orderRevenue.pendingAmount > 0 ? naira(orderRevenue.pendingAmount) : undefined,
+            tone: pendingHolds.length > 0 ? "amber" : "default",
+          },
           { label: showSmokeTests ? "Orders (Live+Smoke)" : "Orders (Live)", value: baseOrders.length },
         ]}
       />
@@ -1389,6 +1460,7 @@ export function OrdersScreen({
         onChange={setTab}
         tabs={[
           { id: "all", label: "All Orders", count: baseOrders.length },
+          { id: "refund_requests", label: "Refund Requests", count: refundRequestedOrders.length },
           { id: "needs_review", label: "Needs Review", count: needsReview.length },
           { id: "holds", label: "Holds", count: pendingHolds.length },
           ...(canReconcile ? [{ id: "reconciliation" as const, label: "Reconciliation & Settlements" }] : []),
@@ -1399,7 +1471,7 @@ export function OrdersScreen({
       {inspectOrd && tab !== "reconciliation" ? (
         <Card
           title={`Order ${inspectOrd.reference}`}
-          kicker={`${inspectOrd.tier.toUpperCase()} (${inspectOrd.priceType}) · ${naira(inspectOrd.amountNgn)} · ${inspectOrd.status.toUpperCase()}`}
+          kicker={`${inspectOrd.tier.toUpperCase()} (${inspectOrd.priceType}) · ${naira(resolveOrderChargeNgn(inspectOrd, baseOrders, regByUid, admin.config.upgradeRule))} · ${inspectOrd.status.toUpperCase()}`}
           right={
             <button
               type="button"
@@ -1585,6 +1657,11 @@ export function OrdersScreen({
                   <p className="font-space-mono text-[12px] font-bold uppercase text-red-800">
                     Mark Refunded (Level 3 + Step-Up Re-Auth)
                   </p>
+                  {isOrderRefundRequested(inspectOrd) ? (
+                    <p className="mt-1 font-space-mono text-[11px] font-bold text-red-800">
+                      Attendee requested a refund from their pass portal. First issue the refund in your Paystack Dashboard to get the Paystack refund reference, then paste it below to revoke the pass and log the refund.
+                    </p>
+                  ) : null}
                   {isPostSept3 ? (
                     <p className="mt-1 font-space-mono text-[11px] text-amber-900">
                       Notice: Standard refund cutoff (3 Sept 2027) has passed. This refund will be flagged as a post-cutoff goodwill refund.
@@ -1908,24 +1985,31 @@ export function OrdersScreen({
                       <td className="py-2 pr-3 uppercase">
                         {ord.tier} ({ord.priceType})
                       </td>
-                      <td className="py-2 pr-3">{naira(ord.amountNgn)}</td>
+                      <td className="py-2 pr-3">
+                        {naira(resolveOrderChargeNgn(ord, baseOrders, regByUid, admin.config.upgradeRule))}
+                      </td>
                       {canReconcile ? (
                         <td className="py-2 pr-3">
                           {ord.feeKobo ? naira(Math.round(ord.feeKobo / 100)) : "—"}
                         </td>
                       ) : null}
                       <td className="py-2 pr-3">
-                        <StatusPill
-                          tone={
-                            ord.status === "verified" || ord.status === "paid"
-                              ? "green"
-                              : ord.status === "needs_review" || ord.status === "refunded"
-                                ? "red"
-                                : "amber"
-                          }
-                        >
-                          {ord.status}
-                        </StatusPill>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <StatusPill
+                            tone={
+                              ord.status === "verified" || ord.status === "paid"
+                                ? "green"
+                                : ord.status === "needs_review" || ord.status === "refunded"
+                                  ? "red"
+                                  : "amber"
+                            }
+                          >
+                            {ord.status}
+                          </StatusPill>
+                          {isOrderRefundRequested(ord) ? (
+                            <StatusPill tone="red">refund requested</StatusPill>
+                          ) : null}
+                        </div>
                       </td>
                       <td className="py-2 pr-3">
                         <button

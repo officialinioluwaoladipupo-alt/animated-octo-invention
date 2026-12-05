@@ -85,8 +85,13 @@ function PaystackReturnHandler() {
         });
         const data = (await res.json()) as {
           verified?: boolean;
+          mode?: "paystack" | "sandbox";
           reference?: string;
+          chargeNgn?: number;
           totalNgn?: number;
+          feeKobo?: number;
+          channel?: string;
+          paidAt?: string;
           error?: string;
         };
         if (!res.ok || !data.verified || !data.reference || !data.totalNgn) {
@@ -120,7 +125,12 @@ function PaystackReturnHandler() {
 
         const ok = await store.completeVerifiedPurchase({
           tier,
+          chargeNgn: data.chargeNgn,
           totalNgn: data.totalNgn,
+          feeKobo: data.feeKobo,
+          orderMode: data.mode === "paystack" ? "live" : "sandbox",
+          channel: data.channel,
+          paidAt: data.paidAt,
           paymentReference: data.reference,
           earlyBird,
           profile: storedProfile,

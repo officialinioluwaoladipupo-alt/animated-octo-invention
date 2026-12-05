@@ -638,8 +638,13 @@ function CheckoutForm({ tier }: { tier: PaidTier }) {
       });
       const verifyData = (await verifyRes.json()) as {
         verified?: boolean;
+        mode?: "paystack" | "sandbox";
         reference?: string;
+        chargeNgn?: number;
         totalNgn?: number;
+        feeKobo?: number;
+        channel?: string;
+        paidAt?: string;
         error?: string;
       };
 
@@ -652,7 +657,12 @@ function CheckoutForm({ tier }: { tier: PaidTier }) {
 
       const saved = await store.completeVerifiedPurchase({
         tier,
+        chargeNgn: verifyData.chargeNgn,
         totalNgn: verifyData.totalNgn,
+        feeKobo: verifyData.feeKobo,
+        orderMode: verifyData.mode === "paystack" ? "live" : "sandbox",
+        channel: verifyData.channel,
+        paidAt: verifyData.paidAt,
         paymentReference: verifyData.reference,
         earlyBird: price?.earlyBird ?? false,
         profile: {

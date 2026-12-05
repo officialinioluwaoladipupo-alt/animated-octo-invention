@@ -120,6 +120,7 @@ export const ADMIN_NAV: NavItemDef[] = [
 
   { key: "attendees", group: "audience", label: "Attendees", shortLabel: "Guests", requiredCap: "attendees_view" },
   { key: "orders", group: "audience", label: "Orders", shortLabel: "Orders", requiredCap: "orders_view" },
+  { key: "refunds", group: "audience", label: "Refunds", shortLabel: "Refunds", requiredCap: "orders_resolve" },
   { key: "pricing", group: "audience", label: "Tickets & Seats", shortLabel: "Tickets", requiredCap: "pricing_view" },
   { key: "studios", group: "audience", label: "Studios & Leads", shortLabel: "Studios", requiredCap: "attendees_view" },
 

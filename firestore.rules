@@ -33,7 +33,9 @@ service cloud.firestore {
 
     function isPrimaryAdminEmail() {
       return isEmailVerified()
-        && request.auth.token.email == 'officialinioluwaoladipupo@gmail.com';
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'officialinioluwaoladipupo@gmail.com';
     }
 
     function hasActiveAdminDoc() {
@@ -120,7 +122,8 @@ service cloud.firestore {
         'reconciliationTime', 'retentionReviewDate', 'privacyEffectiveDate', 'termsEffectiveDate',
         'reconsentRequired', 'emailQueuePaused', 'sessionSigningKeyVersion',
         'environment', 'termsVersion', 'privacyVersion', 'allowlistNote',
-        'lastBackupAt', 'lastWebhookAt', 'lastCronRunAt',
+        'lastBackupAt', 'lastWebhookAt', 'lastCronRunAt', 'lastHealthCheckAt',
+        'manualGuards', 'killSwitchChangedAt',
         'version', 'lastEditedBy', 'updatedAt'
       ])
       && data.phase in ['waitlist', 'open', 'live', 'after']
@@ -1082,7 +1085,7 @@ service cloud.firestore {
 
     match /registrations/{uid} {
       allow get: if isValidId(uid) && (isOwner(uid) || isRole(['owner', 'ops', 'support']));
-      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isRole(['owner', 'ops', 'support']));
+      allow list: if isRole(['owner', 'ops', 'support']) || (isSignedIn() && resource.data.uid == request.auth.uid);
 
       allow create: if isValidId(uid)
         && isEmailVerified()
@@ -1177,9 +1180,8 @@ service cloud.firestore {
         (isSignedIn() && existing().uid == request.auth.uid) ||
         isRole(['owner', 'ops', 'finance', 'support'])
       );
-      allow list: if isSignedIn() && (
-        resource.data.uid == request.auth.uid ||
-        isRole(['owner', 'ops', 'finance', 'support'])
+      allow list: if isRole(['owner', 'ops', 'finance', 'support']) || (
+        isSignedIn() && resource.data.uid == request.auth.uid
       );
       allow create: if isValidId(orderId) && isEmailVerified() && isValidOrder(incoming()) && incoming().createdAt == request.time && (
         isRole(['owner', 'finance', 'ops']) ||
@@ -1316,10 +1318,11 @@ service cloud.firestore {
         (isSignedIn() && existing().referrerUid == request.auth.uid) ||
         isRole(['owner', 'ops'])
       );
-      allow list: if isSignedIn() && (
-        resource.data.referredUid == request.auth.uid ||
-        resource.data.referrerUid == request.auth.uid ||
-        isRole(['owner', 'ops'])
+      allow list: if isRole(['owner', 'ops']) || (
+        isSignedIn() && (
+          resource.data.referredUid == request.auth.uid ||
+          resource.data.referrerUid == request.auth.uid
+        )
       );
       allow create: if isValidId(referredUid)
         && isEmailVerified()
@@ -1335,9 +1338,8 @@ service cloud.firestore {
         (isSignedIn() && existing().uid == request.auth.uid) ||
         isRole(['owner', 'ops'])
       );
-      allow list: if isSignedIn() && (
-        resource.data.uid == request.auth.uid ||
-        isRole(['owner', 'ops'])
+      allow list: if isRole(['owner', 'ops']) || (
+        isSignedIn() && resource.data.uid == request.auth.uid
       );
       allow create: if isValidId(inquiryId)
         && isEmailVerified()

@@ -1,12 +1,23 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { getApp, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth, type DecodedIdToken } from "firebase-admin/auth";
-import firebaseConfig from "./firebase-applet-config.json" with { type: "json" };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const firebaseConfigPath = [
+  path.resolve(__dirname, "firebase-applet-config.json"),
+  path.resolve(process.cwd(), "firebase-applet-config.json"),
+].find((p) => fs.existsSync(p));
+if (!firebaseConfigPath) {
+  throw new Error("firebase-applet-config.json not found");
+}
+const firebaseConfig = JSON.parse(fs.readFileSync(firebaseConfigPath, "utf8")) as {
+  projectId: string;
+  firestoreDatabaseId: string;
+};
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === "production";
 const PRIMARY_OWNER_EMAIL = "officialinioluwaoladipupo@gmail.com";
@@ -238,12 +249,16 @@ function parseFsDoc(doc: { name?: string; fields?: Record<string, FsValue> }): R
 }
 
 async function fsGetDoc(docPath: string, bearerToken?: string): Promise<Record<string, unknown> | null> {
-  const headers: Record<string, string> = {};
-  if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
-  const r = await fetch(`${FIRESTORE_DOC_BASE}/${docPath}`, { headers });
-  if (!r.ok) return null;
-  const json = (await r.json()) as { name?: string; fields?: Record<string, FsValue> };
-  return parseFsDoc(json);
+  try {
+    const headers: Record<string, string> = {};
+    if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+    const r = await fetch(`${FIRESTORE_DOC_BASE}/${docPath}`, { headers });
+    if (!r.ok) return null;
+    const json = (await r.json()) as { name?: string; fields?: Record<string, FsValue> };
+    return parseFsDoc(json);
+  } catch {
+    return null;
+  }
 }
 
 async function fsListCollection(
@@ -1116,7 +1131,14 @@ export function createApiApp() {
               currency: "NGN",
               reference,
               callback_url: callbackUrl,
-              metadata: { uid: user.uid, tier, earlyBird, totalNgn },
+              metadata: {
+                uid: user.uid,
+                tier,
+                earlyBird,
+                chargeNgn,
+                totalNgn,
+                isUpgrade: tier === "pro" && alreadyPaidNgn > 0,
+              },
             }),
           });
           const data = (await response.json()) as {
@@ -1193,8 +1215,10 @@ export function createApiApp() {
               amount?: number;
               fees?: number;
               currency?: string;
+              channel?: string;
+              paid_at?: string;
               customer?: { email?: string };
-              metadata?: { uid?: string; tier?: string; totalNgn?: number };
+              metadata?: { uid?: string; tier?: string; totalNgn?: number; chargeNgn?: number };
             };
           };
           if (!response.ok || !data.status || !data.data) {
@@ -1214,9 +1238,10 @@ export function createApiApp() {
           const minExpected =
             tier === "standard" ? liveCfg.standardEarlyPrice : liveCfg.proEarlyPrice;
           const paidNgn = Math.floor((tx.amount || 0) / 100);
+          const metaTotal = Number(tx.metadata?.totalNgn);
           const totalNgn =
-            typeof tx.metadata?.totalNgn === "number" && tx.metadata.totalNgn >= minExpected
-              ? tx.metadata.totalNgn
+            Number.isFinite(metaTotal) && metaTotal >= minExpected
+              ? Math.floor(metaTotal)
               : paidNgn;
           if (totalNgn < minExpected) {
             res.status(400).json({ error: "Paid amount is below tier minimum." });
@@ -1224,7 +1249,16 @@ export function createApiApp() {
           }
           const feeKobo =
             typeof tx.fees === "number" ? tx.fees : estimatePaystackFeeKobo(paidNgn);
-          res.json({ verified: true, mode: "paystack", reference, totalNgn, feeKobo });
+          res.json({
+            verified: true,
+            mode: "paystack",
+            reference,
+            chargeNgn: paidNgn,
+            totalNgn,
+            feeKobo,
+            channel: tx.channel || "card",
+            paidAt: tx.paid_at || new Date().toISOString(),
+          });
           return;
         } catch {
           res.status(502).json({ error: "Unable to verify transaction with Paystack." });
@@ -1250,8 +1284,11 @@ export function createApiApp() {
         verified: true,
         mode: "sandbox",
         reference,
+        chargeNgn,
         totalNgn,
         feeKobo: estimatePaystackFeeKobo(chargeNgn),
+        channel: "card",
+        paidAt: new Date().toISOString(),
       });
     },
   );
@@ -2305,20 +2342,18 @@ export function createApiApp() {
         return;
       }
 
-      const nextOrder: Record<string, unknown> = {
-        ...order,
+      const orderPatch: Record<string, unknown> = {
         status: "abandoned",
         reviewReason: "Hold released manually by Owner",
-        version: Number(order.version || 1) + 1,
+        version: Math.floor(Number(order.version || 1)) + 1,
       };
-      delete nextOrder.id;
-      delete nextOrder.updatedAt;
 
       const r = await fsCommitWrites(
         [
           {
             docPath: `orders/${orderId}`,
-            data: nextOrder,
+            data: orderPatch,
+            updateMask: Object.keys(orderPatch),
             serverTimeFields: ["updatedAt"],
           },
           newAuditWrite({
@@ -5434,22 +5469,25 @@ ${bankBlock}
       });
 
       const nextStatus = allPass ? "verified" : "needs_review";
-      const nextOrder: Record<string, unknown> = {
-        ...order,
-        status: order.status === "refunded" ? "refunded" : nextStatus,
-        feeKobo,
-        channel,
-        paidAt,
+      const finalOrderStatus = order.status === "refunded" ? "refunded" : nextStatus;
+      const orderPatch: Record<string, unknown> = {
+        status: finalOrderStatus,
+        feeKobo: Math.round(feeKobo),
+        channel: String(channel).slice(0, 40),
+        paidAt: String(paidAt).slice(0, 64),
         paystackRaw: JSON.stringify(rawPayload).slice(0, 3900),
         events: events.slice(0, 40),
-        version: Number(order.version || 1) + 1,
+        version: Math.floor(Number(order.version || 1)) + 1,
       };
-      delete nextOrder.id;
-      delete nextOrder.updatedAt;
 
       await fsCommitWrites(
         [
-          { docPath: `orders/${orderId}`, data: nextOrder, serverTimeFields: ["updatedAt"] },
+          {
+            docPath: `orders/${orderId}`,
+            data: orderPatch,
+            updateMask: Object.keys(orderPatch),
+            serverTimeFields: ["updatedAt"],
+          },
           newAuditWrite({
             uid: req.user!.uid,
             email: req.user!.email!,
@@ -5462,7 +5500,7 @@ ${bankBlock}
         ],
         token,
       );
-      res.json({ ok: true, status: nextOrder.status, checks, gatewayResponse, feeKobo });
+      res.json({ ok: true, status: finalOrderStatus, checks, gatewayResponse, feeKobo });
     },
   );
 
@@ -5510,20 +5548,22 @@ ${bankBlock}
         nextStatus = "needs_review";
       }
 
-      const nextOrder: Record<string, unknown> = {
-        ...order,
+      const orderPatch: Record<string, unknown> = {
         status: nextStatus,
         reviewReason: `${reasonCode}: ${note}`.slice(0, 300),
         adminNote: note.slice(0, 400),
         confirmationSource: "manual",
         events: events.slice(0, 40),
-        version: Number(order.version || 1) + 1,
+        version: Math.floor(Number(order.version || 1)) + 1,
       };
-      delete nextOrder.id;
-      delete nextOrder.updatedAt;
 
       const writes: FsCommitWrite[] = [
-        { docPath: `orders/${orderId}`, data: nextOrder, serverTimeFields: ["updatedAt"] },
+        {
+          docPath: `orders/${orderId}`,
+          data: orderPatch,
+          updateMask: Object.keys(orderPatch),
+          serverTimeFields: ["updatedAt"],
+        },
         newAuditWrite({
           uid: req.user!.uid,
           email: req.user!.email!,
@@ -5546,19 +5586,17 @@ ${bankBlock}
           actor: req.user!.email!.toLowerCase(),
           at: new Date().toISOString(),
         });
-        const nextReg: Record<string, unknown> = {
-          ...reg,
+        const regPatch: Record<string, unknown> = {
           status: targetTier,
-          amountPaidNgn: Math.max(Number(reg.amountPaidNgn || 0), Number(order.amountNgn || 0)),
-          paymentReference: String(order.reference || reg.paymentReference || ""),
+          amountPaidNgn: Math.round(Math.max(Number(reg.amountPaidNgn || 0), Number(order.amountNgn || 0))),
+          paymentReference: String(order.reference || reg.paymentReference || "").slice(0, 128),
           timeline: timeline.slice(0, 50),
-          version: Number(reg.version || 1) + 1,
+          version: Math.floor(Number(reg.version || 1)) + 1,
         };
-        delete nextReg.id;
-        delete nextReg.updatedAt;
         writes.push({
           docPath: `registrations/${String(order.uid)}`,
-          data: nextReg,
+          data: regPatch,
+          updateMask: Object.keys(regPatch),
           serverTimeFields: ["updatedAt"],
         });
 
@@ -5629,7 +5667,7 @@ ${bankBlock}
       const goodwillRefund = Date.now() > cutoffMs;
       const refundAmountNgn = Math.max(
         0,
-        Math.round(Number(b.refundAmountNgn ?? order.amountNgn ?? 0)),
+        Math.min(1000000, Math.round(Number(b.refundAmountNgn ?? order.amountNgn ?? 0))),
       );
 
       const events = Array.isArray(order.events) ? [...order.events] : [];
@@ -5640,21 +5678,23 @@ ${bankBlock}
         at: new Date().toISOString(),
       });
 
-      const nextOrder: Record<string, unknown> = {
-        ...order,
+      const orderPatch: Record<string, unknown> = {
         status: "refunded",
         refundReference,
         refundAmountNgn,
         goodwillRefund,
         adminNote: reason.slice(0, 400),
         events: events.slice(0, 40),
-        version: Number(order.version || 1) + 1,
+        version: Math.floor(Number(order.version || 1)) + 1,
       };
-      delete nextOrder.id;
-      delete nextOrder.updatedAt;
 
       const writes: FsCommitWrite[] = [
-        { docPath: `orders/${orderId}`, data: nextOrder, serverTimeFields: ["updatedAt"] },
+        {
+          docPath: `orders/${orderId}`,
+          data: orderPatch,
+          updateMask: Object.keys(orderPatch),
+          serverTimeFields: ["updatedAt"],
+        },
         newAuditWrite({
           uid: req.user!.uid,
           email: req.user!.email!,
@@ -5677,26 +5717,23 @@ ${bankBlock}
           actor: req.user!.email!.toLowerCase(),
           at: new Date().toISOString(),
         });
-        const nextReg: Record<string, unknown> =
+        const regPatch: Record<string, unknown> =
           req.adminRole === "owner"
             ? {
-                ...reg,
                 status: "waitlisted",
                 refundStatus: "refunded",
                 timeline: timeline.slice(0, 50),
-                version: Number(reg.version || 1) + 1,
+                version: Math.floor(Number(reg.version || 1)) + 1,
               }
             : {
-                ...reg,
                 refundStatus: "refunded",
                 timeline: timeline.slice(0, 50),
-                version: Number(reg.version || 1) + 1,
+                version: Math.floor(Number(reg.version || 1)) + 1,
               };
-        delete nextReg.id;
-        delete nextReg.updatedAt;
         writes.push({
           docPath: `registrations/${String(order.uid)}`,
-          data: nextReg,
+          data: regPatch,
+          updateMask: Object.keys(regPatch),
           serverTimeFields: ["updatedAt"],
         });
       }
@@ -5713,6 +5750,1137 @@ ${bankBlock}
         return;
       }
       res.json({ ok: true, goodwillRefund, restoredEarlyBird: restoreEarlyBird && req.adminRole === "owner" });
+    },
+  );
+
+  app.get(
+    "/api/admin/refunds/transactions",
+    requireAdminRoles(["owner", "finance"]),
+    async (req: AuthedRequest, res: Response) => {
+      const token = req.rawToken;
+      if (!token) {
+        res.status(401).json({ error: "Bearer token required." });
+        return;
+      }
+      const perPageRaw = Number(req.query.perPage ?? 50);
+      const pageRaw = Number(req.query.page ?? 1);
+      const perPage = Number.isFinite(perPageRaw) ? Math.max(10, Math.min(100, Math.floor(perPageRaw))) : 50;
+      const page = Number.isFinite(pageRaw) ? Math.max(1, Math.min(20, Math.floor(pageRaw))) : 1;
+
+      const paystackKey = process.env.PAYSTACK_SECRET_KEY;
+      const canListRegs = req.adminRole === "owner";
+
+      const [orders, regs] = await Promise.all([
+        fsListCollection("orders", token, 500),
+        canListRegs ? fsListCollection("registrations", token, 500) : Promise.resolve([]),
+      ]);
+
+      const orderByRef = new Map<string, Record<string, unknown>>();
+      orders.forEach((o) => {
+        const ref = String(o.reference || o.id || "").trim();
+        if (ref) orderByRef.set(ref, o);
+      });
+
+      const regByUid = new Map<string, Record<string, unknown>>();
+      const regByEmail = new Map<string, Record<string, unknown>>();
+      const regByPaymentRef = new Map<string, Record<string, unknown>>();
+      regs.forEach((r) => {
+        const uid = String(r.uid || r.id || "").trim();
+        const email = String(r.email || "").trim().toLowerCase();
+        const payRef = String(r.paymentReference || "").trim();
+        if (uid) regByUid.set(uid, r);
+        if (email) regByEmail.set(email, r);
+        if (payRef) regByPaymentRef.set(payRef, r);
+      });
+
+      if (paystackKey) {
+        try {
+          const txUrl = `https://api.paystack.co/transaction?status=success&perPage=${perPage}&page=${page}`;
+          const refundUrl = `https://api.paystack.co/refund?perPage=100`;
+
+          const [txRes, refundRes] = await Promise.all([
+            fetch(txUrl, { headers: { Authorization: `Bearer ${paystackKey}` } }),
+            fetch(refundUrl, { headers: { Authorization: `Bearer ${paystackKey}` } }).catch(() => null),
+          ]);
+
+          const txJson = (await txRes.json()) as {
+            status?: boolean;
+            message?: string;
+            meta?: { total?: number; page?: number; perPage?: number };
+            data?: Array<{
+              id?: number | string;
+              domain?: string;
+              status?: string;
+              reference?: string;
+              amount?: number;
+              fees?: number;
+              currency?: string;
+              channel?: string;
+              gateway_response?: string;
+              paid_at?: string;
+              created_at?: string;
+              customer?: { email?: string; first_name?: string; last_name?: string };
+              metadata?: { uid?: string; tier?: string; priceType?: string } & Record<string, unknown>;
+            }>;
+          };
+
+          if (!txRes.ok || !txJson.status || !Array.isArray(txJson.data)) {
+            res.status(502).json({
+              error: txJson.message || "Failed to fetch transactions from Paystack API.",
+            });
+            return;
+          }
+
+          type PsRefundEntry = {
+            id?: number | string;
+            status?: string;
+            amount?: number;
+            refunded_at?: string;
+            created_at?: string;
+            transaction?: number | { id?: number | string; reference?: string };
+            transaction_reference?: string;
+          };
+
+          const refundByRef = new Map<string, PsRefundEntry>();
+          const refundByTxId = new Map<string, PsRefundEntry>();
+
+          if (refundRes && refundRes.ok) {
+            const refundJson = (await refundRes.json().catch(() => ({}))) as {
+              status?: boolean;
+              data?: PsRefundEntry[];
+            };
+            if (refundJson.status && Array.isArray(refundJson.data)) {
+              refundJson.data.forEach((rf) => {
+                const refFromField = String(rf.transaction_reference || "").trim();
+                const refFromObj =
+                  rf.transaction && typeof rf.transaction === "object"
+                    ? String(rf.transaction.reference || "").trim()
+                    : "";
+                const txId =
+                  rf.transaction && typeof rf.transaction === "object"
+                    ? String(rf.transaction.id || "")
+                    : rf.transaction
+                      ? String(rf.transaction)
+                      : "";
+                const ref = refFromField || refFromObj;
+                if (ref && !refundByRef.has(ref)) refundByRef.set(ref, rf);
+                if (txId && !refundByTxId.has(txId)) refundByTxId.set(txId, rf);
+              });
+            }
+          }
+
+          const transactions = txJson.data
+            .filter((tx) => tx.status === "success" && tx.reference)
+            .map((tx) => {
+              const reference = String(tx.reference || "");
+              const txId = tx.id !== undefined && tx.id !== null ? String(tx.id) : "";
+              const email = String(tx.customer?.email || "").trim().toLowerCase();
+              const order = orderByRef.get(reference);
+              const metaUid =
+                tx.metadata && typeof tx.metadata.uid === "string" ? tx.metadata.uid : undefined;
+              const lookupUid = String(order?.uid || metaUid || "").trim();
+              const reg =
+                (lookupUid ? regByUid.get(lookupUid) : undefined) ||
+                regByPaymentRef.get(reference) ||
+                (email ? regByEmail.get(email) : undefined);
+              const psRefund = refundByRef.get(reference) || (txId ? refundByTxId.get(txId) : undefined);
+
+              const customerNameParts = [
+                tx.customer?.first_name || "",
+                tx.customer?.last_name || "",
+              ]
+                .map((s) => s.trim())
+                .filter(Boolean);
+              const customerName = customerNameParts.join(" ") || undefined;
+
+              const amountKobo = Math.max(0, Math.round(Number(tx.amount || 0)));
+              const amountNgn = Math.floor(amountKobo / 100);
+              const feeKobo =
+                typeof tx.fees === "number" && Number.isFinite(tx.fees)
+                  ? Math.max(0, Math.round(tx.fees))
+                  : undefined;
+
+              const psRefundId = psRefund?.id !== undefined ? String(psRefund.id) : undefined;
+              const psRefundAmountNgn =
+                typeof psRefund?.amount === "number" && Number.isFinite(psRefund.amount)
+                  ? Math.floor(psRefund.amount / 100)
+                  : undefined;
+              const alreadyRefunded =
+                order?.status === "refunded" ||
+                Boolean(
+                  psRefund &&
+                    String(psRefund.status || "").toLowerCase() !== "failed",
+                );
+              const ledgerSyncNeeded =
+                alreadyRefunded &&
+                Boolean(
+                  (order && order.status !== "refunded") ||
+                    (reg && reg.refundStatus !== "refunded"),
+                );
+
+              return {
+                reference,
+                paystackTxId: txId || undefined,
+                email: email || String(order?.email || "").toLowerCase(),
+                customerName,
+                amountNgn,
+                amountKobo,
+                feeKobo,
+                currency: String(tx.currency || "NGN").toUpperCase(),
+                channel: String(tx.channel || order?.channel || "card"),
+                gatewayResponse: String(tx.gateway_response || "Successful"),
+                paidAt: String(tx.paid_at || tx.created_at || order?.paidAt || ""),
+                domain: tx.domain === "live" ? ("live" as const) : ("test" as const),
+                orderId: order ? String(order.id || reference) : undefined,
+                orderStatus: order?.status ? String(order.status) : undefined,
+                tier: order?.tier === "pro" || order?.tier === "standard" ? order.tier : undefined,
+                priceType:
+                  typeof order?.priceType === "string" ? order.priceType : undefined,
+                attendeeUid: lookupUid || undefined,
+                attendeeName: reg?.displayName ? String(reg.displayName) : customerName,
+                attendeeStatus: reg?.status ? String(reg.status) : undefined,
+                attendeeRefundStatus: reg?.refundStatus ? String(reg.refundStatus) : undefined,
+                refundReference:
+                  (order?.refundReference ? String(order.refundReference) : undefined) ||
+                  (psRefundId ? `PS_REF_${psRefundId}` : undefined),
+                refundAmountNgn:
+                  order?.refundAmountNgn !== undefined
+                    ? Number(order.refundAmountNgn)
+                    : psRefundAmountNgn,
+                paystackRefundId: psRefundId,
+                paystackRefundStatus: psRefund?.status ? String(psRefund.status) : undefined,
+                paystackRefundedAt: psRefund?.refunded_at
+                  ? String(psRefund.refunded_at)
+                  : psRefund?.created_at
+                    ? String(psRefund.created_at)
+                    : undefined,
+                alreadyRefunded,
+                ledgerSyncNeeded,
+              };
+            });
+
+          res.json({
+            ok: true,
+            mode: "live",
+            transactions,
+            meta: {
+              page,
+              perPage,
+              total: Number(txJson.meta?.total ?? transactions.length),
+            },
+          });
+          return;
+        } catch (err) {
+          console.error("Paystack transaction list error:", err);
+          res.status(502).json({ error: "Network error reaching Paystack API." });
+          return;
+        }
+      }
+
+      // Sandbox fallback when PAYSTACK_SECRET_KEY is not configured
+      const successfulOrders = orders
+        .filter(
+          (o) =>
+            !o.smokeTest &&
+            (o.status === "paid" || o.status === "verified" || o.status === "refunded"),
+        )
+        .sort((a, b) => {
+          const msA = Date.parse(String(a.paidAt || a.createdAt || "")) || 0;
+          const msB = Date.parse(String(b.paidAt || b.createdAt || "")) || 0;
+          return msB - msA;
+        });
+
+      const start = (page - 1) * perPage;
+      const slice = successfulOrders.slice(start, start + perPage);
+      const transactions = slice.map((o) => {
+        const reference = String(o.reference || o.id || "");
+        const email = String(o.email || "").toLowerCase();
+        const uid = String(o.uid || "").trim();
+        const reg =
+          (uid ? regByUid.get(uid) : undefined) ||
+          regByPaymentRef.get(reference) ||
+          (email ? regByEmail.get(email) : undefined);
+        const amountNgn = Math.max(0, Math.round(Number(o.amountNgn || 0)));
+        const alreadyRefunded = o.status === "refunded";
+        const ledgerSyncNeeded =
+          alreadyRefunded && Boolean(reg && reg.refundStatus !== "refunded");
+        return {
+          reference,
+          email,
+          customerName: reg?.displayName ? String(reg.displayName) : undefined,
+          amountNgn,
+          amountKobo: amountNgn * 100,
+          feeKobo:
+            typeof o.feeKobo === "number" && Number.isFinite(o.feeKobo)
+              ? Math.round(o.feeKobo)
+              : estimatePaystackFeeKobo(amountNgn),
+          currency: "NGN",
+          channel: String(o.channel || "card"),
+          gatewayResponse: "Sandbox verified",
+          paidAt: String(o.paidAt || o.createdAt || ""),
+          domain: "sandbox" as const,
+          orderId: String(o.id || reference),
+          orderStatus: String(o.status),
+          tier: o.tier === "pro" || o.tier === "standard" ? o.tier : undefined,
+          priceType: typeof o.priceType === "string" ? o.priceType : undefined,
+          attendeeUid: uid || undefined,
+          attendeeName: reg?.displayName ? String(reg.displayName) : undefined,
+          attendeeStatus: reg?.status ? String(reg.status) : undefined,
+          attendeeRefundStatus: reg?.refundStatus ? String(reg.refundStatus) : undefined,
+          refundReference: o.refundReference ? String(o.refundReference) : undefined,
+          refundAmountNgn:
+            o.refundAmountNgn !== undefined ? Number(o.refundAmountNgn) : undefined,
+          paystackRefundStatus: o.status === "refunded" ? "processed" : undefined,
+          alreadyRefunded,
+          ledgerSyncNeeded,
+        };
+      });
+
+      res.json({
+        ok: true,
+        mode: "sandbox",
+        transactions,
+        meta: { page, perPage, total: successfulOrders.length },
+      });
+    },
+  );
+
+  app.post(
+    "/api/admin/refunds/initiate",
+    requireAdminRoles(["owner", "finance"], { highRisk: true }),
+    async (req: AuthedRequest, res: Response) => {
+      const token = req.rawToken;
+      if (!token) {
+        res.status(401).json({ error: "Bearer token required." });
+        return;
+      }
+
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      const reference = String(b.reference || "").trim();
+      const confirmWord = String(b.confirmWord || "").trim();
+      const reason = String(b.reason || "").trim();
+      const restoreEarlyBird = Boolean(b.restoreEarlyBird);
+      const hasAmountOverride =
+        b.amountNgn !== undefined && b.amountNgn !== null && String(b.amountNgn).trim() !== "";
+      const requestedAmountNgn = hasAmountOverride ? Number(b.amountNgn) : undefined;
+
+      if (!/^[a-zA-Z0-9_.\-]{4,128}$/.test(reference)) {
+        res.status(400).json({ error: "Valid payment reference (4–128 characters) is required." });
+        return;
+      }
+      if (confirmWord !== "REFUND") {
+        res.status(400).json({ error: "Type REFUND to confirm initiating this Paystack refund." });
+        return;
+      }
+      if (reason.length < 10 || reason.length > 300) {
+        res.status(400).json({ error: "Refund reason (10–300 characters) is required." });
+        return;
+      }
+      if (
+        requestedAmountNgn !== undefined &&
+        (!Number.isFinite(requestedAmountNgn) ||
+          !Number.isInteger(requestedAmountNgn) ||
+          requestedAmountNgn < 100 ||
+          requestedAmountNgn > 1000000)
+      ) {
+        res.status(400).json({
+          error: "Partial refund amount must be a whole Naira integer between ₦100 and ₦1,000,000.",
+        });
+        return;
+      }
+
+      const [orders, live] = await Promise.all([
+        fsListCollection("orders", token, 500),
+        fetchPublicSummitConfig(),
+      ]);
+
+      const matchedOrder =
+        orders.find(
+          (o) => String(o.reference || "") === reference || String(o.id || "") === reference,
+        ) || null;
+
+      if (matchedOrder && matchedOrder.status === "refunded") {
+        res.status(409).json({
+          error: `Order ${String(matchedOrder.reference || matchedOrder.id)} is already marked refunded.`,
+        });
+        return;
+      }
+
+      const paystackKey = process.env.PAYSTACK_SECRET_KEY;
+      const actorEmail = (req.user?.email || "admin").toLowerCase();
+
+      let mode: "live" | "sandbox" = "sandbox";
+      let refundReference = `SBX_REF_${Date.now()}`;
+      let paystackRefundId = "";
+      let paystackRefundStatus = "processed";
+      let refundAmountNgn = requestedAmountNgn ?? Number(matchedOrder?.amountNgn || 0);
+      let verifiedUidFromMeta = "";
+      let verifiedCustomerEmail = String(matchedOrder?.email || "").toLowerCase();
+
+      if (paystackKey) {
+        mode = "live";
+        // Step 1: Authoritatively verify transaction status, currency, and paid amount on Paystack
+        let paidKobo = 0;
+        let paidNgn = 0;
+        let verifiedTxId = "";
+        try {
+          const verifyRes = await fetch(
+            `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+            { headers: { Authorization: `Bearer ${paystackKey}` } },
+          );
+          const verifyJson = (await verifyRes.json()) as {
+            status?: boolean;
+            message?: string;
+            data?: {
+              id?: number | string;
+              status?: string;
+              amount?: number;
+              currency?: string;
+              customer?: { email?: string };
+              metadata?: { uid?: string } & Record<string, unknown>;
+            };
+          };
+          if (!verifyRes.ok || !verifyJson.status || !verifyJson.data) {
+            res.status(400).json({
+              error: verifyJson.message || "Payment reference could not be verified on Paystack.",
+            });
+            return;
+          }
+          if (verifyJson.data.status !== "success") {
+            res.status(400).json({
+              error: `Paystack transaction status is '${String(verifyJson.data.status || "unknown")}' and cannot be refunded.`,
+            });
+            return;
+          }
+          const txCurrency = String(verifyJson.data.currency || "NGN").toUpperCase();
+          if (txCurrency !== "NGN") {
+            res.status(400).json({
+              error: `Unsupported transaction currency '${txCurrency}' (expected NGN).`,
+            });
+            return;
+          }
+          verifiedTxId = verifyJson.data.id !== undefined ? String(verifyJson.data.id) : "";
+          paidKobo = Math.round(Number(verifyJson.data.amount || 0));
+          paidNgn = Math.floor(paidKobo / 100);
+          if (paidKobo <= 0) {
+            res.status(400).json({ error: "Paystack reported zero transaction amount." });
+            return;
+          }
+          verifiedUidFromMeta =
+            verifyJson.data.metadata && typeof verifyJson.data.metadata.uid === "string"
+              ? verifyJson.data.metadata.uid
+              : "";
+          verifiedCustomerEmail = String(
+            verifyJson.data.customer?.email || matchedOrder?.email || "",
+          ).toLowerCase();
+        } catch (err) {
+          console.error("Paystack verify before refund error:", err);
+          res.status(502).json({ error: "Failed to verify payment reference with Paystack." });
+          return;
+        }
+
+        const requestedKobo =
+          requestedAmountNgn !== undefined ? Math.round(requestedAmountNgn * 100) : paidKobo;
+        if (requestedKobo <= 0 || requestedKobo > paidKobo) {
+          res.status(400).json({
+            error: `Refund amount cannot exceed the Paystack transaction total of ₦${paidNgn.toLocaleString("en-NG")}.`,
+          });
+          return;
+        }
+        const isPartial = requestedKobo < paidKobo;
+        refundAmountNgn = isPartial ? Math.round(requestedKobo / 100) : paidNgn;
+
+        // Check if Paystack already has an active non-failed refund for this reference (e.g. retry after local sync failure)
+        let existingPsRefund: {
+          id?: number | string;
+          status?: string;
+          amount?: number;
+        } | null = null;
+        try {
+          const rfListRes = await fetch("https://api.paystack.co/refund?perPage=100", {
+            headers: { Authorization: `Bearer ${paystackKey}` },
+          });
+          if (rfListRes.ok) {
+            const rfListJson = (await rfListRes.json().catch(() => ({}))) as {
+              status?: boolean;
+              data?: Array<{
+                id?: number | string;
+                status?: string;
+                amount?: number;
+                transaction?: number | { id?: number | string; reference?: string };
+                transaction_reference?: string;
+              }>;
+            };
+            if (rfListJson.status && Array.isArray(rfListJson.data)) {
+              existingPsRefund =
+                rfListJson.data.find((rf) => {
+                  const st = String(rf.status || "").toLowerCase();
+                  if (st === "failed") return false;
+                  const refFromField = String(rf.transaction_reference || "").trim();
+                  const refFromObj =
+                    rf.transaction && typeof rf.transaction === "object"
+                      ? String(rf.transaction.reference || "").trim()
+                      : "";
+                  const txId =
+                    rf.transaction && typeof rf.transaction === "object"
+                      ? String(rf.transaction.id || "")
+                      : rf.transaction
+                        ? String(rf.transaction)
+                        : "";
+                  return (
+                    refFromField === reference ||
+                    refFromObj === reference ||
+                    (verifiedTxId !== "" && txId === verifiedTxId)
+                  );
+                }) || null;
+            }
+          }
+        } catch {
+          /* continue to POST /refund */
+        }
+
+        if (existingPsRefund) {
+          paystackRefundId = existingPsRefund.id !== undefined ? String(existingPsRefund.id) : "";
+          paystackRefundStatus = String(existingPsRefund.status || "pending");
+          refundReference = (
+            paystackRefundId ? `PS_REF_${paystackRefundId}` : `PS_REF_${reference}`
+          ).slice(0, 128);
+          if (typeof existingPsRefund.amount === "number" && existingPsRefund.amount > 0) {
+            refundAmountNgn = Math.floor(existingPsRefund.amount / 100);
+          }
+        } else {
+          // Step 2: Initiate refund through Paystack Refunds API
+          try {
+            const psBody: Record<string, unknown> = {
+              transaction: reference,
+              currency: "NGN",
+              customer_note: reason.slice(0, 200),
+              merchant_note: `Admin refund by ${actorEmail}: ${reason}`.slice(0, 240),
+            };
+            if (isPartial) {
+              psBody.amount = requestedKobo;
+            }
+
+            const psRes = await fetch("https://api.paystack.co/refund", {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${paystackKey}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify(psBody),
+            });
+            const psJson = (await psRes.json()) as {
+              status?: boolean;
+              message?: string;
+              data?: {
+                id?: number | string;
+                status?: string;
+                amount?: number;
+                refunded_at?: string;
+              };
+            };
+
+            if (!psRes.ok || !psJson.status || !psJson.data) {
+              res.status(400).json({
+                error: psJson.message || "Paystack rejected the refund request.",
+              });
+              return;
+            }
+
+            paystackRefundId = psJson.data.id !== undefined ? String(psJson.data.id) : "";
+            paystackRefundStatus = String(psJson.data.status || "pending");
+            refundReference = (
+              paystackRefundId ? `PS_REF_${paystackRefundId}` : `PS_REF_${reference}`
+            ).slice(0, 128);
+          } catch (err) {
+            console.error("Paystack initiate refund error:", err);
+            res.status(502).json({ error: "Network error communicating with Paystack Refund API." });
+            return;
+          }
+        }
+      } else {
+        // Sandbox validation when PAYSTACK_SECRET_KEY is unset
+        if (!matchedOrder && refundAmountNgn <= 0) {
+          res.status(404).json({
+            error: "Sandbox mode: order not found for this reference. Provide a valid order reference.",
+          });
+          return;
+        }
+        const maxOrderNgn = Number(matchedOrder?.amountNgn || refundAmountNgn);
+        if (refundAmountNgn <= 0 || refundAmountNgn > maxOrderNgn) {
+          res.status(400).json({
+            error: `Refund amount cannot exceed ₦${maxOrderNgn.toLocaleString("en-NG")}.`,
+          });
+          return;
+        }
+      }
+
+      const cutoffMs = Date.parse("2027-09-03T23:59:59Z");
+      const goodwillRefund = Date.now() > cutoffMs;
+      const writes: FsCommitWrite[] = [];
+
+      if (matchedOrder) {
+        const orderId = String(matchedOrder.id || matchedOrder.reference);
+        const events = Array.isArray(matchedOrder.events) ? [...matchedOrder.events] : [];
+        events.unshift({
+          type: "refunded",
+          detail: `Paystack API refund ₦${refundAmountNgn.toLocaleString("en-NG")} (${refundReference}, status: ${paystackRefundStatus})${goodwillRefund ? " [Goodwill after Sept 3]" : ""}`,
+          actor: actorEmail,
+          at: new Date().toISOString(),
+        });
+
+        const orderPatch: Record<string, unknown> = {
+          status: "refunded",
+          refundReference,
+          refundAmountNgn: Math.round(refundAmountNgn),
+          goodwillRefund,
+          adminNote: reason.slice(0, 400),
+          events: events.slice(0, 40),
+          version: Math.floor(Number(matchedOrder.version || 1)) + 1,
+        };
+        writes.push({
+          docPath: `orders/${orderId}`,
+          data: orderPatch,
+          updateMask: Object.keys(orderPatch),
+          serverTimeFields: ["updatedAt"],
+        });
+      }
+
+      let targetUid = String(matchedOrder?.uid || verifiedUidFromMeta || "").trim();
+      let reg: Record<string, unknown> | null =
+        targetUid && /^[a-zA-Z0-9_.\-]+$/.test(targetUid)
+          ? await fsGetDoc(`registrations/${encodeURIComponent(targetUid)}`, token)
+          : null;
+
+      if (!reg && req.adminRole === "owner") {
+        const allRegs = await fsListCollection("registrations", token, 500);
+        const foundReg =
+          allRegs.find((r) => String(r.paymentReference || "").trim() === reference) ||
+          (verifiedCustomerEmail
+            ? allRegs.find(
+                (r) => String(r.email || "").trim().toLowerCase() === verifiedCustomerEmail,
+              )
+            : undefined);
+        if (foundReg) {
+          reg = foundReg;
+          targetUid = String(foundReg.uid || foundReg.id || "").trim();
+        }
+      }
+
+      if (reg && targetUid && /^[a-zA-Z0-9_.\-]+$/.test(targetUid)) {
+        const timeline = Array.isArray(reg.timeline) ? [...reg.timeline] : [];
+        timeline.unshift({
+          type: "refunded",
+          detail: `Paystack refund initiated (${refundReference}, ₦${refundAmountNgn.toLocaleString("en-NG")})`,
+          actor: actorEmail,
+          at: new Date().toISOString(),
+        });
+        const regPatch: Record<string, unknown> =
+          req.adminRole === "owner"
+            ? {
+                status: "waitlisted",
+                refundStatus: "refunded",
+                timeline: timeline.slice(0, 50),
+                version: Math.floor(Number(reg.version || 1)) + 1,
+              }
+            : {
+                refundStatus: "refunded",
+                timeline: timeline.slice(0, 50),
+                version: Math.floor(Number(reg.version || 1)) + 1,
+              };
+        writes.push({
+          docPath: `registrations/${targetUid}`,
+          data: regPatch,
+          updateMask: Object.keys(regPatch),
+          serverTimeFields: ["updatedAt"],
+        });
+      }
+
+      const restoredEarlyBird = Boolean(
+        restoreEarlyBird && matchedOrder?.priceType === "early" && req.adminRole === "owner",
+      );
+      if (restoredEarlyBird && matchedOrder) {
+        const ebKey = matchedOrder.tier === "pro" ? "proEbRemaining" : "standardEbRemaining";
+        const cur = Number(live[ebKey] ?? 0);
+        writes.push(buildSummitConfigWrite(live, { [ebKey]: cur + 1 }, req.user!.email!));
+      }
+
+      writes.push(
+        newAuditWrite({
+          uid: req.user!.uid,
+          email: req.user!.email!,
+          role: req.adminRole!,
+          action: "initiate_paystack_refund",
+          targetCollection: "orders",
+          targetId: matchedOrder ? String(matchedOrder.id || reference) : reference,
+          reason: `${reason} (tx: ${reference}, refundRef: ${refundReference})`,
+          before: matchedOrder
+            ? { status: matchedOrder.status, amountNgn: matchedOrder.amountNgn }
+            : { reference, customerEmail: verifiedCustomerEmail },
+          after: {
+            status: "refunded",
+            refundReference,
+            refundAmountNgn,
+            paystackRefundId: paystackRefundId || undefined,
+            paystackRefundStatus,
+            goodwillRefund,
+            restoredEarlyBird,
+            mode,
+          },
+          severity: "high_risk",
+          req,
+        }),
+      );
+
+      const commitRes = await fsCommitWrites(writes, token);
+      if (!commitRes.ok) {
+        res.status(500).json({
+          error: `Paystack refund (${refundReference}) was initiated, but local ledger sync failed: ${commitRes.error || "Firestore write error"}.`,
+          refundReference,
+          paystackRefundId,
+          paystackRefundStatus,
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        mode,
+        reference,
+        refundReference,
+        refundAmountNgn,
+        paystackRefundId: paystackRefundId || undefined,
+        paystackRefundStatus,
+        goodwillRefund,
+        restoredEarlyBird,
+        matchedOrderId: matchedOrder ? String(matchedOrder.id || reference) : null,
+      });
+    },
+  );
+
+  app.post(
+    "/api/admin/refunds/sync",
+    requireAdminRoles(["owner", "finance"], { highRisk: true }),
+    async (req: AuthedRequest, res: Response) => {
+      const token = req.rawToken;
+      if (!token) {
+        res.status(401).json({ error: "Bearer token required." });
+        return;
+      }
+
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      const rawInputRef = String(b.reference || "").trim();
+      const explicitAttendeeUid = String(b.attendeeUid || "").trim();
+      const confirmWord = String(b.confirmWord || "").trim();
+      const reason = String(b.reason || "").trim();
+      const restoreEarlyBird = Boolean(b.restoreEarlyBird);
+
+      if (!/^[a-zA-Z0-9_.\-]{4,128}$/.test(rawInputRef)) {
+        res.status(400).json({
+          error: "Valid payment reference or Paystack refund ID (e.g. PS_REF_19426424) is required.",
+        });
+        return;
+      }
+      if (confirmWord !== "REFUND") {
+        res.status(400).json({ error: "Type REFUND to confirm syncing this Paystack refund." });
+        return;
+      }
+      if (reason.length < 10 || reason.length > 300) {
+        res.status(400).json({ error: "Sync reason (10–300 characters) is required." });
+        return;
+      }
+
+      const [orders, live] = await Promise.all([
+        fsListCollection("orders", token, 500),
+        fetchPublicSummitConfig(),
+      ]);
+
+      const psRefMatch = /^PS_REF_(\d+)$/i.exec(rawInputRef) || /^(\d{5,15})$/.exec(rawInputRef);
+      const paystackKey = process.env.PAYSTACK_SECRET_KEY;
+      const actorEmail = (req.user?.email || "admin").toLowerCase();
+
+      let resolvedReference = rawInputRef;
+      let mode: "live" | "sandbox" = "sandbox";
+      let refundReference = "";
+      let paystackRefundId = "";
+      let paystackRefundStatus = "processed";
+      let refundAmountNgn = 0;
+      let verifiedUidFromMeta = "";
+      let verifiedCustomerEmail = "";
+
+      if (paystackKey) {
+        mode = "live";
+        type PsRefundObj = {
+          id?: number | string;
+          status?: string;
+          amount?: number;
+          transaction?: number | { id?: number | string; reference?: string };
+          transaction_reference?: string;
+        };
+
+        let matchedRf: PsRefundObj | undefined;
+        let verifiedTxId = "";
+        let paidNgn = 0;
+
+        // Branch 1: User supplied a Paystack Refund ID (e.g. PS_REF_19426424 or 19426424)
+        if (psRefMatch) {
+          const rfId = psRefMatch[1];
+          try {
+            const rfRes = await fetch(`https://api.paystack.co/refund/${encodeURIComponent(rfId)}`, {
+              headers: { Authorization: `Bearer ${paystackKey}` },
+            });
+            const rfJson = (await rfRes.json().catch(() => ({}))) as {
+              status?: boolean;
+              message?: string;
+              data?: PsRefundObj;
+            };
+            if (!rfRes.ok || !rfJson.status || !rfJson.data) {
+              res.status(404).json({
+                error: rfJson.message || `Paystack refund ${rawInputRef} was not found.`,
+              });
+              return;
+            }
+            if (String(rfJson.data.status || "").toLowerCase() === "failed") {
+              res.status(400).json({ error: `Paystack refund ${rawInputRef} failed and cannot be synced.` });
+              return;
+            }
+            matchedRf = rfJson.data;
+            const rfTxRef = String(matchedRf.transaction_reference || "").trim();
+            const rfTxObjRef =
+              matchedRf.transaction && typeof matchedRf.transaction === "object"
+                ? String(matchedRf.transaction.reference || "").trim()
+                : "";
+            const rfTxId =
+              matchedRf.transaction && typeof matchedRf.transaction === "object"
+                ? String(matchedRf.transaction.id || "")
+                : matchedRf.transaction
+                  ? String(matchedRf.transaction)
+                  : "";
+
+            resolvedReference = rfTxRef || rfTxObjRef;
+            if (!resolvedReference && rfTxId) {
+              const txByIdRes = await fetch(
+                `https://api.paystack.co/transaction/${encodeURIComponent(rfTxId)}`,
+                { headers: { Authorization: `Bearer ${paystackKey}` } },
+              );
+              const txByIdJson = (await txByIdRes.json().catch(() => ({}))) as {
+                status?: boolean;
+                data?: {
+                  reference?: string;
+                  amount?: number;
+                  customer?: { email?: string };
+                  metadata?: { uid?: string } & Record<string, unknown>;
+                };
+              };
+              if (txByIdRes.ok && txByIdJson.status && txByIdJson.data?.reference) {
+                resolvedReference = String(txByIdJson.data.reference).trim();
+                paidNgn = Math.floor(Number(txByIdJson.data.amount || 0) / 100);
+                verifiedCustomerEmail = String(txByIdJson.data.customer?.email || "")
+                  .trim()
+                  .toLowerCase();
+                verifiedUidFromMeta =
+                  txByIdJson.data.metadata && typeof txByIdJson.data.metadata.uid === "string"
+                    ? txByIdJson.data.metadata.uid
+                    : "";
+              }
+            }
+            if (!resolvedReference) {
+              resolvedReference = rawInputRef;
+            }
+          } catch {
+            res.status(502).json({ error: "Network error fetching refund details from Paystack." });
+            return;
+          }
+        }
+
+        // Verify payment reference on Paystack whenever resolvedReference isn't a raw PS_REF_ fallback
+        if (!/^PS_REF_/i.test(resolvedReference)) {
+          try {
+            const verifyRes = await fetch(
+              `https://api.paystack.co/transaction/verify/${encodeURIComponent(resolvedReference)}`,
+              { headers: { Authorization: `Bearer ${paystackKey}` } },
+            );
+            const verifyJson = (await verifyRes.json()) as {
+              status?: boolean;
+              message?: string;
+              data?: {
+                id?: number | string;
+                status?: string;
+                amount?: number;
+                customer?: { email?: string };
+                metadata?: { uid?: string } & Record<string, unknown>;
+              };
+            };
+            if (verifyRes.ok && verifyJson.status && verifyJson.data) {
+              verifiedTxId = verifyJson.data.id !== undefined ? String(verifyJson.data.id) : "";
+              paidNgn = Math.floor(Number(verifyJson.data.amount || 0) / 100);
+              verifiedCustomerEmail = String(
+                verifyJson.data.customer?.email || verifiedCustomerEmail || "",
+              )
+                .trim()
+                .toLowerCase();
+              verifiedUidFromMeta =
+                (verifyJson.data.metadata && typeof verifyJson.data.metadata.uid === "string"
+                  ? verifyJson.data.metadata.uid
+                  : "") || verifiedUidFromMeta;
+            } else if (!matchedRf) {
+              res.status(400).json({
+                error: verifyJson.message || "Could not verify payment reference with Paystack.",
+              });
+              return;
+            }
+          } catch {
+            if (!matchedRf) {
+              res.status(502).json({ error: "Network error verifying transaction on Paystack." });
+              return;
+            }
+          }
+        }
+
+        // Branch 2: Find matching active refund on Paystack by transaction ID or list
+        if (!matchedRf) {
+          try {
+            const urlsToCheck: string[] = [];
+            if (verifiedTxId) {
+              urlsToCheck.push(
+                `https://api.paystack.co/refund?transaction=${encodeURIComponent(verifiedTxId)}&perPage=50`,
+              );
+            }
+            urlsToCheck.push("https://api.paystack.co/refund?perPage=100");
+
+            for (const url of urlsToCheck) {
+              const rfListRes = await fetch(url, {
+                headers: { Authorization: `Bearer ${paystackKey}` },
+              });
+              const rfListJson = (await rfListRes.json().catch(() => ({}))) as {
+                status?: boolean;
+                data?: PsRefundObj[];
+              };
+              if (rfListRes.ok && rfListJson.status && Array.isArray(rfListJson.data)) {
+                matchedRf = rfListJson.data.find((rf) => {
+                  const st = String(rf.status || "").toLowerCase();
+                  if (st === "failed") return false;
+                  const refFromField = String(rf.transaction_reference || "").trim();
+                  const refFromObj =
+                    rf.transaction && typeof rf.transaction === "object"
+                      ? String(rf.transaction.reference || "").trim()
+                      : "";
+                  const txId =
+                    rf.transaction && typeof rf.transaction === "object"
+                      ? String(rf.transaction.id || "")
+                      : rf.transaction
+                        ? String(rf.transaction)
+                        : "";
+                  return (
+                    refFromField === resolvedReference ||
+                    refFromObj === resolvedReference ||
+                    (verifiedTxId !== "" && txId === verifiedTxId)
+                  );
+                });
+                if (matchedRf) break;
+              }
+            }
+
+            if (!matchedRf) {
+              res.status(404).json({
+                error: "No active Paystack refund was found for this payment reference.",
+              });
+              return;
+            }
+          } catch {
+            res.status(502).json({ error: "Failed to verify refund record with Paystack." });
+            return;
+          }
+        }
+
+        paystackRefundId = matchedRf.id !== undefined ? String(matchedRf.id) : "";
+        paystackRefundStatus = String(matchedRf.status || "pending");
+        refundReference = (
+          paystackRefundId ? `PS_REF_${paystackRefundId}` : `PS_REF_${resolvedReference}`
+        ).slice(0, 128);
+        refundAmountNgn =
+          typeof matchedRf.amount === "number" && matchedRf.amount > 0
+            ? Math.floor(matchedRf.amount / 100)
+            : paidNgn;
+      } else {
+        const sbxOrder =
+          orders.find(
+            (o) =>
+              String(o.reference || "") === rawInputRef ||
+              String(o.id || "") === rawInputRef ||
+              String(o.refundReference || "") === rawInputRef,
+          ) || null;
+        if (!sbxOrder || sbxOrder.status !== "refunded") {
+          res.status(400).json({ error: "No sandbox refund found to sync for this order." });
+          return;
+        }
+        resolvedReference = String(sbxOrder.reference || sbxOrder.id || rawInputRef);
+        refundReference = String(sbxOrder.refundReference || `SBX_REF_${resolvedReference}`).slice(
+          0,
+          128,
+        );
+        refundAmountNgn = Math.round(Number(sbxOrder.refundAmountNgn ?? sbxOrder.amountNgn ?? 0));
+      }
+
+      const matchedOrder =
+        orders.find(
+          (o) =>
+            String(o.reference || "") === resolvedReference ||
+            String(o.id || "") === resolvedReference ||
+            (refundReference && String(o.refundReference || "") === refundReference),
+        ) || null;
+
+      if (!refundAmountNgn && matchedOrder) {
+        refundAmountNgn = Math.round(
+          Number(matchedOrder.refundAmountNgn ?? matchedOrder.amountNgn ?? 0),
+        );
+      }
+      if (!verifiedCustomerEmail && matchedOrder?.email) {
+        verifiedCustomerEmail = String(matchedOrder.email).trim().toLowerCase();
+      }
+
+      const cutoffMs = Date.parse("2027-09-03T23:59:59Z");
+      const goodwillRefund = Date.now() > cutoffMs;
+      const writes: FsCommitWrite[] = [];
+
+      if (matchedOrder && matchedOrder.status !== "refunded") {
+        const orderId = String(matchedOrder.id || matchedOrder.reference);
+        const events = Array.isArray(matchedOrder.events) ? [...matchedOrder.events] : [];
+        events.unshift({
+          type: "refunded",
+          detail: `Synced Paystack refund ₦${refundAmountNgn.toLocaleString("en-NG")} (${refundReference}, status: ${paystackRefundStatus})`,
+          actor: actorEmail,
+          at: new Date().toISOString(),
+        });
+
+        const orderPatch: Record<string, unknown> = {
+          status: "refunded",
+          refundReference,
+          refundAmountNgn: Math.round(refundAmountNgn),
+          goodwillRefund,
+          adminNote: reason.slice(0, 400),
+          events: events.slice(0, 40),
+          version: Math.floor(Number(matchedOrder.version || 1)) + 1,
+        };
+        writes.push({
+          docPath: `orders/${orderId}`,
+          data: orderPatch,
+          updateMask: Object.keys(orderPatch),
+          serverTimeFields: ["updatedAt"],
+        });
+      }
+
+      let targetUid = String(
+        matchedOrder?.uid || verifiedUidFromMeta || explicitAttendeeUid || "",
+      ).trim();
+      let reg: Record<string, unknown> | null =
+        targetUid && /^[a-zA-Z0-9_.\-]+$/.test(targetUid)
+          ? await fsGetDoc(`registrations/${encodeURIComponent(targetUid)}`, token)
+          : null;
+
+      if (!reg && req.adminRole === "owner") {
+        const allRegs = await fsListCollection("registrations", token, 500);
+        const foundReg =
+          allRegs.find((r) => String(r.paymentReference || "").trim() === resolvedReference) ||
+          (verifiedCustomerEmail
+            ? allRegs.find(
+                (r) => String(r.email || "").trim().toLowerCase() === verifiedCustomerEmail,
+              )
+            : undefined);
+        if (foundReg) {
+          reg = foundReg;
+          targetUid = String(foundReg.uid || foundReg.id || "").trim();
+        }
+      }
+
+      if (
+        reg &&
+        targetUid &&
+        /^[a-zA-Z0-9_.\-]+$/.test(targetUid) &&
+        (reg.refundStatus !== "refunded" ||
+          (req.adminRole === "owner" && reg.status !== "waitlisted"))
+      ) {
+        const timeline = Array.isArray(reg.timeline) ? [...reg.timeline] : [];
+        timeline.unshift({
+          type: "refunded",
+          detail: `Paystack refund synced (${refundReference}, ₦${refundAmountNgn.toLocaleString("en-NG")})`,
+          actor: actorEmail,
+          at: new Date().toISOString(),
+        });
+        const regPatch: Record<string, unknown> =
+          req.adminRole === "owner"
+            ? {
+                status: "waitlisted",
+                refundStatus: "refunded",
+                timeline: timeline.slice(0, 50),
+                version: Math.floor(Number(reg.version || 1)) + 1,
+              }
+            : {
+                refundStatus: "refunded",
+                timeline: timeline.slice(0, 50),
+                version: Math.floor(Number(reg.version || 1)) + 1,
+              };
+        writes.push({
+          docPath: `registrations/${targetUid}`,
+          data: regPatch,
+          updateMask: Object.keys(regPatch),
+          serverTimeFields: ["updatedAt"],
+        });
+      }
+
+      const restoredEarlyBird = Boolean(
+        restoreEarlyBird &&
+          matchedOrder &&
+          matchedOrder.status !== "refunded" &&
+          matchedOrder.priceType === "early" &&
+          req.adminRole === "owner",
+      );
+      if (restoredEarlyBird && matchedOrder) {
+        const ebKey = matchedOrder.tier === "pro" ? "proEbRemaining" : "standardEbRemaining";
+        const cur = Number(live[ebKey] ?? 0);
+        writes.push(buildSummitConfigWrite(live, { [ebKey]: cur + 1 }, req.user!.email!));
+      }
+
+      writes.push(
+        newAuditWrite({
+          uid: req.user!.uid,
+          email: req.user!.email!,
+          role: req.adminRole!,
+          action: "sync_paystack_refund",
+          targetCollection: "orders",
+          targetId: matchedOrder ? String(matchedOrder.id || resolvedReference) : resolvedReference,
+          reason: `${reason} (tx: ${resolvedReference}, refundRef: ${refundReference})`,
+          before: matchedOrder ? { status: matchedOrder.status } : { reference: resolvedReference },
+          after: {
+            status: "refunded",
+            refundReference,
+            refundAmountNgn,
+            paystackRefundId: paystackRefundId || undefined,
+            paystackRefundStatus,
+            restoredEarlyBird,
+            mode,
+          },
+          severity: "high_risk",
+          req,
+        }),
+      );
+
+      const commitRes = await fsCommitWrites(writes, token);
+      if (!commitRes.ok) {
+        res.status(500).json({ error: commitRes.error || "Failed to sync Paystack refund to ledger." });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        mode,
+        reference: resolvedReference,
+        refundReference,
+        refundAmountNgn,
+        paystackRefundStatus,
+        goodwillRefund,
+        restoredEarlyBird,
+      });
     },
   );
 
@@ -5747,21 +6915,23 @@ ${bankBlock}
 
       if (paystackKey) {
         try {
-          const url = `https://api.paystack.co/transaction?perPage=100&from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}`;
+          const url = `https://api.paystack.co/transaction?perPage=100&status=success&from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}`;
           const r = await fetch(url, { headers: { Authorization: `Bearer ${paystackKey}` } });
           const j = (await r.json()) as {
             status?: boolean;
             data?: { reference: string; status: string; amount: number; fees?: number }[];
           };
           if (r.ok && j.status && Array.isArray(j.data)) {
-            j.data.forEach((tx) => {
-              paystackTxs.push({
-                reference: tx.reference,
-                status: tx.status,
-                amountNgn: Math.floor((tx.amount || 0) / 100),
-                feeKobo: Number(tx.fees ?? estimatePaystackFeeKobo(Math.floor((tx.amount || 0) / 100))),
+            j.data
+              .filter((tx) => tx.status === "success")
+              .forEach((tx) => {
+                paystackTxs.push({
+                  reference: tx.reference,
+                  status: tx.status,
+                  amountNgn: Math.floor((tx.amount || 0) / 100),
+                  feeKobo: Number(tx.fees ?? estimatePaystackFeeKobo(Math.floor((tx.amount || 0) / 100))),
+                });
               });
-            });
           }
         } catch {
           /* fall back to order comparison */
@@ -5828,7 +6998,14 @@ ${bankBlock}
         }
       }
 
-      for (const ord of liveOrders) {
+      const windowEndMs = toMs + 86400_000;
+      const liveOrdersInWindow = liveOrders.filter((ord) => {
+        const tsMs = Date.parse(String(ord.paidAt || ord.createdAt || ""));
+        if (Number.isNaN(tsMs)) return true;
+        return tsMs >= fromMs && tsMs < windowEndMs;
+      });
+
+      for (const ord of liveOrdersInWindow) {
         if ((ord.status === "paid" || ord.status === "verified") && !txByRef.has(String(ord.reference))) {
           discrepancyCount += 1;
           rows.push({
@@ -5844,7 +7021,7 @@ ${bankBlock}
       const paystackGrossNgn = paystackTxs.reduce((s, t) => s + t.amountNgn, 0);
       const paystackFeesNgn = Math.round(paystackTxs.reduce((s, t) => s + t.feeKobo, 0) / 100);
       const paystackNetNgn = Math.max(0, paystackGrossNgn - paystackFeesNgn);
-      const ordersGrossNgn = liveOrders
+      const ordersGrossNgn = liveOrdersInWindow
         .filter((o) => o.status === "paid" || o.status === "verified")
         .reduce((s, o) => s + Number(o.amountNgn || 0), 0);
 
@@ -9063,6 +10240,32 @@ h1{font-size:32px;margin:12px 0}.meta{font-family:monospace;font-size:13px;color
     },
   );
 
+  app.use("/api", (_req, res) => {
+    res.status(404).json({ error: "API route not found." });
+  });
+
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    console.error("Unhandled Express API error:", err);
+    if (req.path.startsWith("/api") || req.headers["x-requested-with"] === "XMLHttpRequest") {
+      const status =
+        typeof (err as { status?: unknown })?.status === "number"
+          ? (err as { status: number }).status
+          : 500;
+      res.status(status).json({
+        error:
+          err instanceof Error && status < 500
+            ? err.message
+            : "Internal server error while processing API request.",
+      });
+      return;
+    }
+    next(err);
+  });
+
   return app;
 }
 
@@ -9075,7 +10278,8 @@ async function startLocalServer() {
       res.sendFile(path.join(distDir, "index.html"));
     });
   } else {
-    const { createServer: createViteServer } = await import("vite");
+    const vitePkg = "vite";
+    const { createServer: createViteServer } = (await import(vitePkg)) as typeof import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false },
       appType: "spa",
@@ -9088,7 +10292,7 @@ async function startLocalServer() {
   });
 }
 
-if (process.env.VERCEL !== "1" && !process.env.VERCEL_ENV) {
+if (process.env.VERCEL !== "1" && !process.env.VERCEL_ENV && !process.env.VERCEL_REGION) {
   startLocalServer().catch((err) => {
     console.error("Failed to start server:", err);
     process.exit(1);

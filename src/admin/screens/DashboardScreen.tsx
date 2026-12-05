@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { naira, safeExternalUrl, SEAT_CAPS } from "../../config";
 import { useSummit } from "../../store";
 import { DEFAULT_RUNBOOK_STEPS } from "../defaults";
+import { computeRevenueMetrics } from "../revenue";
 import { can, canAccessNav, formatWatTimestamp, maskEmail } from "../rbac";
 import { useAdminConsole } from "../store";
 import type { AdminNavKey } from "../types";
@@ -119,21 +120,26 @@ export function DashboardScreen({
   const stdCap = config.standardCap ?? SEAT_CAPS.standard;
   const proCap = config.proCap ?? SEAT_CAPS.pro;
 
-  const freeSold = attendees.filter((a) => a.status === "free_live").length;
-  const stdPaid = attendees.filter((a) => a.status === "paid_standard");
-  const proPaid = attendees.filter((a) => a.status === "paid_pro");
+  const freeSold = attendees.filter((a) => a.status === "free_live" && !a.anonymised).length;
+  const stdPaid = attendees.filter(
+    (a) => a.status === "paid_standard" && a.refundStatus !== "refunded" && !a.anonymised,
+  );
+  const proPaid = attendees.filter(
+    (a) => a.status === "paid_pro" && a.refundStatus !== "refunded" && !a.anonymised,
+  );
 
-  const pendingOrders = orders.filter((o) => o.status === "pending");
+  const liveOrders = useMemo(() => orders.filter((o) => !o.smokeTest), [orders]);
+  const pendingOrders = liveOrders.filter((o) => o.status === "pending");
   const stdHeld = pendingOrders.filter((o) => o.tier === "standard").length;
   const proHeld = pendingOrders.filter((o) => o.tier === "pro").length;
 
-  const stdRegularSold = orders.filter(
+  const stdRegularSold = liveOrders.filter(
     (o) =>
       o.tier === "standard" &&
       o.priceType === "regular" &&
       (o.status === "paid" || o.status === "verified"),
   ).length;
-  const proRegularSold = orders.filter(
+  const proRegularSold = liveOrders.filter(
     (o) =>
       o.tier === "pro" &&
       o.priceType === "regular" &&
@@ -143,7 +149,7 @@ export function DashboardScreen({
   const compByType = useMemo(() => {
     const counts: Record<string, number> = {};
     attendees.forEach((a) => {
-      if (a.compType) {
+      if (a.compType && !a.anonymised) {
         counts[a.compType] = (counts[a.compType] || 0) + 1;
       }
     });
@@ -151,7 +157,7 @@ export function DashboardScreen({
   }, [attendees]);
   const totalCompPasses = Object.values(compByType).reduce((s, n) => s + n, 0);
 
-  const needsReviewOrders = orders.filter((o) => o.status === "needs_review");
+  const needsReviewOrders = liveOrders.filter((o) => o.status === "needs_review");
   const refundedCount = attendees.filter((a) => a.refundStatus === "refunded").length;
   const pendingRefundRequests = attendees.filter((a) => a.refundStatus === "requested").length;
 
@@ -159,53 +165,25 @@ export function DashboardScreen({
   const zoomTone: "green" | "amber" | "red" =
     totalZoomPaid >= 290 ? "red" : totalZoomPaid >= 250 ? "amber" : "green";
 
-  // Revenue Ledger (Owner & Finance only)
+  // Revenue Ledger (Owner & Finance only) — single shared source of truth across Dashboard & Orders
   const revenueStats = useMemo(() => {
-    const paidOrders = orders.filter((o) => o.status === "paid" || o.status === "verified");
-    let grossTickets = 0;
-    let feesNgn = 0;
-    let hasEstimatedFee = false;
-
-    if (paidOrders.length > 0) {
-      for (const o of paidOrders) {
-        grossTickets += o.amountNgn || 0;
-        if (typeof o.feeKobo === "number") {
-          feesNgn += o.feeKobo / 100;
-        } else if ((o.amountNgn || 0) > 0) {
-          hasEstimatedFee = true;
-          const amtKobo = (o.amountNgn || 0) * 100;
-          const waived = (o.amountNgn || 0) < 2500 ? 0 : 10000;
-          feesNgn += Math.min(200000, Math.round(amtKobo * 0.015) + waived) / 100;
-        }
-      }
-    } else {
-      grossTickets = attendees
-        .filter((a) => a.refundStatus !== "refunded")
-        .reduce((acc, a) => acc + (a.amountPaidNgn || 0), 0);
-    }
-
-    const pendingAmount = pendingOrders.reduce((acc, o) => acc + (o.amountNgn || 0), 0);
-    const sponsorCollected = Object.values(sponsorFinance).reduce(
-      (sum, f) => sum + (f.depositNgn || 0),
-      0,
-    );
-    const sponsorPledged = Object.values(sponsorFinance).reduce(
-      (sum, f) => sum + (f.amountNgn || 0),
-      0,
-    );
-
-    const gross = revScope === "tickets_sponsors" ? grossTickets + sponsorCollected : grossTickets;
-    const net = Math.max(0, Math.round(gross - feesNgn));
+    const m = computeRevenueMetrics({
+      orders,
+      attendees,
+      sponsors,
+      sponsorFinance,
+      upgradeRule: config.upgradeRule,
+      includeSmokeTests: false,
+    });
+    const gross =
+      revScope === "tickets_sponsors" ? m.ticketsGross + m.sponsorCollected : m.ticketsGross;
+    const net = Math.max(0, gross - m.feesNgn);
     return {
+      ...m,
       gross,
-      feesNgn: Math.round(feesNgn),
-      hasEstimatedFee,
       net,
-      pendingAmount,
-      sponsorCollected,
-      sponsorPledged,
     };
-  }, [attendees, orders, pendingOrders, revScope, sponsorFinance]);
+  }, [attendees, config.upgradeRule, orders, revScope, sponsorFinance, sponsors]);
 
   // Sponsor Pipeline
   const sponsorPaidOrSigned = sponsors.filter(
@@ -300,7 +278,7 @@ export function DashboardScreen({
       label: "Refund Queue",
       status: pendingRefundRequests > 0 ? "red" : "green",
       value: `${pendingRefundRequests} open request(s)`,
-      fixTarget: "attendees",
+      fixTarget: "refunds",
     },
   ];
 
@@ -328,8 +306,8 @@ export function DashboardScreen({
         id: "refunds_open",
         severity: "red",
         title: `${pendingRefundRequests} pending refund request(s)`,
-        detail: "Review refund eligibility before cutoff date.",
-        target: "attendees",
+        detail: "Open Refunds to issue Paystack refunds directly for paid transactions.",
+        target: "refunds",
       });
     }
     if (totalZoomPaid >= 250) {
@@ -637,6 +615,10 @@ export function DashboardScreen({
         >
           {canSeeMoney ? (
             <div className="space-y-1 font-switzer text-[13px] text-black/75 tabular-nums">
+              <div className="flex justify-between">
+                <span>Paystack fees{revenueStats.hasEstimatedFee ? " (est.)" : ""}</span>
+                <span>−{naira(revenueStats.feesNgn)}</span>
+              </div>
               <div className="flex justify-between">
                 <span>Net settled</span>
                 <span className="font-semibold text-emerald-800">{naira(revenueStats.net)}</span>

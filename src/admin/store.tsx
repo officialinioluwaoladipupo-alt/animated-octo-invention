@@ -72,6 +72,7 @@ import type {
   ModeratorRecord,
   OrderRecord,
   PayoutSettingsRecord,
+  PaystackRefundTxRecord,
   PendingSpeakerIntake,
   PendingSponsorUpload,
   PollAggregateRecord,
@@ -473,6 +474,44 @@ export interface AdminConsoleContextValue {
       confirmWord: string;
     },
   ) => Promise<{ ok: boolean; goodwillRefund?: boolean }>;
+  fetchPaystackRefundTransactionsServer: (params?: {
+    page?: number;
+    perPage?: number;
+  }) => Promise<{
+    ok: boolean;
+    mode: "live" | "sandbox";
+    transactions: PaystackRefundTxRecord[];
+    total: number;
+    error?: string;
+  }>;
+  initiatePaystackRefundServer: (payload: {
+    reference: string;
+    amountNgn?: number;
+    reason: string;
+    confirmWord: string;
+    restoreEarlyBird?: boolean;
+  }) => Promise<{
+    ok: boolean;
+    refundReference?: string;
+    paystackRefundStatus?: string;
+    refundAmountNgn?: number;
+    goodwillRefund?: boolean;
+    mode?: "live" | "sandbox";
+    error?: string;
+  }>;
+  syncPaystackRefundToLedgerServer: (payload: {
+    reference: string;
+    attendeeUid?: string;
+    reason: string;
+    confirmWord: string;
+    restoreEarlyBird?: boolean;
+  }) => Promise<{
+    ok: boolean;
+    refundReference?: string;
+    paystackRefundStatus?: string;
+    refundAmountNgn?: number;
+    error?: string;
+  }>;
   runReconciliationServer: (
     fromDate: string,
     toDate: string,
@@ -756,20 +795,38 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
     setCheckingAccess(true);
     try {
       const idToken = await currentUser.getIdToken();
-      const res = await fetch("/api/admin/session", {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          Authorization: `Bearer ${idToken}`,
-          "X-Requested-With": "XMLHttpRequest",
-        },
-      });
+      let res: Response | null = null;
+      let lastFetchErr: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          res = await fetch("/api/admin/session", {
+            method: "POST",
+            credentials: "include",
+            headers: {
+              Authorization: `Bearer ${idToken}`,
+              "X-Requested-With": "XMLHttpRequest",
+            },
+          });
+          if (res.status !== 502 && res.status !== 503 && res.status !== 504) break;
+        } catch (err) {
+          lastFetchErr = err;
+        }
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 1200));
+        }
+      }
+      if (!res) {
+        throw lastFetchErr || new Error("Network request failed");
+      }
       const contentType = (res.headers.get("content-type") || "").toLowerCase();
       if (!contentType.includes("application/json")) {
+        const rawSnippet = (await res.text().catch(() => "")).trim().slice(0, 140);
         setAccessDenied(false);
         setSignInState("signin_failed");
         setSignInErrorMessage(
-          "Backend /api/admin/session returned HTML instead of JSON. Ensure /api/* traffic reaches the Express/Vercel serverless backend.",
+          res.status >= 500
+            ? `Backend /api/admin/session failed (HTTP ${res.status}). ${rawSnippet ? rawSnippet.replace(/<[^>]+>/g, " ").trim() : "Please retry in a moment."}`
+            : `Backend /api/admin/session returned HTML instead of JSON (HTTP ${res.status}). Ensure /api/* traffic reaches the Express/Vercel serverless backend.`,
         );
         setRole(null);
         setCheckingAccess(false);
@@ -1009,17 +1066,45 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
           ...((init.headers as Record<string, string>) || {}),
         };
-        const res = await fetch(url, {
-          ...init,
-          credentials: "include",
-          headers,
-        });
+        let res: Response | null = null;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            res = await fetch(url, {
+              ...init,
+              credentials: "include",
+              headers,
+            });
+            if (res.status !== 502 && res.status !== 503 && res.status !== 504) break;
+          } catch {
+            res = null;
+          }
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 900));
+          }
+        }
+        if (!res) {
+          return {
+            res: { ok: false, status: 0 } as Response,
+            data: {
+              error: "Could not reach backend API. Check your connection or retry in a moment.",
+            } as T & {
+              error?: string;
+              code?: string;
+              lockedBy?: string;
+              remote?: unknown;
+            },
+          };
+        }
         const contentType = (res.headers.get("content-type") || "").toLowerCase();
         if (!contentType.includes("application/json")) {
+          const rawSnippet = (await res.text().catch(() => "")).trim().slice(0, 120);
           return {
             res: { ok: false, status: res.status || 502 } as Response,
             data: {
-              error: "API route returned HTML instead of JSON. Check Vercel /api serverless deployment.",
+              error:
+                res.status >= 500
+                  ? `Backend error (HTTP ${res.status}). ${rawSnippet.replace(/<[^>]+>/g, " ").trim() || "Please retry."}`
+                  : `API route returned HTML instead of JSON (HTTP ${res.status}). Check Vercel /api serverless deployment.`,
             } as T & {
               error?: string;
               code?: string;
@@ -2687,6 +2772,120 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
     [adminFetch, store],
   );
 
+  const fetchPaystackRefundTransactionsServer = useCallback(
+    async (params?: { page?: number; perPage?: number }) => {
+      const qs = new URLSearchParams();
+      if (params?.page) qs.set("page", String(params.page));
+      if (params?.perPage) qs.set("perPage", String(params.perPage));
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      const { ok, data } = await adminFetch<{
+        ok?: boolean;
+        mode?: "live" | "sandbox";
+        transactions?: PaystackRefundTxRecord[];
+        meta?: { total?: number };
+        error?: string;
+      }>(`/api/admin/refunds/transactions${suffix}`);
+      if (!ok || !data.ok) {
+        const errMsg = data.error || "Could not load recent Paystack transactions.";
+        store.toast(errMsg, "error");
+        return {
+          ok: false,
+          mode: "sandbox" as const,
+          transactions: [] as PaystackRefundTxRecord[],
+          total: 0,
+          error: errMsg,
+        };
+      }
+      return {
+        ok: true,
+        mode: data.mode || "live",
+        transactions: data.transactions || [],
+        total: Number(data.meta?.total ?? (data.transactions || []).length),
+      };
+    },
+    [adminFetch, store],
+  );
+
+  const initiatePaystackRefundServer = useCallback(
+    async (payload: {
+      reference: string;
+      amountNgn?: number;
+      reason: string;
+      confirmWord: string;
+      restoreEarlyBird?: boolean;
+    }) => {
+      const { ok, data } = await adminFetch<{
+        ok?: boolean;
+        mode?: "live" | "sandbox";
+        refundReference?: string;
+        paystackRefundStatus?: string;
+        refundAmountNgn?: number;
+        goodwillRefund?: boolean;
+        error?: string;
+      }>("/api/admin/refunds/initiate", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      if (!ok || !data.ok) {
+        const errMsg = data.error || "Paystack refund initiation failed.";
+        store.toast(errMsg, "error");
+        return { ok: false, error: errMsg, refundReference: data.refundReference };
+      }
+      await refreshDashboard();
+      store.toast(
+        `Refund initiated (${data.refundReference || payload.reference}) · ${data.paystackRefundStatus || "queued"}.`,
+        "success",
+      );
+      return {
+        ok: true,
+        mode: data.mode,
+        refundReference: data.refundReference,
+        paystackRefundStatus: data.paystackRefundStatus,
+        refundAmountNgn: data.refundAmountNgn,
+        goodwillRefund: data.goodwillRefund,
+      };
+    },
+    [adminFetch, refreshDashboard, store],
+  );
+
+  const syncPaystackRefundToLedgerServer = useCallback(
+    async (payload: {
+      reference: string;
+      attendeeUid?: string;
+      reason: string;
+      confirmWord: string;
+      restoreEarlyBird?: boolean;
+    }) => {
+      const { ok, data } = await adminFetch<{
+        ok?: boolean;
+        refundReference?: string;
+        paystackRefundStatus?: string;
+        refundAmountNgn?: number;
+        error?: string;
+      }>("/api/admin/refunds/sync", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      if (!ok || !data.ok) {
+        const errMsg = data.error || "Failed to sync Paystack refund to local ledger.";
+        store.toast(errMsg, "error");
+        return { ok: false, error: errMsg };
+      }
+      await refreshDashboard();
+      store.toast(
+        `Synced Paystack refund (${data.refundReference || payload.reference}) to local ledger.`,
+        "success",
+      );
+      return {
+        ok: true,
+        refundReference: data.refundReference,
+        paystackRefundStatus: data.paystackRefundStatus,
+        refundAmountNgn: data.refundAmountNgn,
+      };
+    },
+    [adminFetch, refreshDashboard, store],
+  );
+
   const runReconciliationServer = useCallback(
     async (
       fromDate: string,
@@ -3995,6 +4194,9 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       verifyOrderPaystackServer,
       resolveOrderServer,
       markOrderRefundedServer,
+      fetchPaystackRefundTransactionsServer,
+      initiatePaystackRefundServer,
+      syncPaystackRefundToLedgerServer,
       runReconciliationServer,
       signOffReconciliationServer,
       recordSettlementServer,
@@ -4091,6 +4293,7 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       exportFullBackupServer,
       fetchAttendeesServer,
       fetchOrdersServer,
+      fetchPaystackRefundTransactionsServer,
       fetchProgrammeContextServer,
       fetchSponsorsServer,
       gdprAnonymiseAttendee,
@@ -4098,6 +4301,7 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       globalSearch,
       grantCompPassServer,
       importPollAggregateServer,
+      initiatePaystackRefundServer,
       isOnline,
       issueLeadCertificateServer,
       lastUpdatedAt,
@@ -4195,6 +4399,7 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       store.speakers,
       store.studios,
       swapSessionBackupServer,
+      syncPaystackRefundToLedgerServer,
       talentContacts,
       testIntegrationsServer,
       testVaultAsTierServer,

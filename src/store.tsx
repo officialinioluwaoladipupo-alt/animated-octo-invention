@@ -447,7 +447,12 @@ export interface Store {
   registerFree: (profile: AttendeeProfileInput) => Promise<"ok" | "sold_out" | "error">;
   completeVerifiedPurchase: (params: {
     tier: PaidTier;
+    chargeNgn?: number;
     totalNgn: number;
+    feeKobo?: number;
+    orderMode?: "live" | "sandbox";
+    channel?: string;
+    paidAt?: string;
     paymentReference: string;
     earlyBird: boolean;
     profile: AttendeeProfileInput;
@@ -1194,13 +1199,23 @@ export function SummitProvider({ children }: { children: ReactNode }) {
   const completeVerifiedPurchase = useCallback(
     async ({
       tier,
+      chargeNgn,
       totalNgn,
+      feeKobo,
+      orderMode,
+      channel,
+      paidAt,
       paymentReference,
       earlyBird,
       profile,
     }: {
       tier: PaidTier;
+      chargeNgn?: number;
       totalNgn: number;
+      feeKobo?: number;
+      orderMode?: "live" | "sandbox";
+      channel?: string;
+      paidAt?: string;
       paymentReference: string;
       earlyBird: boolean;
       profile: AttendeeProfileInput;
@@ -1220,12 +1235,26 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       const partnerShareOptIn = Boolean(profile.partnerShareOptIn);
       const refMatch = await resolveReferrerUid(uid);
       const nextStatus = tier === "standard" ? "paid_standard" : "paid_pro";
+      const txChargeNgn = Math.max(0, Math.floor(chargeNgn ?? totalNgn));
+      const cleanTotalNgn = Math.max(txChargeNgn, Math.floor(totalNgn));
 
       try {
         await runTransaction(db, async (tx) => {
           const configRef = doc(db, "config", "summit");
           const regRef = doc(db, "registrations", uid);
+          const orderId = paymentReference.replace(/[^a-zA-Z0-9_.\-]/g, "_").slice(0, 128);
+          const orderRef = doc(db, "orders", orderId);
           const [configSnap, regSnap] = await Promise.all([tx.get(configRef), tx.get(regRef)]);
+
+          const existingReg = regSnap.exists() ? (regSnap.data() as RegistrationDoc) : null;
+          // Idempotent guard: if this exact payment reference already completed on the registration, skip duplicate writes & counter decrements.
+          if (existingReg?.paymentReference === paymentReference) {
+            return;
+          }
+          const isUpgradeOrder = tier === "pro" && existingReg?.status === "paid_standard";
+          const nextCumulativePaidNgn = isUpgradeOrder
+            ? Math.max(cleanTotalNgn, Number(existingReg?.amountPaidNgn || 0) + txChargeNgn)
+            : cleanTotalNgn;
 
           if (configSnap.exists() && earlyBird) {
             const cfg = configSnap.data() as SummitConfigDoc;
@@ -1244,11 +1273,11 @@ export function SummitProvider({ children }: { children: ReactNode }) {
             }
           }
 
-          if (regSnap.exists()) {
+          if (existingReg) {
             tx.update(regRef, {
               status: nextStatus,
               isWaitlisted: true,
-              amountPaidNgn: totalNgn,
+              amountPaidNgn: nextCumulativePaidNgn,
               paymentReference,
               displayName,
               discipline,
@@ -1269,7 +1298,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
               city,
               status: nextStatus,
               isWaitlisted: true,
-              amountPaidNgn: totalNgn,
+              amountPaidNgn: nextCumulativePaidNgn,
               paymentReference,
               referralCode: myCode,
               referredByCode: refMatch ? refMatch.code : "",
@@ -1294,19 +1323,23 @@ export function SummitProvider({ children }: { children: ReactNode }) {
             }
           }
 
-          const orderId = paymentReference.replace(/[^a-zA-Z0-9_.\-]/g, "_").slice(0, 128);
-          const isUpgradeOrder =
-            tier === "pro" &&
-            regSnap.exists() &&
-            (regSnap.data() as RegistrationDoc).status === "paid_standard";
-          tx.set(doc(db, "orders", orderId), {
+          const safeFeeKobo =
+            typeof feeKobo === "number" && Number.isFinite(feeKobo) && feeKobo >= 0
+              ? Math.min(10000000, Math.round(feeKobo))
+              : undefined;
+          tx.set(orderRef, {
             reference: paymentReference.slice(0, 128),
             uid,
             email: cleanEmail,
             tier,
             priceType: isUpgradeOrder ? "upgrade" : earlyBird ? "early" : "regular",
-            amountNgn: Math.max(0, Math.floor(totalNgn)),
+            amountNgn: txChargeNgn,
             status: "paid",
+            confirmationSource: "return_page",
+            ...(safeFeeKobo !== undefined ? { feeKobo: safeFeeKobo } : {}),
+            ...(orderMode ? { mode: orderMode } : {}),
+            ...(channel ? { channel: channel.slice(0, 40) } : {}),
+            ...(paidAt ? { paidAt: paidAt.slice(0, 64) } : {}),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });

@@ -12,6 +12,7 @@ export type AdminNavKey =
   | "sponsors"
   | "attendees"
   | "orders"
+  | "refunds"
   | "links"
   | "email"
   | "studios"
@@ -682,3 +683,34 @@ export interface AdminRegistrationExtended {
   createdAt?: unknown;
   updatedAt?: unknown;
 }
+
+export interface PaystackRefundTxRecord {
+  reference: string;
+  paystackTxId?: string;
+  email: string;
+  customerName?: string;
+  amountNgn: number;
+  amountKobo: number;
+  feeKobo?: number;
+  currency: string;
+  channel: string;
+  gatewayResponse?: string;
+  paidAt: string;
+  domain?: "live" | "test" | "sandbox";
+  orderId?: string;
+  orderStatus?: OrderStatus;
+  tier?: "standard" | "pro";
+  priceType?: "early" | "regular" | "upgrade" | "comp";
+  attendeeUid?: string;
+  attendeeName?: string;
+  attendeeStatus?: string;
+  attendeeRefundStatus?: RefundStatus;
+  refundReference?: string;
+  refundAmountNgn?: number;
+  paystackRefundId?: string;
+  paystackRefundStatus?: string;
+  paystackRefundedAt?: string;
+  alreadyRefunded: boolean;
+  ledgerSyncNeeded?: boolean;
+}
+

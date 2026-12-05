@@ -25,6 +25,7 @@ import { EmailCommsScreen, LinksVaultScreen } from "./screens/LinksEmailScreens"
 import { PhaseFlagsScreen } from "./screens/PhaseFlagsScreen";
 import { PricingSeatsScreen } from "./screens/PricingSeatsScreen";
 import { ProgrammeScreen } from "./screens/ProgrammeScreen";
+import { RefundsScreen } from "./screens/RefundsScreen";
 import { SponsorsScreen } from "./screens/SponsorsScreen";
 import {
   AuditLogScreen,
@@ -749,10 +750,12 @@ function AdminConsoleInner() {
                     <div className="space-y-0.5">
                       {items.map((item) => {
                         const active = item.key === activeNav;
-                        const flaggedOrdersCount =
+                        const badgeCount =
                           item.key === "orders"
                             ? admin.orders.filter((o) => o.status === "needs_review").length
-                            : 0;
+                            : item.key === "refunds"
+                              ? admin.attendees.filter((a) => a.refundStatus === "requested").length
+                              : 0;
                         return (
                           <button
                             key={item.key}
@@ -765,9 +768,9 @@ function AdminConsoleInner() {
                             }`}
                           >
                             <span>{item.label}</span>
-                            {flaggedOrdersCount > 0 ? (
+                            {badgeCount > 0 ? (
                               <span className="rounded-full bg-red-600 px-1.5 py-0.5 font-space-mono text-[11px] font-bold text-white">
-                                {flaggedOrdersCount}
+                                {badgeCount}
                               </span>
                             ) : null}
                           </button>
@@ -826,6 +829,9 @@ function AdminConsoleInner() {
             ) : null}
             {activeNav === "orders" ? (
               <OrdersScreen onRequestConfirm={setConfirmSpec} />
+            ) : null}
+            {activeNav === "refunds" ? (
+              <RefundsScreen onRequestConfirm={setConfirmSpec} />
             ) : null}
             {activeNav === "links" ? (
               <LinksVaultScreen onRequestConfirm={setConfirmSpec} />

@@ -233,9 +233,9 @@ export function SummaryStrip({
         return (
           <div key={item.label} className="p-4">
             <p className="font-switzer text-[12px] font-medium text-black/55">{item.label}</p>
-            <p className={`mt-1 font-jost text-[26px] leading-tight font-medium ${valColor}`}>
+            <div className={`mt-1 font-jost text-[26px] leading-tight font-medium ${valColor}`}>
               {item.value}
-            </p>
+            </div>
             {item.sub ? (
               <p className="mt-0.5 font-switzer text-[12px] text-black/50">{item.sub}</p>
             ) : null}
