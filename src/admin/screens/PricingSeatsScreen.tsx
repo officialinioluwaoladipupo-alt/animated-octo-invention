@@ -329,6 +329,48 @@ export function PricingSeatsScreen({
       {tab === "pricing" ? (
         <div className="space-y-5">
           <Card
+            title="Free Summit Mode // Payments Off & Whole Event Free"
+            kicker="Global Event Access Mode"
+            right={
+              <StatusPill tone={config.freeSummitMode ? "purple" : "neutral"}>
+                {config.freeSummitMode ? "FREE SUMMIT ACTIVE (₦0)" : "PAID TICKETS ENABLED"}
+              </StatusPill>
+            }
+          >
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <p className="max-w-[58ch] font-switzer text-[14px] text-black/80">
+                Toggle this ON to disable all Paystack payments and make every session, live interactive Zoom room, and replay free to attend (₦0). Toggle OFF anytime to restore your Naira pricing tiers below.
+              </p>
+              {can(role, "kill_switches") ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const recentOk = await admin.requireRecentAuth();
+                    if (!recentOk) return;
+                    const nextFree = !config.freeSummitMode;
+                    onRequestConfirm({
+                      level: 2,
+                      title: nextFree
+                        ? "Enable Free Summit Mode (Payments Off)?"
+                        : "Restore Paid Ticket Tiers & Paystack?",
+                      summary: nextFree
+                        ? "Disables Paystack checkout everywhere and makes all sessions free to attend."
+                        : "Re-enables Paid Standard & Pro ticket tiers using your prices below.",
+                      confirmLabel: nextFree ? "Make Whole Summit Free" : "Restore Paid Tickets",
+                      onConfirm: async (reason) => {
+                        await admin.toggleFlagServer("freeSummitMode", nextFree, reason);
+                      },
+                    });
+                  }}
+                  className={config.freeSummitMode ? ADMIN_BTN_OUTLINE : ADMIN_BTN_PRIMARY}
+                >
+                  {config.freeSummitMode ? "Restore Paid Tickets" : "Toggle Off Payments (Make Free)"}
+                </button>
+              ) : null}
+            </div>
+          </Card>
+
+          <Card
             title="Ticket Prices & Seat Caps"
             kicker={canEdit ? "Owner Editable" : "Finance View-Only"}
             right={

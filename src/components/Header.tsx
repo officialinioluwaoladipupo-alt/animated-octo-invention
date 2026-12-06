@@ -11,8 +11,8 @@ type NavItem = {
 
 function DesktopHeader() {
   const { open, run } = useFlow();
-  const { user, attendee, phase, topicsReleased, speakersReleased } = useSummit();
-  const stateCta = stateButtonCta(phase, attendee.status);
+  const { user, attendee, phase, topicsReleased, speakersReleased, configFlags } = useSummit();
+  const stateCta = stateButtonCta(phase, attendee.status, configFlags.freeSummitMode);
 
   const navItems = useMemo<NavItem[]>(() => {
     const items: NavItem[] = [{ label: "About", href: "#about" }];
@@ -83,9 +83,9 @@ function DesktopHeader() {
 
 function MobileHeader() {
   const { open, run } = useFlow();
-  const { phase, user, attendee, topicsReleased, speakersReleased } = useSummit();
+  const { phase, user, attendee, topicsReleased, speakersReleased, configFlags } = useSummit();
   const [menuOpen, setMenuOpen] = useState(false);
-  const stateCta = stateButtonCta(phase, attendee.status);
+  const stateCta = stateButtonCta(phase, attendee.status, configFlags.freeSummitMode);
 
   const navItems = useMemo<NavItem[]>(() => {
     const items: NavItem[] = [{ label: "About", href: "#about" }];

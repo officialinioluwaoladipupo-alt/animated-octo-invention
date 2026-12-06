@@ -130,12 +130,17 @@ function HalftoneCircle({
 }
 
 export function ProgrammeShowcase() {
-  const { topicsReleased, phase, totalSeats, sessions } = useSummit();
+  const { topicsReleased, phase, totalSeats, sessions, configFlags } = useSummit();
 
   // v3 rule: Programme shows only when topicsReleased is true
   if (!topicsReleased) return null;
 
   const sourceSessions = sessions.length > 0 ? sessions : SUMMIT_SESSIONS;
+  const mainCount =
+    sourceSessions.filter((s) => s.day !== "Build Day" && s.n !== "BD").length ||
+    sourceSessions.length;
+  const sessionWord = mainCount === 1 ? "session" : "sessions";
+
   const tiles = COLLAGE.map((file, i) => {
     const sess = sourceSessions[i % sourceSessions.length];
     return { file, n: sess.n, title: sess.title };
@@ -143,10 +148,12 @@ export function ProgrammeShowcase() {
 
   const paragraph =
     phase === "live"
-      ? "We are live across all six sessions.\nReplays land in the vault after we close."
+      ? `We are live across all ${mainCount} ${sessionWord}.\nReplays land in the vault after we close.`
       : phase === "after"
         ? "Every replay, workshop and resource pack\nnow lives in the vault."
-        : `Two days. Six sessions. One warm-up.\n${totalSeats.toLocaleString("en-NG")} early seats open.`;
+        : configFlags.freeSummitMode
+          ? `Two days. ${mainCount} ${sessionWord}. One warm-up.\nFree to attend (₦0).`
+          : `Two days. ${mainCount} ${sessionWord}. One warm-up.\n${totalSeats.toLocaleString("en-NG")} early seats open.`;
 
   return (
     <section

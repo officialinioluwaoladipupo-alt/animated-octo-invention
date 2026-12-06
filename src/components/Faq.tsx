@@ -10,6 +10,8 @@ export function Faq() {
     phase,
     topicsReleased,
     speakersReleased,
+    configFlags,
+    seatCaps,
   } = useSummit();
 
   let num = 4;
@@ -24,11 +26,17 @@ export function Faq() {
     },
     {
       q: "Is it live or recorded?",
-      a: `Both Build Day (${buildDayDate}) and the Main Summit (${summitDate}) run live online. Standard and Pro pass holders keep full indexed replays afterwards.`,
+      a: `Both Build Day (${buildDayDate}) and the Main Summit (${summitDate}) run live online. ${
+        configFlags.freeSummitMode
+          ? "Registered attendees keep full indexed replays afterwards."
+          : "Standard and Pro pass holders keep full indexed replays afterwards."
+      }`,
     },
     {
       q: "What's the difference between Free Live, Standard and Pro?",
-      a: "Free Live lets the first 100 registrants watch the live broadcast on YouTube. Standard adds the interactive Zoom room, Q&A, all replays, the post-summit workflow workshop, downloadable packs and a certificate. Pro adds a live roundtable with speakers and founders, priority questions and the Builder Directory.",
+      a: configFlags.freeSummitMode
+        ? "This edition is 100% free to attend (₦0) — payments are turned off. Free pass holders receive live broadcast access, interactive Zoom Q&A rooms, replays, downloadable resource packs and a certificate."
+        : `Free Live lets the first ${seatCaps.free.toLocaleString("en-NG")} registrants watch the live broadcast on YouTube. Standard adds the interactive Zoom room, Q&A, all replays, the post-summit workflow workshop, downloadable packs and a certificate. Pro adds a live roundtable with speakers and founders, priority questions and the Builder Directory.`,
     },
     {
       q: "When will the programme be announced?",
@@ -41,8 +49,9 @@ export function Faq() {
     },
     {
       q: "How do I pay and in what currency?",
-      a:
-        phase === "waitlist"
+      a: configFlags.freeSummitMode
+        ? "Ticket payments are currently turned off — attendance is completely free (₦0) for all sessions and replays."
+        : phase === "waitlist"
           ? "Prices are shared with the waitlist first when registration opens. Checkout runs in Nigerian Naira via Paystack using African or international cards, bank transfer or USSD."
           : "Tickets are priced in Nigerian Naira (₦2,500–₦10,000) and processed via Paystack using African or international cards, bank transfer or USSD.",
     },

@@ -25,6 +25,7 @@
         "maintenance": { "type": "boolean" },
         "maintenanceKeepAccess": { "type": "boolean" },
         "paymentsEnabled": { "type": "boolean" },
+        "freeSummitMode": { "type": "boolean" },
         "freeRegistrationEnabled": { "type": "boolean" },
         "waitlistEnabled": { "type": "boolean" },
         "showSponsorForm": { "type": "boolean" },

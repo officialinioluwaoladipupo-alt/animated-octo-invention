@@ -4,8 +4,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
-import { getApp, getApps, initializeApp } from "firebase-admin/app";
-import { getAuth } from "firebase-admin/auth";
 var __dirname = path.dirname(fileURLToPath(import.meta.url));
 var firebaseConfigPath = [
   path.resolve(__dirname, "firebase-applet-config.json"),
@@ -30,9 +28,78 @@ var REAUTH_WINDOW_SECONDS = 30 * 60;
 var ADMIN_COOKIE_NAME = "ctrlbuild_admin_session";
 var RECEIPT_SECRET = process.env.PAYMENT_RECEIPT_SECRET || crypto.randomBytes(32).toString("hex");
 var currentAdminSessionSecret = process.env.ADMIN_SESSION_SECRET || crypto.createHmac("sha256", RECEIPT_SECRET).update("ctrlbuild-admin").digest("hex");
-function getAdminAuth() {
-  const firebaseAdminApp = getApps().length ? getApp() : initializeApp({ projectId: firebaseConfig.projectId });
-  return getAuth(firebaseAdminApp);
+var FIREBASE_CERTS_URL = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
+var cachedFirebaseCerts = {};
+var cachedFirebaseCertsExpiresAt = 0;
+async function fetchFirebasePublicCerts(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && now < cachedFirebaseCertsExpiresAt && Object.keys(cachedFirebaseCerts).length > 0) {
+    return cachedFirebaseCerts;
+  }
+  const res = await fetch(FIREBASE_CERTS_URL);
+  if (!res.ok) {
+    if (Object.keys(cachedFirebaseCerts).length > 0) return cachedFirebaseCerts;
+    throw new Error(`Failed to fetch Firebase public keys (HTTP ${res.status})`);
+  }
+  const json = await res.json();
+  const cc = res.headers.get("cache-control") || "";
+  const maxAgeMatch = /max-age=(\d+)/i.exec(cc);
+  const maxAgeSec = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) : 300;
+  cachedFirebaseCerts = json;
+  cachedFirebaseCertsExpiresAt = now + maxAgeSec * 1e3;
+  return cachedFirebaseCerts;
+}
+function decodeBase64UrlJson(segment) {
+  return JSON.parse(Buffer.from(segment, "base64url").toString("utf8"));
+}
+async function verifyFirebaseIdToken(token) {
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    throw new Error("Malformed JWT");
+  }
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = decodeBase64UrlJson(headerB64);
+  if (header.alg !== "RS256" || typeof header.kid !== "string" || !header.kid) {
+    throw new Error("Invalid JWT header");
+  }
+  let certs = await fetchFirebasePublicCerts(false);
+  let cert = certs[header.kid];
+  if (!cert) {
+    certs = await fetchFirebasePublicCerts(true);
+    cert = certs[header.kid];
+  }
+  if (!cert) {
+    throw new Error("Unknown Firebase signing key");
+  }
+  const verifier = crypto.createVerify("RSA-SHA256");
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+  const sigOk = verifier.verify(cert, Buffer.from(sigB64, "base64url"));
+  if (!sigOk) {
+    throw new Error("Invalid JWT signature");
+  }
+  const payload = decodeBase64UrlJson(payloadB64);
+  const nowSec = Math.floor(Date.now() / 1e3);
+  const exp = typeof payload.exp === "number" ? payload.exp : 0;
+  const iat = typeof payload.iat === "number" ? payload.iat : 0;
+  const authTime = typeof payload.auth_time === "number" ? payload.auth_time : iat;
+  const sub = typeof payload.sub === "string" ? payload.sub : "";
+  const aud = typeof payload.aud === "string" ? payload.aud : "";
+  const iss = typeof payload.iss === "string" ? payload.iss : "";
+  const expectedIss = `https://securetoken.google.com/${firebaseConfig.projectId}`;
+  if (exp <= nowSec - 60) throw new Error("Firebase ID token expired");
+  if (iat > nowSec + 300) throw new Error("Firebase ID token issued in future");
+  if (authTime > nowSec + 300) throw new Error("Firebase auth_time in future");
+  if (aud !== firebaseConfig.projectId) throw new Error("Invalid Firebase token audience");
+  if (iss !== expectedIss) throw new Error("Invalid Firebase token issuer");
+  if (!sub || sub.length > 128) throw new Error("Invalid Firebase token subject");
+  return {
+    ...payload,
+    uid: sub,
+    email: typeof payload.email === "string" ? payload.email : void 0,
+    email_verified: Boolean(payload.email_verified),
+    auth_time: authTime
+  };
 }
 var FIRESTORE_DOC_BASE = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents`;
 var FIRESTORE_DOC_PREFIX = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents`;
@@ -194,13 +261,40 @@ async function fsGetDoc(docPath, bearerToken) {
     return null;
   }
 }
+function runQueryEndpointFor(colPath) {
+  const parts = colPath.split("/").filter(Boolean);
+  const collectionId = parts.pop() || colPath;
+  const parentPath = parts.join("/");
+  const endpoint = parentPath ? `${FIRESTORE_DOC_BASE}/${parentPath}:runQuery` : `${FIRESTORE_DOC_BASE}:runQuery`;
+  return { endpoint, collectionId };
+}
 async function fsListCollection(colPath, bearerToken, pageSize = 300) {
-  const headers = {};
-  if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
-  const r = await fetch(`${FIRESTORE_DOC_BASE}/${colPath}?pageSize=${pageSize}`, { headers });
-  if (!r.ok) return [];
-  const json = await r.json();
-  return (json.documents || []).map(parseFsDoc);
+  try {
+    const { endpoint, collectionId } = runQueryEndpointFor(colPath);
+    const headers = {
+      "Content-Type": "application/json"
+    };
+    if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+    const r = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId }],
+          limit: pageSize
+        }
+      })
+    });
+    if (!r.ok) return [];
+    const rows = await r.json();
+    const docs = [];
+    for (const row of rows) {
+      if (row.document) docs.push(parseFsDoc(row.document));
+    }
+    return docs;
+  } catch {
+    return [];
+  }
 }
 async function fsDeleteDoc(docPath, bearerToken) {
   const r = await fetch(`${FIRESTORE_DOC_BASE}/${docPath}`, {
@@ -214,25 +308,44 @@ async function fsDeleteDoc(docPath, bearerToken) {
   return { ok: true };
 }
 async function fsListAllDocIds(colPath, bearerToken) {
+  const { endpoint, collectionId } = runQueryEndpointFor(colPath);
   const ids = [];
-  let pageToken = "";
+  let lastDocName = "";
+  const pageLimit = 300;
   while (true) {
-    const qs = new URLSearchParams({ pageSize: "300" });
-    if (pageToken) qs.set("pageToken", pageToken);
-    const r = await fetch(`${FIRESTORE_DOC_BASE}/${colPath}?${qs.toString()}`, {
-      headers: { Authorization: `Bearer ${bearerToken}` }
+    const structuredQuery = {
+      from: [{ collectionId }],
+      select: { fields: [{ fieldPath: "__name__" }] },
+      orderBy: [{ field: { fieldPath: "__name__" }, direction: "ASCENDING" }],
+      limit: pageLimit
+    };
+    if (lastDocName) {
+      structuredQuery.startAt = {
+        values: [{ referenceValue: lastDocName }],
+        before: false
+      };
+    }
+    const r = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${bearerToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ structuredQuery })
     });
     if (!r.ok) {
       const errText = await r.text().catch(() => `HTTP ${r.status}`);
       throw new Error(`Failed listing ${colPath}: ${errText}`);
     }
-    const json = await r.json();
-    for (const doc of json.documents || []) {
-      const id = doc.name ? doc.name.split("/").pop() || "" : "";
+    const rows = await r.json();
+    const pageDocs = rows.filter((row) => Boolean(row.document?.name));
+    for (const row of pageDocs) {
+      const fullName = row.document.name;
+      const id = fullName.split("/").pop() || "";
       if (id) ids.push(id);
+      lastDocName = fullName;
     }
-    if (!json.nextPageToken) break;
-    pageToken = json.nextPageToken;
+    if (pageDocs.length < pageLimit) break;
   }
   return ids;
 }
@@ -304,7 +417,8 @@ async function fetchPublicSummitConfig() {
       phase: typeof doc.phase === "string" ? doc.phase : "waitlist",
       topicsReleased: Boolean(doc.topicsReleased),
       speakersReleased: Boolean(doc.speakersReleased),
-      paymentsEnabled: doc.paymentsEnabled !== false,
+      paymentsEnabled: doc.freeSummitMode === true ? false : doc.paymentsEnabled !== false,
+      freeSummitMode: Boolean(doc.freeSummitMode),
       maintenance: Boolean(doc.maintenance),
       standardEarlyPrice: Number(doc.standardEarlyPrice ?? DEFAULT_PRICES.standard.early),
       standardRegularPrice: Number(doc.standardRegularPrice ?? DEFAULT_PRICES.standard.regular),
@@ -333,6 +447,7 @@ async function fetchPublicSummitConfig() {
       topicsReleased: false,
       speakersReleased: false,
       paymentsEnabled: true,
+      freeSummitMode: false,
       maintenance: false,
       standardEarlyPrice: DEFAULT_PRICES.standard.early,
       standardRegularPrice: DEFAULT_PRICES.standard.regular,
@@ -382,7 +497,7 @@ async function requireVerifiedAuth(req, res, next) {
     return;
   }
   try {
-    const decoded = await getAdminAuth().verifyIdToken(token);
+    const decoded = await verifyFirebaseIdToken(token);
     if (!decoded.email_verified || !decoded.email) {
       res.status(403).json({ error: "Verified Google email is required." });
       return;
@@ -400,7 +515,7 @@ function requireAdminRoles(allowedRoles, options) {
     const bearer = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
     if (bearer) {
       try {
-        const decoded = await getAdminAuth().verifyIdToken(bearer);
+        const decoded = await verifyFirebaseIdToken(bearer);
         if (!decoded.email_verified || !decoded.email) {
           res.status(403).json({ error: "Verified Google account is required." });
           return;
@@ -762,6 +877,7 @@ function createApiApp() {
     });
     res.json({
       phase: activePhase,
+      freeSummitMode: liveCfg.freeSummitMode,
       preview: validPreview,
       blocks: sanitized
     });
@@ -774,6 +890,10 @@ function createApiApp() {
       const liveCfg = await fetchPublicSummitConfig();
       if (liveCfg.maintenance) {
         res.status(503).json({ error: "Summit site is temporarily in maintenance mode." });
+        return;
+      }
+      if (liveCfg.freeSummitMode) {
+        res.status(400).json({ error: "Summit is in Free Access mode \u2014 no payment is required." });
         return;
       }
       if (!liveCfg.paymentsEnabled) {
@@ -894,6 +1014,10 @@ function createApiApp() {
             return;
           }
           const liveCfg = await fetchPublicSummitConfig();
+          if (liveCfg.freeSummitMode) {
+            res.status(400).json({ error: "Summit is in Free Access mode \u2014 no payment is required." });
+            return;
+          }
           const minExpected = tier === "standard" ? liveCfg.standardEarlyPrice : liveCfg.proEarlyPrice;
           const paidNgn = Math.floor((tx.amount || 0) / 100);
           const metaTotal = Number(tx.metadata?.totalNgn);
@@ -943,99 +1067,109 @@ function createApiApp() {
     }
   );
   app.post("/api/admin/session", async (req, res) => {
-    const ip = getClientIp(req);
-    const blockRemainingMs = getIpBlockRemainingMs(ip);
-    if (blockRemainingMs > 0) {
-      res.status(429).json({
-        authorized: false,
-        code: "IP_RATE_LIMITED",
-        error: `Too many failed sign-in attempts from this IP. Blocked for ${Math.ceil(blockRemainingMs / 6e4)} minutes.`
-      });
-      return;
-    }
-    const header = req.headers.authorization || "";
-    if (!header.startsWith("Bearer ")) {
-      recordFailedAttempt(ip, "missing-token", "missing_bearer");
-      res.status(401).json({ error: "Sign in required." });
-      return;
-    }
-    const token = header.slice(7).trim();
-    let decoded;
     try {
-      decoded = await getAdminAuth().verifyIdToken(token);
-    } catch {
-      recordFailedAttempt(ip, "invalid-token", "invalid_id_token");
-      res.status(401).json({ error: "Invalid or expired Google token.", code: "SESSION_EXPIRED" });
-      return;
-    }
-    if (!decoded.email_verified || !decoded.email) {
-      recordFailedAttempt(ip, decoded.email || "unverified", "email_not_verified");
-      res.status(403).json({ authorized: false, error: "Verified Google email required." });
-      return;
-    }
-    const { role, hasAdminDoc } = await resolveAdminRole(decoded, token);
-    if (!role) {
-      recordFailedAttempt(ip, decoded.email, "not_in_allowlist");
-      res.status(403).json({
-        authorized: false,
-        error: "This Google account doesn't have admin access. Ask the owner."
+      const ip = getClientIp(req);
+      const blockRemainingMs = getIpBlockRemainingMs(ip);
+      if (blockRemainingMs > 0) {
+        res.status(429).json({
+          authorized: false,
+          code: "IP_RATE_LIMITED",
+          error: `Too many failed sign-in attempts from this IP. Blocked for ${Math.ceil(blockRemainingMs / 6e4)} minutes.`
+        });
+        return;
+      }
+      const header = req.headers.authorization || "";
+      if (!header.startsWith("Bearer ")) {
+        recordFailedAttempt(ip, "missing-token", "missing_bearer");
+        res.status(401).json({ error: "Sign in required." });
+        return;
+      }
+      const token = header.slice(7).trim();
+      let decoded;
+      try {
+        decoded = await verifyFirebaseIdToken(token);
+      } catch {
+        recordFailedAttempt(ip, "invalid-token", "invalid_id_token");
+        res.status(401).json({ error: "Invalid or expired Google token.", code: "SESSION_EXPIRED" });
+        return;
+      }
+      if (!decoded.email_verified || !decoded.email) {
+        recordFailedAttempt(ip, decoded.email || "unverified", "email_not_verified");
+        res.status(403).json({ authorized: false, error: "Verified Google email required." });
+        return;
+      }
+      const { role, hasAdminDoc } = await resolveAdminRole(decoded, token);
+      if (!role) {
+        recordFailedAttempt(ip, decoded.email, "not_in_allowlist");
+        res.status(403).json({
+          authorized: false,
+          error: "This Google account doesn't have admin access. Ask the owner."
+        });
+        return;
+      }
+      failedAttemptsByIp.delete(ip);
+      const nowSec = Math.floor(Date.now() / 1e3);
+      const authTime = decoded.auth_time || nowSec;
+      const authAge = nowSec - authTime;
+      const exp = authTime + SESSION_MAX_AGE_SECONDS;
+      if (authAge > SESSION_MAX_AGE_SECONDS) {
+        clearAdminSessionCookie(req, res);
+        res.status(401).json({
+          authorized: false,
+          code: "SESSION_EXPIRED",
+          error: "Your session ended. Sign in again."
+        });
+        return;
+      }
+      if (hasAdminDoc) {
+        const existingAdmin = await fsGetDoc(`admins/${encodeURIComponent(decoded.uid)}`, token);
+        if (existingAdmin) {
+          const nextDoc = { ...existingAdmin, lastLoginAt: (/* @__PURE__ */ new Date()).toISOString() };
+          delete nextDoc.id;
+          delete nextDoc.updatedAt;
+          await fsCommitWrites(
+            [
+              {
+                docPath: `admins/${decoded.uid}`,
+                data: nextDoc,
+                updateMask: ["lastLoginAt", "updatedAt"],
+                serverTimeFields: ["updatedAt"]
+              }
+            ],
+            token
+          ).catch(() => {
+          });
+        }
+      }
+      setAdminSessionCookie(req, res, {
+        uid: decoded.uid,
+        email: decoded.email,
+        role,
+        authTime,
+        iat: nowSec,
+        exp
       });
-      return;
-    }
-    failedAttemptsByIp.delete(ip);
-    const nowSec = Math.floor(Date.now() / 1e3);
-    const authTime = decoded.auth_time || nowSec;
-    const authAge = nowSec - authTime;
-    const exp = authTime + SESSION_MAX_AGE_SECONDS;
-    if (authAge > SESSION_MAX_AGE_SECONDS) {
-      clearAdminSessionCookie(req, res);
-      res.status(401).json({
-        authorized: false,
-        code: "SESSION_EXPIRED",
-        error: "Your session ended. Sign in again."
+      const cfg = await fetchPublicSummitConfig();
+      res.json({
+        authorized: true,
+        uid: decoded.uid,
+        email: decoded.email,
+        role,
+        authTime,
+        sessionExpiresAt: exp * 1e3,
+        reauthRequiredForHighRisk: authAge > REAUTH_WINDOW_SECONDS,
+        environment: cfg.environment || "production",
+        buildVersion: SERVER_BUILD_VERSION
       });
-      return;
-    }
-    if (hasAdminDoc) {
-      const existingAdmin = await fsGetDoc(`admins/${encodeURIComponent(decoded.uid)}`, token);
-      if (existingAdmin) {
-        const nextDoc = { ...existingAdmin, lastLoginAt: (/* @__PURE__ */ new Date()).toISOString() };
-        delete nextDoc.id;
-        delete nextDoc.updatedAt;
-        await fsCommitWrites(
-          [
-            {
-              docPath: `admins/${decoded.uid}`,
-              data: nextDoc,
-              updateMask: ["lastLoginAt", "updatedAt"],
-              serverTimeFields: ["updatedAt"]
-            }
-          ],
-          token
-        ).catch(() => {
+    } catch (err) {
+      console.error("Admin session error:", err);
+      if (!res.headersSent) {
+        res.status(500).json({
+          authorized: false,
+          error: err instanceof Error ? err.message : "Failed to establish admin session."
         });
       }
     }
-    setAdminSessionCookie(req, res, {
-      uid: decoded.uid,
-      email: decoded.email,
-      role,
-      authTime,
-      iat: nowSec,
-      exp
-    });
-    const cfg = await fetchPublicSummitConfig();
-    res.json({
-      authorized: true,
-      uid: decoded.uid,
-      email: decoded.email,
-      role,
-      authTime,
-      sessionExpiresAt: exp * 1e3,
-      reauthRequiredForHighRisk: authAge > REAUTH_WINDOW_SECONDS,
-      environment: cfg.environment || "production",
-      buildVersion: SERVER_BUILD_VERSION
-    });
   });
   app.post("/api/admin/logout", (req, res) => {
     clearAdminSessionCookie(req, res);
@@ -1426,6 +1560,7 @@ function createApiApp() {
         "maintenance",
         "maintenanceKeepAccess",
         "paymentsEnabled",
+        "freeSummitMode",
         "freeRegistrationEnabled",
         "waitlistEnabled",
         "showSponsorForm"
@@ -1434,17 +1569,17 @@ function createApiApp() {
         res.status(400).json({ error: "Invalid kill switch key." });
         return;
       }
-      if (flag === "maintenance" || flag === "paymentsEnabled") {
+      if (flag === "maintenance" || flag === "paymentsEnabled" || flag === "freeSummitMode") {
         const age = Math.floor(Date.now() / 1e3) - (req.sessionAuthTime || 0);
         if (age > REAUTH_WINDOW_SECONDS) {
           res.status(401).json({
-            error: "Re-authentication required for maintenance or payment kill switch.",
+            error: "Re-authentication required for maintenance, Free Summit mode, or payment switch.",
             code: "REAUTH_REQUIRED"
           });
           return;
         }
       }
-      const isAlertState = flag === "maintenance" ? value === true : flag !== "maintenanceKeepAccess" && value === false;
+      const isAlertState = flag === "maintenance" ? value === true : flag === "freeSummitMode" ? false : flag !== "maintenanceKeepAccess" && value === false;
       if (isAlertState && reason.length < 10) {
         res.status(400).json({
           error: "A reason of at least 10 characters is required when pausing a service or enabling maintenance."
@@ -1456,11 +1591,23 @@ function createApiApp() {
         res.status(409).json({ error: "Version conflict.", code: "VERSION_CONFLICT", remote: live });
         return;
       }
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       const killSwitchChangedAt = { ...live.killSwitchChangedAt || {} };
-      killSwitchChangedAt[flag] = (/* @__PURE__ */ new Date()).toISOString();
+      killSwitchChangedAt[flag] = nowIso;
+      const patch = { [flag]: value, killSwitchChangedAt };
+      if (flag === "freeSummitMode") {
+        if (value) {
+          patch.paymentsEnabled = false;
+          patch.freeRegistrationEnabled = true;
+          killSwitchChangedAt.paymentsEnabled = nowIso;
+        } else if (b.keepPaymentsPaused !== true) {
+          patch.paymentsEnabled = true;
+          killSwitchChangedAt.paymentsEnabled = nowIso;
+        }
+      }
       const r = await fsCommitWrites(
         [
-          buildSummitConfigWrite(live, { [flag]: value, killSwitchChangedAt }, req.user.email),
+          buildSummitConfigWrite(live, patch, req.user.email),
           newAuditWrite({
             uid: req.user.uid,
             email: req.user.email,
@@ -1468,9 +1615,9 @@ function createApiApp() {
             action: `flag_${flag}_${value ? "on" : "off"}`,
             targetCollection: "config",
             targetId: "summit",
-            reason: reason || `Restored ${flag} to normal`,
-            before: { [flag]: live[flag] },
-            after: { [flag]: value }
+            reason: reason || (flag === "freeSummitMode" ? value ? "Enabled Free Summit Mode (payments disabled, event free to attend)" : "Disabled Free Summit Mode" : `Restored ${flag} to normal`),
+            before: { [flag]: live[flag], paymentsEnabled: live.paymentsEnabled },
+            after: { [flag]: value, ...flag === "freeSummitMode" ? { paymentsEnabled: patch.paymentsEnabled } : {} }
           })
         ],
         token
@@ -1479,7 +1626,7 @@ function createApiApp() {
         res.status(500).json({ error: r.error || "Failed to update flag." });
         return;
       }
-      res.json({ ok: true, flag, value, version: live.version + 1 });
+      res.json({ ok: true, flag, value, patch, version: live.version + 1 });
     }
   );
   app.post(
@@ -1508,22 +1655,22 @@ function createApiApp() {
       }
       if (value) {
         if (target === "topics") {
-          const sessions = await fsListCollection("sessions", token, 50);
+          const sessions = await fsListCollection("sessions", token, 200);
           const pubCount = sessions.filter((s) => s.isPublished === true).length;
-          if (pubCount < 6) {
+          if (pubCount < 1) {
             res.status(400).json({
-              error: `Cannot release Programme: only ${pubCount}/6 sessions are published.`
+              error: `Cannot release Programme: publish at least 1 session first (${pubCount} of ${sessions.length} published).`
             });
             return;
           }
         } else {
-          const speakers = await fsListCollection("speakers", token, 50);
+          const speakers = await fsListCollection("speakers", token, 200);
           const validCount = speakers.filter(
             (s) => s.isPublished === true && s.bio && String(s.name) !== "Speaker to be announced"
           ).length;
-          if (validCount < 4) {
+          if (validCount < 1) {
             res.status(400).json({
-              error: `Cannot release Speakers: at least 4 published speakers with bios are required (${validCount} ready).`
+              error: `Cannot release Speakers: at least 1 published speaker with a bio is required (${validCount} ready).`
             });
             return;
           }
@@ -2965,6 +3112,82 @@ ${bankBlock}
       res.json({ ok: true, id: modId, version: payload.version });
     }
   );
+  app.delete(
+    "/api/admin/speakers/:id",
+    requireAdminRoles(["owner", "editor"]),
+    async (req, res) => {
+      const token = req.rawToken;
+      if (!token) {
+        res.status(401).json({ error: "Bearer token required." });
+        return;
+      }
+      const speakerId = String(req.params.id || "").trim();
+      const existing = await fsGetDoc(`speakers/${encodeURIComponent(speakerId)}`, token);
+      if (!existing) {
+        res.status(404).json({ error: "Speaker not found." });
+        return;
+      }
+      const del = await fsDeleteDoc(`speakers/${encodeURIComponent(speakerId)}`, token);
+      if (!del.ok) {
+        res.status(500).json({ error: del.error || "Failed to delete speaker." });
+        return;
+      }
+      await fsCommitWrites(
+        [
+          newAuditWrite({
+            uid: req.user.uid,
+            email: req.user.email,
+            role: req.adminRole,
+            action: "delete_speaker",
+            targetCollection: "speakers",
+            targetId: speakerId,
+            reason: `Deleted speaker ${String(existing.name || speakerId)}`
+          })
+        ],
+        token
+      ).catch(() => {
+      });
+      res.json({ ok: true, id: speakerId });
+    }
+  );
+  app.delete(
+    "/api/admin/moderators/:id",
+    requireAdminRoles(["owner", "editor"]),
+    async (req, res) => {
+      const token = req.rawToken;
+      if (!token) {
+        res.status(401).json({ error: "Bearer token required." });
+        return;
+      }
+      const modId = String(req.params.id || "").trim();
+      const existing = await fsGetDoc(`moderators/${encodeURIComponent(modId)}`, token);
+      if (!existing) {
+        res.status(404).json({ error: "Moderator not found." });
+        return;
+      }
+      const del = await fsDeleteDoc(`moderators/${encodeURIComponent(modId)}`, token);
+      if (!del.ok) {
+        res.status(500).json({ error: del.error || "Failed to delete moderator." });
+        return;
+      }
+      await fsCommitWrites(
+        [
+          newAuditWrite({
+            uid: req.user.uid,
+            email: req.user.email,
+            role: req.adminRole,
+            action: "delete_moderator",
+            targetCollection: "moderators",
+            targetId: modId,
+            reason: `Deleted moderator ${String(existing.name || modId)}`
+          })
+        ],
+        token
+      ).catch(() => {
+      });
+      res.json({ ok: true, id: modId });
+    }
+  );
   app.post(
     "/api/admin/speakers/:id/withdraw",
     requireAdminRoles(["owner", "editor"]),
@@ -3360,10 +3583,10 @@ ${bankBlock}
       }
       const sponsorId = String(req.params.id || "").trim();
       const b = req.body ?? {};
-      const sessionN = String(b.sessionN || "").trim();
+      const sessionN = String(b.sessionN || "").trim().slice(0, 8);
       const days = Math.max(1, Math.min(14, Math.round(Number(b.days || 14))));
-      if (!["01", "02", "03", "04", "05", "06"].includes(sessionN)) {
-        res.status(400).json({ error: "Select a valid session slot (01\u201306)." });
+      if (!sessionN || !/^[A-Za-z0-9_-]{1,8}$/.test(sessionN)) {
+        res.status(400).json({ error: "Select a valid session slot or ALL." });
         return;
       }
       const [allSponsors, existing] = await Promise.all([
@@ -3375,7 +3598,7 @@ ${bankBlock}
         return;
       }
       const nowMs = Date.now();
-      const conflict = allSponsors.find((s) => {
+      const conflict = sessionN === "ALL" ? void 0 : allSponsors.find((s) => {
         if (String(s.id) === sponsorId) return false;
         const holdsSlot = String(s.sessionN) === sessionN || String(s.bundleSessionN || "") === sessionN;
         if (!holdsSlot) return false;
@@ -3474,7 +3697,7 @@ ${bankBlock}
       }
       if (nextStage === "signed" || nextStage === "paid") {
         if (!sessionN) {
-          res.status(400).json({ error: "Assign a Session slot (01\u201306) before moving to Signed or Paid." });
+          res.status(400).json({ error: "Assign a Session slot (or ALL for General Partner) before moving to Signed or Paid." });
           return;
         }
         if (agreementStatus !== "signed" && !existing.agreementFileUrl) {
@@ -3485,19 +3708,16 @@ ${bankBlock}
         for (const s of allSponsors) {
           if (String(s.id) === sponsorId) continue;
           if (s.stage === "signed" || s.stage === "paid") {
-            if (s.sessionN) occupiedSlots.add(String(s.sessionN));
-            if (s.bundleSessionN) occupiedSlots.add(String(s.bundleSessionN));
+            if (s.sessionN && String(s.sessionN) !== "ALL") occupiedSlots.add(String(s.sessionN));
+            if (s.bundleSessionN && String(s.bundleSessionN) !== "ALL") {
+              occupiedSlots.add(String(s.bundleSessionN));
+            }
           }
         }
-        if (occupiedSlots.has(sessionN) || bundleSessionN && occupiedSlots.has(bundleSessionN)) {
+        if (sessionN !== "ALL" && occupiedSlots.has(sessionN) || bundleSessionN && bundleSessionN !== "ALL" && occupiedSlots.has(bundleSessionN)) {
           res.status(409).json({
             error: `Selected slot (${sessionN}) is already signed/paid by another sponsor.`
           });
-          return;
-        }
-        const needed = bundleSessionN ? 2 : 1;
-        if (occupiedSlots.size + needed > 6) {
-          res.status(400).json({ error: "All 6 Founding Session slots are already allocated." });
           return;
         }
       }
@@ -8521,6 +8741,167 @@ Sign in to My Pass to access your links and schedule.
     }
   );
   app.post(
+    "/api/admin/settings/danger/reset-clean",
+    requireAdminRoles(["owner"], { highRisk: true }),
+    async (req, res) => {
+      const token = req.rawToken;
+      if (!token) {
+        res.status(401).json({ error: "Bearer token required." });
+        return;
+      }
+      const body = req.body ?? {};
+      const word = String(body.confirmWord || "").trim();
+      if (word !== "RESET CLEAN" && word !== "RESET") {
+        res.status(400).json({ error: "Type RESET CLEAN exactly to confirm clean database reset." });
+        return;
+      }
+      const scopes = {
+        attendeesAndPayments: body.scopes?.attendeesAndPayments !== false,
+        inquiriesAndPartners: body.scopes?.inquiriesAndPartners !== false,
+        logsAndComms: body.scopes?.logsAndComms !== false,
+        sponsors: Boolean(body.scopes?.sponsors),
+        programmeAndPolls: Boolean(body.scopes?.programmeAndPolls),
+        auditTrail: Boolean(body.scopes?.auditTrail),
+        resetPhaseToWaitlist: Boolean(body.scopes?.resetPhaseToWaitlist)
+      };
+      const collectionsToWipe = [];
+      if (scopes.attendeesAndPayments) {
+        collectionsToWipe.push(
+          "registrations",
+          "orders",
+          "referrals",
+          "referralCodes",
+          "nextEdition"
+        );
+      }
+      if (scopes.inquiriesAndPartners) {
+        collectionsToWipe.push("inquiries", "studios", "countryLeads", "dataRequests");
+      }
+      if (scopes.logsAndComms) {
+        collectionsToWipe.push(
+          "emailQueue",
+          "emailReminders",
+          "emailCampaigns",
+          "emailSuppression",
+          "reconciliationRuns",
+          "settlements",
+          "counterAdjustments",
+          "notifications",
+          "securityEvents",
+          "savedViews"
+        );
+      }
+      if (scopes.sponsors) {
+        collectionsToWipe.push("sponsors", "sponsorFinance");
+      }
+      if (scopes.programmeAndPolls) {
+        collectionsToWipe.push("sessions", "speakers", "moderators", "talentContacts", "polls");
+      }
+      if (scopes.auditTrail) {
+        collectionsToWipe.push("auditLogs");
+      }
+      if (collectionsToWipe.length === 0 && !scopes.resetPhaseToWaitlist) {
+        res.status(400).json({ error: "Select at least one data scope to reset." });
+        return;
+      }
+      try {
+        const liveCfg = await fetchPublicSummitConfig();
+        const deletedByCollection = {};
+        const errors = [];
+        for (const col of collectionsToWipe) {
+          try {
+            const ids = await fsListAllDocIds(col, token);
+            if (ids.length === 0) {
+              deletedByCollection[col] = 0;
+              continue;
+            }
+            const delRes = await fsDeleteDocIds(col, ids, token);
+            deletedByCollection[col] = delRes.deleted;
+            if (delRes.failed > 0) {
+              errors.push(`${col}: ${delRes.failed} failed (${delRes.lastError || "permission/error"})`);
+            }
+          } catch (colErr) {
+            const colMsg = colErr instanceof Error ? colErr.message : String(colErr);
+            errors.push(`${col}: ${colMsg}`);
+          }
+        }
+        if (errors.length > 0) {
+          res.status(500).json({
+            error: `Partial clean reset: ${errors.slice(0, 3).join("; ")}`,
+            deletedByCollection
+          });
+          return;
+        }
+        const totalDeleted = Object.values(deletedByCollection).reduce((sum, n) => sum + n, 0);
+        const nextFree = Number(liveCfg.freeCap ?? 100);
+        const nextStandardEb = Number(liveCfg.standardCap ?? 150);
+        const nextProEb = Number(liveCfg.proCap ?? 75);
+        const reason = String(body.reason || "").trim() || "Owner executed clean database reset";
+        const configPatch = {};
+        if (scopes.attendeesAndPayments) {
+          configPatch.freeSeatsRemaining = nextFree;
+          configPatch.standardEbRemaining = nextStandardEb;
+          configPatch.proEbRemaining = nextProEb;
+        }
+        if (scopes.resetPhaseToWaitlist) {
+          configPatch.phase = "waitlist";
+          configPatch.topicsReleased = false;
+          configPatch.speakersReleased = false;
+          configPatch.earlyBirdStartsAt = "";
+          configPatch.earlyBirdEndsAt = "";
+          configPatch.scheduledPhase = "";
+          configPatch.scheduledPhaseAt = "";
+          configPatch.scheduledTopicsAt = "";
+          configPatch.manualGuards = {};
+          configPatch.maintenance = false;
+          configPatch.freeSummitMode = false;
+          configPatch.paymentsEnabled = true;
+          configPatch.freeRegistrationEnabled = true;
+          configPatch.waitlistEnabled = true;
+        }
+        const writes = [
+          newAuditWrite({
+            uid: req.user.uid,
+            email: req.user.email,
+            role: req.adminRole,
+            action: "clean_database_reset",
+            targetCollection: "config",
+            targetId: "summit",
+            reason,
+            before: { scopes },
+            after: { totalDeleted, deletedByCollection, configPatch },
+            severity: "high_risk",
+            req
+          })
+        ];
+        if (Object.keys(configPatch).length > 0) {
+          writes.unshift(buildSummitConfigWrite(liveCfg, configPatch, req.user.email));
+        }
+        const commitRes = await fsCommitWrites(writes, token);
+        if (!commitRes.ok) {
+          res.status(500).json({
+            error: commitRes.error || "Records deleted but failed to reset summit config counters.",
+            deletedByCollection
+          });
+          return;
+        }
+        res.json({
+          ok: true,
+          totalDeleted,
+          deletedByCollection,
+          resetCounters: scopes.attendeesAndPayments ? {
+            freeSeatsRemaining: nextFree,
+            standardEbRemaining: nextStandardEb,
+            proEbRemaining: nextProEb
+          } : void 0
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to run clean database reset.";
+        res.status(500).json({ error: msg });
+      }
+    }
+  );
+  app.post(
     "/api/admin/settings/danger/backup",
     requireAdminRoles(["owner"], { highRisk: true }),
     async (req, res) => {
@@ -8548,7 +8929,7 @@ Sign in to My Pass to access your links and schedule.
         fsListCollection("sessions", token, 100),
         fsListCollection("speakers", token, 100),
         fsListCollection("moderators", token, 100),
-        fsListCollection("sponsorsCRM", token, 200),
+        fsListCollection("sponsors", token, 200),
         fsListCollection("registrations", token, 1e3),
         fsListCollection("orders", token, 1e3),
         fsListCollection("studios", token, 200),
@@ -8691,20 +9072,16 @@ Sign in to My Pass to access your links and schedule.
   app.use("/api", (_req, res) => {
     res.status(404).json({ error: "API route not found." });
   });
-  app.use((err, req, res, next) => {
+  app.use((err, _req, res, next) => {
     if (res.headersSent) {
       next(err);
       return;
     }
     console.error("Unhandled Express API error:", err);
-    if (req.path.startsWith("/api") || req.headers["x-requested-with"] === "XMLHttpRequest") {
-      const status = typeof err?.status === "number" ? err.status : 500;
-      res.status(status).json({
-        error: err instanceof Error && status < 500 ? err.message : "Internal server error while processing API request."
-      });
-      return;
-    }
-    next(err);
+    const status = typeof err?.status === "number" ? err.status : 500;
+    res.status(status).json({
+      error: err instanceof Error && status < 500 ? err.message : "Internal server error while processing API request."
+    });
   });
   return app;
 }

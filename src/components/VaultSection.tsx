@@ -82,10 +82,17 @@ export function VaultSection() {
 
   if (store.phase !== "after") return null;
 
+  const freeMode = store.configFlags.freeSummitMode;
   const isStandardOrPro =
-    store.attendee.status === "paid_standard" || store.attendee.status === "paid_pro";
+    store.attendee.status === "paid_standard" ||
+    store.attendee.status === "paid_pro" ||
+    (freeMode && store.attendee.status === "free_live");
   const isPro = store.attendee.status === "paid_pro";
   const reportHref = safeUrl(store.vaultStandard?.reportUrl);
+  const mainSessionsCount =
+    store.sessions.filter((s) => s.day !== "Build Day" && s.n !== "BD").length ||
+    store.sessions.length ||
+    6;
 
   async function handleNotify(e: FormEvent) {
     e.preventDefault();
@@ -111,7 +118,7 @@ export function VaultSection() {
     actionLabel?: string;
   }[] = [
     {
-      item: "Replays (six sessions)",
+      item: `Replays (${mainSessionsCount} sessions)`,
       detail: "Full indexed recordings of Day 1 & Day 2",
       url: safeUrl(store.vaultStandard?.replayPlaylistUrl),
     },
@@ -238,23 +245,33 @@ export function VaultSection() {
       ) : (
         <div className="mt-8 border border-[#383838] bg-white p-6">
           <p className="font-jost text-[26px] leading-snug text-black">
-            Unlock the full {store.summitYear} Vault.
+            {freeMode
+              ? `Unlock the full ${store.summitYear} Vault free.`
+              : `Unlock the full ${store.summitYear} Vault.`}
           </p>
           <p className="mt-2 max-w-[56ch] font-switzer text-[16px] leading-[1.45] text-black/80">
-            Get instant access to all six session replays, the Tear-Down slide pack, the
+            Get instant access to all {mainSessionsCount} session replays, the Tear-Down slide pack, the
             post-summit workshop, downloadable templates and your certificate of attendance.
           </p>
           <div className="mt-5 flex flex-wrap gap-3">
-            <Button type="button" onClick={() => open({ kind: "checkout", tier: "standard" })}>
-              Unlock replays — Standard (₦3,500)
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => open({ kind: "checkout", tier: "pro" })}
-            >
-              Get Pro — ₦10,000
-            </Button>
+            {freeMode ? (
+              <Button type="button" onClick={() => open({ kind: "free" })}>
+                Unlock vault free — ₦0
+              </Button>
+            ) : (
+              <>
+                <Button type="button" onClick={() => open({ kind: "checkout", tier: "standard" })}>
+                  Unlock replays — Standard ({store.priceFor("standard")?.amount ? `₦${store.priceFor("standard")!.amount.toLocaleString("en-NG")}` : "₦3,500"})
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => open({ kind: "checkout", tier: "pro" })}
+                >
+                  Get Pro — {store.priceFor("pro")?.amount ? `₦${store.priceFor("pro")!.amount.toLocaleString("en-NG")}` : "₦10,000"}
+                </Button>
+              </>
+            )}
           </div>
         </div>
       )}

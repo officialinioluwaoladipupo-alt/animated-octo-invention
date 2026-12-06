@@ -16,6 +16,7 @@ export function Programme() {
     day1DateLabel,
     day2DateLabel,
     isPrimaryAdmin,
+    configFlags,
   } = useSummit();
   const { open, run } = useFlow();
 
@@ -28,8 +29,12 @@ export function Programme() {
     .filter((s) => s.isPublished || isPrimaryAdmin)
     .sort((a, b) => a.order - b.order);
 
-  const day1 = visibleSessions.filter((s, idx) => (s.day ? s.day === "Day 1" : idx < 3));
-  const day2 = visibleSessions.filter((s, idx) => (s.day ? s.day === "Day 2" : idx >= 3));
+  const mainSessions = visibleSessions.filter((s) => s.day !== "Build Day" && s.n !== "BD");
+  const hasExplicitDays = mainSessions.some((s) => s.day === "Day 1" || s.day === "Day 2");
+  const half = Math.ceil(mainSessions.length / 2);
+  const day1 = mainSessions.filter((s, idx) => (hasExplicitDays ? s.day === "Day 1" : idx < half));
+  const day2 = mainSessions.filter((s, idx) => (hasExplicitDays ? s.day === "Day 2" : idx >= half));
+  const sessionCount = mainSessions.length > 0 ? mainSessions.length : visibleSessions.length;
 
   const activeIndex = visibleSessions.findIndex((s) => s.n === liveSessionN);
 
@@ -150,7 +155,9 @@ export function Programme() {
     >
       <div id="sessions" className="flex flex-col gap-6 lg:gap-8">
         <SectionLabel>02 // PROGRAMME</SectionLabel>
-        <Display className="max-w-[20ch]">Two days. Six sessions. One warm-up.</Display>
+        <Display className="max-w-[20ch]">
+          Two days. {sessionCount} {sessionCount === 1 ? "session" : "sessions"}. One warm-up.
+        </Display>
       </div>
 
       {/* Build Day */}
@@ -220,7 +227,7 @@ export function Programme() {
           href="#passes"
           className="mt-6 inline-flex items-center gap-1 font-jost text-[20px] leading-none tracking-[-0.5px] transition-opacity hover:opacity-60"
         >
-          See what each pass unlocks
+          {configFlags.freeSummitMode ? "See free pass details" : "See what each pass unlocks"}
           <ArrowUpRight className="size-5" />
         </a>
       </div>

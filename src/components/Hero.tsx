@@ -82,13 +82,22 @@ function SummitLabel({ year }: { year: string }) {
 }
 
 function Numbers() {
-  const { seatCaps } = useSummit();
-  const numbers = [
-    { value: seatCaps.free.toLocaleString("en-NG"), label: "Free live seats" },
-    { value: seatCaps.standard.toLocaleString("en-NG"), label: "Standard Early Bird" },
-    { value: seatCaps.pro.toLocaleString("en-NG"), label: "Pro Early Bird" },
-    { value: "6", label: "Sessions" },
-  ];
+  const { seatCaps, sessions, configFlags } = useSummit();
+  const mainSessionsCount =
+    sessions.filter((s) => s.day !== "Build Day" && s.n !== "BD").length || sessions.length;
+  const numbers = configFlags.freeSummitMode
+    ? [
+        { value: "₦0", label: "All-Access Free" },
+        { value: "Open", label: "Interactive Zoom" },
+        { value: "Included", label: "Replays & Certificate" },
+        { value: String(mainSessionsCount), label: "Sessions" },
+      ]
+    : [
+        { value: seatCaps.free.toLocaleString("en-NG"), label: "Free live seats" },
+        { value: seatCaps.standard.toLocaleString("en-NG"), label: "Standard Early Bird" },
+        { value: seatCaps.pro.toLocaleString("en-NG"), label: "Pro Early Bird" },
+        { value: String(mainSessionsCount), label: "Sessions" },
+      ];
 
   return (
     <div className="relative flex-1 pt-10 pb-6 lg:pt-14 lg:pb-8">
@@ -324,10 +333,14 @@ function LiveScheduleCard() {
     attendee,
     vaultStandard,
     contactEmail,
+    configFlags,
   } = useSummit();
   const { open } = useFlow();
 
-  const isPaid = attendee.status === "paid_standard" || attendee.status === "paid_pro";
+  const isPaid =
+    attendee.status === "paid_standard" ||
+    attendee.status === "paid_pro" ||
+    (configFlags.freeSummitMode && attendee.status === "free_live");
   const isBreak = liveSessionN === "break";
   const ordered = [...sessions].sort((a, b) => a.order - b.order);
   const currentIdx = ordered.findIndex((s) => s.n === liveSessionN);
@@ -448,13 +461,19 @@ export function Hero() {
   const store = useSummit();
   const { run, open } = useFlow();
 
-  const { phase, attendee, sessions, liveSessionN, totalSeats, topicsReleased } = store;
+  const { phase, attendee, sessions, liveSessionN, totalSeats, topicsReleased, configFlags } = store;
+  const freeMode = configFlags.freeSummitMode;
   const isPaid = attendee.status === "paid_standard" || attendee.status === "paid_pro";
   const isWaitlisted = attendee.status === "waitlisted";
   const isFree = attendee.status === "free_live";
+  const hasAllAccess = isPaid || (freeMode && isFree);
   const tierLabel = attendee.status === "paid_pro" ? tierName("pro") : tierName("standard");
+  const mainSessionsCount = useMemo(() => {
+    const main = sessions.filter((s) => s.day !== "Build Day" && s.n !== "BD");
+    return main.length > 0 ? main.length : sessions.length;
+  }, [sessions]);
 
-  const cta = stateButtonCta(phase, attendee.status);
+  const cta = stateButtonCta(phase, attendee.status, freeMode);
 
   const liveSession = sessions.find((s) => s.n === liveSessionN) || sessions[0];
   const isBreak = liveSessionN === "break";
@@ -463,12 +482,28 @@ export function Hero() {
     if (phase === "waitlist") {
       return {
         headline: "See the tech reshaping African AEC, and who is making it work.",
-        sub: "Candid conversations with the firms, engineers and founders using emerging tools across Africa. Join the waitlist to be first to see what's on, and first in line for the lowest ticket prices.",
+        sub: freeMode
+          ? "Candid conversations with the firms, engineers and founders using emerging tools across Africa. Join the waitlist for early access — attendance is 100% free (₦0)."
+          : "Candid conversations with the firms, engineers and founders using emerging tools across Africa. Join the waitlist to be first to see what's on, and first in line for the lowest ticket prices.",
         primaryLabel: isWaitlisted ? "You're on the list ✓" : "Join the waitlist",
       };
     }
 
     if (phase === "open") {
+      if (freeMode) {
+        if (hasAllAccess) {
+          return {
+            headline: "Your free all-access pass is confirmed ✓",
+            sub: `Interactive Zoom rooms, replays & certificate unlocked. Your room opens ${store.day1DateLabel}.`,
+            primaryLabel: "Add to calendar",
+          };
+        }
+        return {
+          headline: "The entire summit is free to attend.",
+          sub: "Payments are off — claim your free ₦0 pass for live sessions, interactive Zoom Q&A, replays & certificate.",
+          primaryLabel: "Claim free pass",
+        };
+      }
       if (isPaid) {
         return {
           headline: `Your ${tierLabel} pass is confirmed ✓`,
@@ -498,11 +533,18 @@ export function Hero() {
     }
 
     if (phase === "live") {
-      if (isPaid) {
+      if (hasAllAccess) {
         return {
           headline: "Welcome in.",
           sub: "Your interactive room is open.",
           primaryLabel: "Enter room",
+        };
+      }
+      if (freeMode) {
+        return {
+          headline: "CTRL + BUILD is live and free to attend.",
+          sub: "Claim your free ₦0 pass for the livestream, interactive Zoom Q&A and full session replays.",
+          primaryLabel: "Claim free pass",
         };
       }
       if (isFree) {
@@ -520,11 +562,18 @@ export function Hero() {
     }
 
     // phase === "after"
-    if (isPaid) {
+    if (hasAllAccess) {
       return {
         headline: "Your vault is open.",
         sub: "Replays, workshop, downloadable resource packs and your certificate are ready below.",
         primaryLabel: "Open vault",
+      };
+    }
+    if (freeMode) {
+      return {
+        headline: "Summit complete. The vault is free to unlock.",
+        sub: `Claim your free ₦0 pass to unlock replays of all ${mainSessionsCount} sessions, the workshop, downloads and your certificate.`,
+        primaryLabel: "Unlock free vault",
       };
     }
     if (isFree) {
@@ -536,14 +585,14 @@ export function Hero() {
     }
     return {
       headline: "Summit complete. The vault is open.",
-      sub: "Unlock full replays of all six sessions, the workflow workshop, downloadable packs and your certificate.",
+      sub: `Unlock full replays of all ${mainSessionsCount} sessions, the workflow workshop, downloadable packs and your certificate.`,
       primaryLabel: "Unlock replays",
     };
-  }, [phase, isPaid, isFree, isWaitlisted, tierLabel, store.day1DateLabel]);
+  }, [freeMode, hasAllAccess, isFree, isPaid, isWaitlisted, mainSessionsCount, phase, store.day1DateLabel, tierLabel]);
 
   function handlePrimaryClick() {
-    if (phase === "open" && isPaid) {
-      downloadSummitIcs(tierLabel, store.vaultStandard?.zoomJoinUrl, {
+    if (phase === "open" && hasAllAccess) {
+      downloadSummitIcs(freeMode && isFree ? "Free All-Access" : tierLabel, store.vaultStandard?.zoomJoinUrl, {
         buildDayDate: store.buildDayDate,
         summitDate: store.summitDate,
       });
@@ -567,6 +616,21 @@ export function Hero() {
     }
 
     if (phase === "open") {
+      if (freeMode) {
+        return (
+          <StatusNoticeCard
+            kicker="Phase 02 // Free Summit Mode (₦0)"
+            title={hasAllAccess ? "Free All-Access Pass active" : "Free Admission Open"}
+            body={
+              hasAllAccess
+                ? "Manage your pass details or download your calendar invite anytime in My pass."
+                : "Payments are turned off — interactive Zoom rooms, replays, downloads and certificate are free to claim."
+            }
+            actionLabel={hasAllAccess ? "Manage pass" : "Claim free pass"}
+            onAction={() => (hasAllAccess ? open({ kind: "lookup" }) : open({ kind: "free" }))}
+          />
+        );
+      }
       return (
         <StatusNoticeCard
           kicker={`Phase 02 // ${nat(totalSeats)} early seats left`}
@@ -592,29 +656,32 @@ export function Hero() {
 
     return (
       <StatusNoticeCard
-        kicker="Phase 04 // Vault open"
-        title={isPaid ? "Replays & workshop ready" : "All six sessions on demand"}
+        kicker={freeMode ? "Phase 04 // Free Vault Open" : "Phase 04 // Vault open"}
+        title={hasAllAccess ? "Replays & workshop ready" : `All ${mainSessionsCount} sessions on demand`}
         body={
-          isPaid
+          hasAllAccess
             ? "Scroll to Your Vault below for replays, slide packs, workshop links, downloads and your certificate."
-            : "Standard (₦3,500) unlocks all replays, downloads, the workshop and a certificate."
+            : freeMode
+              ? "Claim a free ₦0 pass to unlock all session replays, downloads, the workshop and your certificate."
+              : `Standard (${store.priceFor("standard")?.amount ? `₦${store.priceFor("standard")!.amount.toLocaleString("en-NG")}` : "₦3,500"}) unlocks all replays, downloads, the workshop and a certificate.`
         }
-        actionLabel={isPaid ? "Open vault" : "Unlock vault"}
-        onAction={() => run(cta)}
+        actionLabel={hasAllAccess ? "Open vault" : freeMode ? "Claim free vault" : "Unlock vault"}
+        onAction={() => (freeMode && !hasAllAccess ? open({ kind: "free" }) : run(cta))}
       />
     );
   }, [
     attendee.referralCode,
     cta,
+    freeMode,
+    hasAllAccess,
     isFree,
     isPaid,
     isWaitlisted,
+    mainSessionsCount,
     open,
     phase,
     run,
-    store.freeSeatsRemaining,
-    store.proEbRemaining,
-    store.standardEbRemaining,
+    store,
     tierLabel,
     totalSeats,
   ]);
@@ -699,7 +766,7 @@ export function Hero() {
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-3 md:mt-auto md:gap-4 md:pt-4">
               <BlackCta onClick={handlePrimaryClick}>{heroCopy.primaryLabel.toUpperCase()}</BlackCta>
-              {phase === "live" && isFree ? (
+              {phase === "live" && isFree && !freeMode ? (
                 <BlackCta onClick={() => open({ kind: "checkout", tier: "standard" })}>
                   UPGRADE
                 </BlackCta>

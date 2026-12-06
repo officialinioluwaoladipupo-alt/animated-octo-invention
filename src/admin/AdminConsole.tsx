@@ -19,6 +19,7 @@ import {
   type NavGroupKey,
 } from "./rbac";
 import { AttendeesScreen, OrdersScreen } from "./screens/AttendeesOrdersScreens";
+import { ConsoleGuideScreen } from "./screens/ConsoleGuideScreen";
 import { ContentCmsScreen } from "./screens/ContentCmsScreen";
 import { DashboardScreen } from "./screens/DashboardScreen";
 import { EmailCommsScreen, LinksVaultScreen } from "./screens/LinksEmailScreens";
@@ -431,7 +432,7 @@ function AdminConsoleInner() {
 
   const activeKillAlerts: string[] = [];
   if (config.maintenance) activeKillAlerts.push("MAINTENANCE ON");
-  if (config.paymentsEnabled === false) activeKillAlerts.push("PAYMENTS PAUSED");
+  if (config.paymentsEnabled === false && !config.freeSummitMode) activeKillAlerts.push("PAYMENTS PAUSED");
   if (config.freeRegistrationEnabled === false) activeKillAlerts.push("FREE PAUSED");
   if (config.waitlistEnabled === false) activeKillAlerts.push("WAITLIST PAUSED");
   if (config.showSponsorForm === false) activeKillAlerts.push("SPONSOR FORM OFF");
@@ -488,6 +489,16 @@ function AdminConsoleInner() {
             >
               Phase: {phaseDisplayLabel}
             </button>
+
+            {config.freeSummitMode ? (
+              <button
+                type="button"
+                onClick={() => canAccessNav(role, "phase") && navigateTo("phase")}
+                className="cursor-pointer whitespace-nowrap rounded-full bg-[#e2ff51] px-2.5 py-0.5 font-space-mono text-[11px] font-bold uppercase text-black transition-colors hover:bg-white"
+              >
+                Free Summit Mode
+              </button>
+            ) : null}
 
             {activeKillAlerts.length > 0 ? (
               <button
@@ -808,6 +819,9 @@ function AdminConsoleInner() {
                 onRequestConfirm={setConfirmSpec}
                 onNavigate={(tab) => navigateTo(tab)}
               />
+            ) : null}
+            {activeNav === "guide" ? (
+              <ConsoleGuideScreen onNavigate={(tab) => navigateTo(tab)} />
             ) : null}
             {activeNav === "phase" ? (
               <PhaseFlagsScreen onRequestConfirm={setConfirmSpec} />

@@ -5,6 +5,7 @@ export type UpgradeRule = "pro_minus_paid" | "pro_minus_current_std" | "full_pro
 
 export type AdminNavKey =
   | "dashboard"
+  | "guide"
   | "phase"
   | "pricing"
   | "content"
@@ -65,6 +66,7 @@ export interface ExtendedSummitConfig {
   maintenance?: boolean;
   maintenanceKeepAccess?: boolean;
   paymentsEnabled?: boolean;
+  freeSummitMode?: boolean;
   freeRegistrationEnabled?: boolean;
   waitlistEnabled?: boolean;
   showSponsorForm?: boolean;

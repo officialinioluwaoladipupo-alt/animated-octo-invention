@@ -64,6 +64,7 @@ export interface SummitConfigDoc {
   maintenance?: boolean;
   maintenanceKeepAccess?: boolean;
   paymentsEnabled?: boolean;
+  freeSummitMode?: boolean;
   freeRegistrationEnabled?: boolean;
   waitlistEnabled?: boolean;
   showSponsorForm?: boolean;
@@ -257,6 +258,7 @@ const DEFAULT_CONFIG: SummitConfigDoc = {
   maintenance: false,
   maintenanceKeepAccess: true,
   paymentsEnabled: true,
+  freeSummitMode: false,
   freeRegistrationEnabled: true,
   waitlistEnabled: true,
   showSponsorForm: true,
@@ -415,6 +417,7 @@ export interface Store {
   configFlags: {
     maintenance: boolean;
     maintenanceKeepAccess: boolean;
+    freeSummitMode: boolean;
     paymentsEnabled: boolean;
     freeRegistrationEnabled: boolean;
     waitlistEnabled: boolean;
@@ -769,7 +772,11 @@ export function SummitProvider({ children }: { children: ReactNode }) {
     if (!authReady || !user || !user.emailVerified) return;
     const canFree =
       isAdmin || status === "free_live" || status === "paid_standard" || status === "paid_pro";
-    const canStd = isAdmin || status === "paid_standard" || status === "paid_pro";
+    const canStd =
+      isAdmin ||
+      status === "paid_standard" ||
+      status === "paid_pro" ||
+      (Boolean(config.freeSummitMode) && status === "free_live");
     const canPro = isAdmin || status === "paid_pro";
 
     const unsubs: (() => void)[] = [];
@@ -813,7 +820,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
     }
 
     return () => unsubs.forEach((u) => u());
-  }, [authReady, isAdmin, status, user]);
+  }, [authReady, config.freeSummitMode, isAdmin, status, user]);
 
   // Admin inquiries listener for owner & ops
   useEffect(() => {
@@ -1093,7 +1100,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
 
   const registerFree = useCallback(
     async (profile: AttendeeProfileInput): Promise<"ok" | "sold_out" | "error"> => {
-      if (config.freeRegistrationEnabled === false) {
+      if (!config.freeSummitMode && config.freeRegistrationEnabled === false) {
         toast("Free live seat registration is currently paused.", "error");
         return "error";
       }
@@ -1111,6 +1118,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       const refMatch = await resolveReferrerUid(uid);
 
       try {
+        let usedFreeSummitMode = Boolean(config.freeSummitMode);
         const result = await runTransaction(db, async (tx) => {
           const configRef = doc(db, "config", "summit");
           const regRef = doc(db, "registrations", uid);
@@ -1123,14 +1131,17 @@ export function SummitProvider({ children }: { children: ReactNode }) {
 
           if (configSnap.exists()) {
             const cfg = configSnap.data() as SummitConfigDoc;
-            if (cfg.freeSeatsRemaining <= 0) {
-              return "sold_out" as const;
+            usedFreeSummitMode = Boolean(cfg.freeSummitMode);
+            if (!usedFreeSummitMode) {
+              if (cfg.freeSeatsRemaining <= 0) {
+                return "sold_out" as const;
+              }
+              tx.update(configRef, {
+                freeSeatsRemaining: cfg.freeSeatsRemaining - 1,
+                updatedAt: serverTimestamp(),
+              });
             }
-            tx.update(configRef, {
-              freeSeatsRemaining: cfg.freeSeatsRemaining - 1,
-              updatedAt: serverTimestamp(),
-            });
-          } else if (config.freeSeatsRemaining <= 0) {
+          } else if (!usedFreeSummitMode && config.freeSeatsRemaining <= 0) {
             return "sold_out" as const;
           }
 
@@ -1180,20 +1191,25 @@ export function SummitProvider({ children }: { children: ReactNode }) {
         });
 
         if (result === "sold_out") {
-          toast("All 100 free spots are taken. A Standard pass gets you into the room.", "error");
+          toast("All free spots are taken. A Standard pass gets you into the room.", "error");
           return "sold_out";
         }
         if (result === "already_registered") {
           toast("You already hold an active seat or pass for this account.", "info");
           return "ok";
         }
-        toast("Free seat reserved. Open 'My pass' anytime for your stream access.", "success");
+        toast(
+          usedFreeSummitMode
+            ? "All-access free pass confirmed. Open 'My pass' anytime for room and replay links."
+            : "Free seat reserved. Open 'My pass' anytime for your stream access.",
+          "success",
+        );
         return "ok";
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `registrations/${uid}`);
       }
     },
-    [config.freeSeatsRemaining, resolveReferrerUid, toast],
+    [config.freeRegistrationEnabled, config.freeSeatsRemaining, config.freeSummitMode, resolveReferrerUid, toast],
   );
 
   const completeVerifiedPurchase = useCallback(
@@ -1773,8 +1789,9 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       configFlags: {
         maintenance: Boolean(config.maintenance),
         maintenanceKeepAccess: config.maintenanceKeepAccess !== false,
-        paymentsEnabled: config.paymentsEnabled !== false,
-        freeRegistrationEnabled: config.freeRegistrationEnabled !== false,
+        freeSummitMode: Boolean(config.freeSummitMode),
+        paymentsEnabled: !Boolean(config.freeSummitMode) && config.paymentsEnabled !== false,
+        freeRegistrationEnabled: Boolean(config.freeSummitMode) || config.freeRegistrationEnabled !== false,
         waitlistEnabled: config.waitlistEnabled !== false,
         showSponsorForm: config.showSponsorForm !== false,
       },

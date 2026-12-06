@@ -111,6 +111,7 @@ export interface NavItemDef {
 
 export const ADMIN_NAV: NavItemDef[] = [
   { key: "dashboard", group: "overview", label: "Dashboard", shortLabel: "Home", requiredCap: "dashboard_view" },
+  { key: "guide", group: "overview", label: "Console Guide", shortLabel: "Guide", requiredCap: "dashboard_view" },
   { key: "phase", group: "overview", label: "Launch & Phase", shortLabel: "Phase", requiredCap: "kill_switches" },
 
   { key: "programme", group: "event", label: "Programme", shortLabel: "Prog", requiredCap: "programme_view" },
@@ -132,6 +133,7 @@ export const ADMIN_NAV: NavItemDef[] = [
 
 export function canAccessNav(role: AdminRoleName | null, key: AdminNavKey): boolean {
   if (!role) return false;
+  if (key === "guide") return true;
   if (key === "email") {
     return (
       can(role, "email_templates") ||

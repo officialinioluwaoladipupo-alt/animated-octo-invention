@@ -130,6 +130,7 @@ export function ProgrammeScreen({
 
   // Readiness strip metrics
   const summitSessions = orderedSessions.filter((s) => s.day !== "Build Day" && s.n !== "BD");
+  const activeSpeakers = speakers.filter((sp) => !sp.isReserve && sp.status !== "withdrawn");
   const completeSessionsCount = summitSessions.filter(
     (s) => sessionCompleteness(s, speakers, moderators).done === 5,
   ).length;
@@ -233,25 +234,41 @@ export function ProgrammeScreen({
         }
       />
 
+      <datalist id="programme-session-slots">
+        {orderedSessions.map((s) => (
+          <option key={s.id} value={s.n} label={s.title || `Session ${s.n}`} />
+        ))}
+        <option value="ALL" label="All Sessions" />
+      </datalist>
+
       <div className="print:hidden">
         <SummaryStrip
           items={[
             {
               label: "Sessions Complete",
-              value: `${completeSessionsCount} / 6`,
-              tone: completeSessionsCount === 6 ? "green" : "default",
-              sub: "Summit slots ready",
+              value: `${completeSessionsCount} / ${Math.max(summitSessions.length, 1)}`,
+              tone:
+                summitSessions.length > 0 && completeSessionsCount === summitSessions.length
+                  ? "green"
+                  : "default",
+              sub: `${orderedSessions.length} total (${summitSessions.length} summit)`,
             },
             {
               label: "Speakers Confirmed",
-              value: `${confirmedSpeakersCount} / 9`,
-              tone: confirmedSpeakersCount >= 6 ? "green" : "default",
+              value: `${confirmedSpeakersCount} / ${Math.max(activeSpeakers.length, 1)}`,
+              tone:
+                activeSpeakers.length > 0 && confirmedSpeakersCount >= activeSpeakers.length
+                  ? "green"
+                  : "default",
               sub: `${speakers.length} total profiles`,
             },
             {
               label: "Moderators Confirmed",
-              value: `${confirmedModsCount} / 3`,
-              tone: confirmedModsCount >= 3 ? "green" : "default",
+              value: `${confirmedModsCount} / ${Math.max(moderators.length, 1)}`,
+              tone:
+                moderators.length > 0 && confirmedModsCount >= moderators.length
+                  ? "green"
+                  : "default",
               sub: `${moderators.length} assigned`,
             },
             {
@@ -439,7 +456,7 @@ export function ProgrammeScreen({
 
               <div className="grid gap-3 sm:grid-cols-3">
                 <label className="block">
-                  <span className="font-space-mono text-[12px] uppercase">Slot (BD, 01–06)</span>
+                  <span className="font-space-mono text-[12px] uppercase">Slot Code (e.g. BD, 01, 02…)</span>
                   <input
                     type="text"
                     value={editSession.n}
@@ -1006,7 +1023,7 @@ export function ProgrammeScreen({
                 onClick={() =>
                   openSpeakerDrawer({
                     id: `speaker-${Date.now()}`,
-                    session: "01",
+                    session: orderedSessions.find((s) => s.day !== "Build Day")?.n || orderedSessions[0]?.n || "01",
                     focus: "",
                     name: "",
                     role: "",
@@ -1052,9 +1069,30 @@ export function ProgrammeScreen({
                           },
                         });
                       }}
-                      className={ADMIN_BTN_DANGER}
+                      className={ADMIN_BTN_OUTLINE}
                     >
                       Mark Withdrawn
+                    </button>
+                  ) : null}
+                  {canEdit && speakers.some((sp) => sp.id === editSpeaker.id) ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onRequestConfirm({
+                          level: 2,
+                          title: `Delete Speaker ${editSpeaker.name || editSpeaker.id}?`,
+                          summary:
+                            "Permanently removes this speaker profile from the programme and unlinks any pending intake data.",
+                          confirmLabel: "Delete speaker",
+                          onConfirm: async () => {
+                            const ok = await admin.deleteSpeakerServer(editSpeaker.id);
+                            if (ok) setEditSpeaker(null);
+                          },
+                        });
+                      }}
+                      className={ADMIN_BTN_DANGER}
+                    >
+                      Delete
                     </button>
                   ) : null}
                   <button
@@ -1100,9 +1138,10 @@ export function ProgrammeScreen({
               <div className="grid gap-4 lg:grid-cols-[1fr_140px]">
                 <div className="grid gap-3 sm:grid-cols-2">
                   <label className="block">
-                    <span className="font-space-mono text-[12px] uppercase">Session (BD, 01–06)</span>
+                    <span className="font-space-mono text-[12px] uppercase">Assigned Session Slot</span>
                     <input
                       type="text"
+                      list="programme-session-slots"
                       value={editSpeaker.session}
                       onChange={(e) => setEditSpeaker({ ...editSpeaker, session: e.target.value })}
                       className={`${ADMIN_INPUT} mt-1`}
@@ -1490,7 +1529,7 @@ export function ProgrammeScreen({
                 onClick={() =>
                   setEditMod({
                     id: `mod-${Date.now()}`,
-                    session: "01",
+                    session: orderedSessions.find((s) => s.day !== "Build Day")?.n || orderedSessions[0]?.n || "01",
                     name: "",
                     role: "Architect & Moderator",
                     firm: "",
@@ -1515,20 +1554,43 @@ export function ProgrammeScreen({
               title={editMod.name || "New Moderator"}
               kicker="Moderator Editor (Collision Protected)"
               right={
-                <button
-                  type="button"
-                  onClick={() => setEditMod(null)}
-                  className={ADMIN_BTN_OUTLINE}
-                >
-                  Close
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  {canEdit && moderators.some((m) => m.id === editMod.id) ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onRequestConfirm({
+                          level: 2,
+                          title: `Delete Moderator ${editMod.name || editMod.id}?`,
+                          summary: "Permanently removes this moderator record from the programme.",
+                          confirmLabel: "Delete moderator",
+                          onConfirm: async () => {
+                            const ok = await admin.deleteModeratorServer(editMod.id);
+                            if (ok) setEditMod(null);
+                          },
+                        });
+                      }}
+                      className={ADMIN_BTN_DANGER}
+                    >
+                      Delete
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => setEditMod(null)}
+                    className={ADMIN_BTN_OUTLINE}
+                  >
+                    Close
+                  </button>
+                </div>
               }
             >
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 <label className="block">
-                  <span className="font-space-mono text-[12px] uppercase">Assigned Session</span>
+                  <span className="font-space-mono text-[12px] uppercase">Assigned Session Slot</span>
                   <input
                     type="text"
+                    list="programme-session-slots"
                     value={editMod.session}
                     onChange={(e) => setEditMod({ ...editMod, session: e.target.value })}
                     className={`${ADMIN_INPUT} mt-1`}

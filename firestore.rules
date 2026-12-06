@@ -100,6 +100,12 @@ service cloud.firestore {
         || (status == 'paid_pro' && amount >= minProPrice() && amount >= 100);
     }
 
+    function isFreeSummitMode() {
+      return exists(/databases/$(database)/documents/config/summit)
+        && 'freeSummitMode' in get(/databases/$(database)/documents/config/summit).data
+        && get(/databases/$(database)/documents/config/summit).data.freeSummitMode == true;
+    }
+
     // --- Validation Helpers ---
     function isValidSummitConfig(data) {
       return data.keys().hasAll([
@@ -112,7 +118,7 @@ service cloud.firestore {
         'freeSeatsRemaining', 'standardEbRemaining', 'proEbRemaining',
         'buildDayDate', 'summitDate', 'refundCutoff', 'transferCutoff', 'contactEmail',
         'liveSessionN', 'liveBreakTime',
-        'maintenance', 'maintenanceKeepAccess', 'paymentsEnabled',
+        'maintenance', 'maintenanceKeepAccess', 'paymentsEnabled', 'freeSummitMode',
         'freeRegistrationEnabled', 'waitlistEnabled', 'showSponsorForm',
         'scheduledPhase', 'scheduledPhaseAt', 'scheduledTopicsAt',
         'standardEarlyPrice', 'standardRegularPrice', 'proEarlyPrice', 'proRegularPrice',
@@ -142,6 +148,7 @@ service cloud.firestore {
       && (!('maintenance' in data) || data.maintenance is bool)
       && (!('maintenanceKeepAccess' in data) || data.maintenanceKeepAccess is bool)
       && (!('paymentsEnabled' in data) || data.paymentsEnabled is bool)
+      && (!('freeSummitMode' in data) || data.freeSummitMode is bool)
       && (!('freeRegistrationEnabled' in data) || data.freeRegistrationEnabled is bool)
       && (!('waitlistEnabled' in data) || data.waitlistEnabled is bool)
       && (!('showSponsorForm' in data) || data.showSponsorForm is bool)
@@ -965,7 +972,7 @@ service cloud.firestore {
         (
           isRole(['ops']) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'maintenance', 'maintenanceKeepAccess', 'paymentsEnabled',
+            'maintenance', 'maintenanceKeepAccess', 'paymentsEnabled', 'freeSummitMode',
             'freeRegistrationEnabled', 'waitlistEnabled', 'showSponsorForm',
             'killSwitchChangedAt', 'liveSessionN', 'liveBreakTime',
             'lastEditedBy', 'version', 'updatedAt'
@@ -1012,7 +1019,10 @@ service cloud.firestore {
         )) ||
         (tierDoc == 'standard' && (
           isRole(['owner', 'ops']) ||
-          (isEmailVerified() && regStatusFor(request.auth.uid) in ['paid_standard', 'paid_pro'])
+          (isEmailVerified() && (
+            regStatusFor(request.auth.uid) in ['paid_standard', 'paid_pro'] ||
+            (isFreeSummitMode() && regStatusFor(request.auth.uid) == 'free_live')
+          ))
         )) ||
         (tierDoc == 'pro' && (
           isRole(['owner', 'ops']) ||

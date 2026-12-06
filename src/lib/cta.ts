@@ -20,10 +20,15 @@ export interface Cta {
 }
 
 /** Exact v3 top-bar & hero State Button label table. */
-export function stateButtonCta(phase: Phase, status: UserStatus): Cta {
+export function stateButtonCta(
+  phase: Phase,
+  status: UserStatus,
+  freeSummitMode = false,
+): Cta {
   const paid = status === "paid_standard" || status === "paid_pro";
   const waitlisted = status === "waitlisted";
   const freeLive = status === "free_live";
+  const hasFullFreeAccess = freeSummitMode && (freeLive || paid);
 
   if (phase === "waitlist") {
     if (freeLive || paid) {
@@ -36,20 +41,23 @@ export function stateButtonCta(phase: Phase, status: UserStatus): Cta {
   }
 
   if (phase === "open") {
-    if (paid) return { label: "Pass confirmed ✓", kind: "portal" };
+    if (paid || hasFullFreeAccess) return { label: "Pass confirmed ✓", kind: "portal" };
+    if (freeSummitMode) return { label: "Claim free pass", kind: "passes" };
     if (freeLive) return { label: "Upgrade", kind: "passes" };
     if (waitlisted) return { label: "Claim early bird", kind: "passes" };
     return { label: "Get a pass", kind: "passes" };
   }
 
   if (phase === "live") {
-    if (paid) return { label: "Enter room", kind: "room" };
+    if (paid || hasFullFreeAccess) return { label: "Enter room", kind: "room" };
+    if (freeSummitMode) return { label: "Claim free pass", kind: "passes" };
     if (freeLive) return { label: "Watch live", kind: "stream" };
     return { label: "Get a pass", kind: "passes" };
   }
 
   // phase === "after"
-  if (paid) return { label: "Open vault", kind: "vault" };
+  if (paid || hasFullFreeAccess) return { label: "Open vault", kind: "vault" };
+  if (freeSummitMode) return { label: "Unlock free vault", kind: "passes" };
   if (freeLive) return { label: "Upgrade", kind: "passes" };
   return { label: "Unlock replays", kind: "passes" };
 }

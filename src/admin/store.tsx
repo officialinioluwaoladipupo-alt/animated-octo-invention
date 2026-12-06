@@ -118,6 +118,7 @@ const DEFAULT_EXT_CONFIG: ExtendedSummitConfig = {
   maintenance: false,
   maintenanceKeepAccess: true,
   paymentsEnabled: true,
+  freeSummitMode: false,
   freeRegistrationEnabled: true,
   waitlistEnabled: true,
   showSponsorForm: true,
@@ -268,6 +269,7 @@ export interface AdminConsoleContextValue {
       | "maintenance"
       | "maintenanceKeepAccess"
       | "paymentsEnabled"
+      | "freeSummitMode"
       | "freeRegistrationEnabled"
       | "waitlistEnabled"
       | "showSponsorForm",
@@ -358,6 +360,7 @@ export interface AdminConsoleContextValue {
   deleteSessionServer: (sessionId: string) => Promise<boolean>;
   swapSessionBackupServer: (sessionId: string, reason: string) => Promise<boolean>;
   saveSpeakerServer: (speaker: SpeakerDoc) => Promise<boolean>;
+  deleteSpeakerServer: (speakerId: string) => Promise<boolean>;
   withdrawSpeakerServer: (speakerId: string, reason: string) => Promise<boolean>;
   createSpeakerIntakeLinkServer: (
     speakerId: string,
@@ -369,6 +372,7 @@ export interface AdminConsoleContextValue {
     payload: { email?: string; phone?: string; releaseFileUrl?: string; notes?: string },
   ) => Promise<boolean>;
   saveModeratorServer: (mod: ModeratorRecord) => Promise<boolean>;
+  deleteModeratorServer: (modId: string) => Promise<boolean>;
   logRunOfShowPrintServer: () => Promise<void>;
   // Batch 2 Server Actions: Sponsors (Screen 6)
   fetchSponsorsServer: () => Promise<void>;
@@ -1700,6 +1704,7 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
         | "maintenance"
         | "maintenanceKeepAccess"
         | "paymentsEnabled"
+        | "freeSummitMode"
         | "freeRegistrationEnabled"
         | "waitlistEnabled"
         | "showSponsorForm",
@@ -2249,6 +2254,22 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
     [adminFetch, store],
   );
 
+  const deleteSpeakerServer = useCallback(
+    async (speakerId: string): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/speakers/${encodeURIComponent(speakerId)}`,
+        { method: "DELETE" },
+      );
+      if (!ok) {
+        store.toast(data.error || "Could not delete speaker.", "error");
+        return false;
+      }
+      store.toast("Speaker deleted.", "info");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
   const withdrawSpeakerServer = useCallback(
     async (speakerId: string, reason: string): Promise<boolean> => {
       const { ok, data } = await adminFetch<{ ok?: boolean }>(
@@ -2343,6 +2364,22 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
         return false;
       }
       store.toast(`Moderator ${mod.name} saved.`, "success");
+      return true;
+    },
+    [adminFetch, store],
+  );
+
+  const deleteModeratorServer = useCallback(
+    async (modId: string): Promise<boolean> => {
+      const { ok, data } = await adminFetch<{ ok?: boolean }>(
+        `/api/admin/moderators/${encodeURIComponent(modId)}`,
+        { method: "DELETE" },
+      );
+      if (!ok) {
+        store.toast(data.error || "Could not delete moderator.", "error");
+        return false;
+      }
+      store.toast("Moderator deleted.", "info");
       return true;
     },
     [adminFetch, store],
@@ -4215,11 +4252,13 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       deleteSessionServer,
       swapSessionBackupServer,
       saveSpeakerServer,
+      deleteSpeakerServer,
       withdrawSpeakerServer,
       createSpeakerIntakeLinkServer,
       applySpeakerIntakeServer,
       saveTalentContactServer,
       saveModeratorServer,
+      deleteModeratorServer,
       logRunOfShowPrintServer,
       fetchSponsorsServer,
       reserveSponsorSlotServer,
@@ -4328,8 +4367,10 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       createSpeakerIntakeLinkServer,
       createSponsorUploadLinkServer,
       dataRequests,
+      deleteModeratorServer,
       deletePollServer,
       deleteSessionServer,
+      deleteSpeakerServer,
       deleteView,
       discardContentDraftServer,
       emailCampaigns,

@@ -35,6 +35,7 @@ const TITLES = {
 
 export function FlowDialog() {
   const { dialog, close } = useFlow();
+  const { configFlags } = useSummit();
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
@@ -96,7 +97,9 @@ export function FlowDialog() {
         ? dialog.doc === "privacy"
           ? "Privacy Policy"
           : "Terms of Use"
-        : TITLES[dialog.kind];
+        : (dialog.kind === "checkout" || dialog.kind === "free") && configFlags.freeSummitMode
+          ? "Free all-access pass"
+          : TITLES[dialog.kind];
 
   return (
     <div
@@ -140,7 +143,9 @@ export function FlowDialog() {
         <div className="px-5 py-6">
           {dialog.kind === "waitlist" ? <WaitlistForm /> : null}
           {dialog.kind === "free" ? <FreeForm /> : null}
-          {dialog.kind === "checkout" ? <CheckoutForm tier={dialog.tier} /> : null}
+          {dialog.kind === "checkout" ? (
+            configFlags.freeSummitMode ? <FreeForm /> : <CheckoutForm tier={dialog.tier} />
+          ) : null}
           {dialog.kind === "lookup" ? <PassPortal /> : null}
           {dialog.kind === "inquiry" ? <InquiryForm kind={dialog.inquiryKind} /> : null}
           {dialog.kind === "session" ? <SessionDetailModal sessionId={dialog.sessionId} /> : null}
@@ -432,14 +437,23 @@ function FreeForm() {
     }
   }
 
+  const freeMode = store.configFlags.freeSummitMode;
+
   return (
     <form onSubmit={submit} noValidate>
-      <p className="font-switzer text-[15px] leading-[1.45] tracking-[-0.3px] text-black">
-        Watch the live broadcast on YouTube.{" "}
-        <span className="font-space-mono text-[13px] uppercase tracking-[-0.2px] text-[#6408cd]">
-          {store.freeSeatsRemaining} of {store.seatCaps.free} left
-        </span>
-      </p>
+      {freeMode ? (
+        <p className="font-switzer text-[15px] leading-[1.45] tracking-[-0.3px] text-black">
+          Claim your free all-access summit pass (₦0). Includes live sessions, interactive Zoom
+          Q&amp;A, full replays, downloads &amp; certificate.
+        </p>
+      ) : (
+        <p className="font-switzer text-[15px] leading-[1.45] tracking-[-0.3px] text-black">
+          Watch the live broadcast on YouTube.{" "}
+          <span className="font-space-mono text-[13px] uppercase tracking-[-0.2px] text-[#6408cd]">
+            {store.freeSeatsRemaining} of {store.seatCaps.free} left
+          </span>
+        </p>
+      )}
 
       <div className="mt-4">
         <GoogleAccountBar />
@@ -450,11 +464,17 @@ function FreeForm() {
 
       {store.user ? (
         <Button type="submit" disabled={pending} className="mt-5 w-full">
-          {pending ? "Reserving seat…" : "Reserve my free seat"}
+          {pending
+            ? freeMode
+              ? "Confirming pass…"
+              : "Reserving seat…"
+            : freeMode
+              ? "Claim free all-access pass (₦0)"
+              : "Reserve my free seat"}
         </Button>
       ) : null}
 
-      {soldOut ? (
+      {soldOut && !freeMode ? (
         <Button
           type="button"
           variant="outline"
@@ -956,13 +976,17 @@ function PassPortal() {
     );
   }
 
-  const { attendee } = store;
+  const { attendee, configFlags } = store;
+  const freeMode = configFlags.freeSummitMode;
   const isPaid = attendee.status === "paid_standard" || attendee.status === "paid_pro";
+  const hasCalendarAccess = isPaid || (freeMode && attendee.status === "free_live");
   const statusLabel =
     attendee.status === "waitlisted"
       ? "Waitlist"
       : attendee.status === "free_live"
-        ? "Free Live Seat"
+        ? freeMode
+          ? "Free All-Access Pass"
+          : "Free Live Seat"
         : attendee.status === "paid_standard"
           ? "Standard Pass"
           : attendee.status === "paid_pro"
@@ -1086,6 +1110,10 @@ function PassPortal() {
               <Button onClick={() => open({ kind: "waitlist" })} className="w-full">
                 Join the waitlist
               </Button>
+            ) : freeMode ? (
+              <Button onClick={() => open({ kind: "free" })} className="w-full">
+                Claim Free All-Access Pass (₦0)
+              </Button>
             ) : (
               <>
                 <Button onClick={() => open({ kind: "free" })} className="flex-1">
@@ -1150,7 +1178,7 @@ function PassPortal() {
             </div>
 
             <div className="mt-4 flex flex-wrap items-center gap-2">
-              {attendee.status === "paid_standard" ? (
+              {!freeMode && attendee.status === "paid_standard" ? (
                 <Button
                   type="button"
                   onClick={() => open({ kind: "checkout", tier: "pro" })}
@@ -1158,7 +1186,7 @@ function PassPortal() {
                 >
                   Upgrade to Pro →
                 </Button>
-              ) : attendee.status === "free_live" && store.phase !== "waitlist" ? (
+              ) : !freeMode && attendee.status === "free_live" && store.phase !== "waitlist" ? (
                 <Button
                   type="button"
                   onClick={() => open({ kind: "checkout", tier: "standard" })}
@@ -1167,7 +1195,7 @@ function PassPortal() {
                   Upgrade to Standard →
                 </Button>
               ) : null}
-              {isPaid ? (
+              {hasCalendarAccess ? (
                 <Button
                   type="button"
                   variant="outline"
@@ -1497,7 +1525,7 @@ function InquiryForm({ kind }: { kind: InquiryKind }) {
 }
 
 function SessionDetailModal({ sessionId }: { sessionId: string }) {
-  const { sessions, speakers, speakersReleased, phase } = useSummit();
+  const { sessions, speakers, speakersReleased, phase, configFlags } = useSummit();
   const { open, close } = useFlow();
 
   const session = sessions.find((s) => s.id === sessionId);
@@ -1587,13 +1615,23 @@ function SessionDetailModal({ sessionId }: { sessionId: string }) {
       </div>
 
       {phase !== "waitlist" ? (
-        <Button
-          type="button"
-          onClick={() => open({ kind: "checkout", tier: "standard" })}
-          className="w-full"
-        >
-          Get a pass for this session →
-        </Button>
+        configFlags.freeSummitMode ? (
+          <Button
+            type="button"
+            onClick={() => open({ kind: "free" })}
+            className="w-full"
+          >
+            Claim free pass for this session (₦0) →
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            onClick={() => open({ kind: "checkout", tier: "standard" })}
+            className="w-full"
+          >
+            Get a pass for this session →
+          </Button>
+        )
       ) : (
         <Button type="button" variant="outline" onClick={close} className="w-full">
           Close

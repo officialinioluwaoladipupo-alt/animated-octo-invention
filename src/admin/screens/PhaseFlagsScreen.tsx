@@ -61,23 +61,26 @@ export function PhaseFlagsScreen({
     (config.proEarlyPrice || 7500) < (config.proRegularPrice || 10000);
   const linksReady = Boolean(vaultFree.youtubeStreamUrl && vaultStandard.zoomJoinUrl);
 
+  const totalSessionsCount = sessions.length;
+  const totalSpeakersCount = speakers.length;
+
   const autoGuards = [
     {
       id: "topics",
-      label: `Programme published (${publishedSessionsCount}/6 sessions)`,
-      ok: publishedSessionsCount >= 6,
+      label: `Programme published (${publishedSessionsCount} / ${Math.max(totalSessionsCount, 1)} sessions)`,
+      ok: publishedSessionsCount >= 1,
       advisory: false,
     },
     {
       id: "pricing",
-      label: "Pricing tiers & seat caps valid",
-      ok: pricingValid,
+      label: config.freeSummitMode ? "Free Summit Mode active (₦0)" : "Pricing tiers & seat caps valid",
+      ok: config.freeSummitMode ? true : pricingValid,
       advisory: false,
     },
     {
       id: "speakers",
-      label: `Confirmed speakers w/ bio (${readySpeakersCount}/4 min)`,
-      ok: readySpeakersCount >= 4,
+      label: `Confirmed speakers w/ bio (${readySpeakersCount} / ${Math.max(totalSpeakersCount, 1)} ready)`,
+      ok: readySpeakersCount >= 1,
       advisory: false,
     },
     {
@@ -88,8 +91,8 @@ export function PhaseFlagsScreen({
     },
     {
       id: "sponsors_adv",
-      label: `Founding session partners signed (${signedSponsorsCount}/3 target)`,
-      ok: signedSponsorsCount >= 3,
+      label: `Session partners signed (${signedSponsorsCount} active)`,
+      ok: signedSponsorsCount >= 1,
       advisory: true,
     },
   ];
@@ -200,6 +203,26 @@ export function PhaseFlagsScreen({
     });
   }
 
+  async function handleToggleFreeSummitMode(nextFree: boolean) {
+    if (!canKill) return;
+    const recentOk = await admin.requireRecentAuth();
+    if (!recentOk) return;
+    onRequestConfirm({
+      level: 2,
+      title: nextFree
+        ? "Switch Whole Summit to Free to Attend?"
+        : "Restore Paid Ticket Tiers & Paystack?",
+      summary: nextFree
+        ? "Disables Paystack checkout everywhere and makes all sessions, live Zoom rooms, and replays 100% Free to Attend (₦0) for registered attendees."
+        : "Re-enables Paid Standard & Pro ticket tiers and Paystack checkout using your configured Naira pricing.",
+      requireReason: false,
+      confirmLabel: nextFree ? "Enable Free Summit Mode" : "Restore Paid Passes",
+      onConfirm: async (reason) => {
+        await admin.toggleFlagServer("freeSummitMode", nextFree, reason);
+      },
+    });
+  }
+
   async function handleKillSwitch(
     flag:
       | "maintenance"
@@ -241,8 +264,9 @@ export function PhaseFlagsScreen({
     "FAQ",
   ].filter(Boolean) as string[];
 
-  const statusBannerPreview =
-    config.phase === "waitlist"
+  const statusBannerPreview = config.freeSummitMode
+    ? `FREE SUMMIT // ALL SESSIONS ₦0 TO ATTEND`
+    : config.phase === "waitlist"
       ? "PHASE 01 // WAITLIST OPEN"
       : config.phase === "open"
         ? `PHASE 02 // REGISTRATION OPEN · ${config.standardEbRemaining + config.proEbRemaining} EARLY SEATS LEFT`
@@ -258,29 +282,29 @@ export function PhaseFlagsScreen({
       ["Paid", "n/a"],
     ],
     open: [
-      ["New", "Get a pass"],
-      ["Waitlisted", "Claim early bird"],
-      ["Free", "Upgrade"],
+      ["New", config.freeSummitMode ? "Claim free pass" : "Get a pass"],
+      ["Waitlisted", config.freeSummitMode ? "Claim free pass" : "Claim early bird"],
+      ["Free", config.freeSummitMode ? "Free pass confirmed ✓" : "Upgrade"],
       ["Paid", "Pass confirmed ✓"],
     ],
     live: [
-      ["New", "Get a pass"],
-      ["Waitlisted", "Get a pass"],
+      ["New", config.freeSummitMode ? "Claim free pass" : "Get a pass"],
+      ["Waitlisted", config.freeSummitMode ? "Claim free pass" : "Get a pass"],
       ["Free", "Watch live"],
       ["Paid", "Enter room"],
     ],
     after: [
-      ["New", "Unlock replays"],
-      ["Waitlisted", "Unlock replays"],
-      ["Free", "Upgrade"],
+      ["New", config.freeSummitMode ? "Claim free pass" : "Unlock replays"],
+      ["Waitlisted", config.freeSummitMode ? "Claim free pass" : "Unlock replays"],
+      ["Free", config.freeSummitMode ? "Open replays vault" : "Upgrade"],
       ["Paid", "Open vault"],
     ],
   }[config.phase];
 
   const isScheduleBlocked =
     Boolean(config.scheduledPhaseAt) &&
-    ((config.scheduledPhase === "open" && (publishedSessionsCount < 6 || !pricingValid)) ||
-      (config.scheduledPhase === "live" && (publishedSessionsCount < 6 || !pricingValid || !linksReady)));
+    ((config.scheduledPhase === "open" && (publishedSessionsCount < 1 || (!config.freeSummitMode && !pricingValid))) ||
+      (config.scheduledPhase === "live" && (publishedSessionsCount < 1 || (!config.freeSummitMode && !pricingValid) || !linksReady)));
 
   return (
     <div className="space-y-6">
@@ -510,7 +534,7 @@ export function PhaseFlagsScreen({
                   <div>
                     <p className="font-space-grotesk text-[15px] font-bold">Programme Topics</p>
                     <p className="font-space-mono text-[12px] text-black/65">
-                      {publishedSessionsCount}/6 sessions published
+                      {publishedSessionsCount} / {Math.max(totalSessionsCount, 1)} sessions published
                     </p>
                   </div>
                   <StatusPill tone={config.topicsReleased ? "green" : "neutral"}>
@@ -533,7 +557,7 @@ export function PhaseFlagsScreen({
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
-                    disabled={!isOwner || (!config.topicsReleased && publishedSessionsCount < 6)}
+                    disabled={!isOwner || (!config.topicsReleased && publishedSessionsCount < 1)}
                     onClick={() => handleReleaseToggle("topics", !config.topicsReleased)}
                     className={config.topicsReleased ? ADMIN_BTN_OUTLINE : ADMIN_BTN_PRIMARY}
                   >
@@ -555,7 +579,7 @@ export function PhaseFlagsScreen({
                   <div>
                     <p className="font-space-grotesk text-[15px] font-bold">Speaker Line-up</p>
                     <p className="font-space-mono text-[12px] text-black/65">
-                      {readySpeakersCount}/4 confirmed speakers w/ bio
+                      {readySpeakersCount} / {Math.max(totalSpeakersCount, 1)} confirmed speakers w/ bio
                     </p>
                   </div>
                   <StatusPill tone={config.speakersReleased ? "green" : "neutral"}>
@@ -578,7 +602,7 @@ export function PhaseFlagsScreen({
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
-                    disabled={!isOwner || (!config.speakersReleased && readySpeakersCount < 4)}
+                    disabled={!isOwner || (!config.speakersReleased && readySpeakersCount < 1)}
                     onClick={() => handleReleaseToggle("speakers", !config.speakersReleased)}
                     className={config.speakersReleased ? ADMIN_BTN_OUTLINE : ADMIN_BTN_PRIMARY}
                   >
@@ -594,6 +618,33 @@ export function PhaseFlagsScreen({
                   </a>
                 </div>
               </div>
+            </div>
+          </Card>
+
+          {/* Free Summit Mode (Disable Payments & Make Whole Summit Free) */}
+          <Card
+            title="Free Summit Mode // Toggle Off Payments"
+            kicker="Whole Event Free to Attend"
+            right={
+              <StatusPill tone={config.freeSummitMode ? "purple" : "neutral"}>
+                {config.freeSummitMode ? "FREE MODE ON (₦0)" : "PAID TICKETS ACTIVE"}
+              </StatusPill>
+            }
+          >
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="max-w-[54ch]">
+                <p className="font-switzer text-[14px] text-black/85">
+                  When enabled, Paystack checkout is turned off across the entire site and server, and every registered visitor attends all sessions, live rooms, and replays completely free (₦0).
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={!canKill}
+                onClick={() => void handleToggleFreeSummitMode(!config.freeSummitMode)}
+                className={config.freeSummitMode ? ADMIN_BTN_OUTLINE : ADMIN_BTN_PRIMARY}
+              >
+                {config.freeSummitMode ? "Disable Free Mode (Restore Paid)" : "Make Whole Summit Free →"}
+              </button>
             </div>
           </Card>
 
@@ -720,9 +771,11 @@ export function PhaseFlagsScreen({
               <div>
                 <p className="text-black/60">PRICES VISIBLE ON SITE?</p>
                 <p className="mt-1 font-bold">
-                  {config.phase === "waitlist"
-                    ? "NO (Waitlist hides Naira prices)"
-                    : "YES (Naira & Paystack active)"}
+                  {config.freeSummitMode
+                    ? "NO — FREE SUMMIT MODE (₦0 All-Access)"
+                    : config.phase === "waitlist"
+                      ? "NO (Waitlist hides Naira prices)"
+                      : "YES (Naira & Paystack active)"}
                 </p>
               </div>
 

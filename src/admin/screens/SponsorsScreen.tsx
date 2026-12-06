@@ -106,6 +106,23 @@ export function SponsorsScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const dynamicSessionSlots = useMemo(() => {
+    const fromProgramme = admin.sessions
+      .filter((s) => s.day !== "Build Day" && s.n !== "BD" && s.n)
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+      .map((s) => s.n);
+    const fromSponsors = sponsors
+      .flatMap((sp) => [sp.sessionN, sp.bundleSessionN])
+      .filter((n): n is string => Boolean(n && n !== "ALL" && n !== "BD"));
+    const merged = Array.from(new Set([...fromProgramme, ...fromSponsors]));
+    return merged.length > 0 ? merged : ["01", "02", "03", "04", "05", "06"];
+  }, [admin.sessions, sponsors]);
+
+  const generalPartners = useMemo(
+    () => sponsors.filter((s) => s.sessionN === "ALL" && s.stage !== "declined"),
+    [sponsors],
+  );
+
   const compUsageBySponsor = useMemo(() => {
     const map: Record<string, number> = {};
     attendees.forEach((a) => {
@@ -255,7 +272,7 @@ export function SponsorsScreen({
       return;
     }
     if ((editing.stage === "signed" || editing.stage === "paid") && !editing.sessionN) {
-      setFormErr("Assign a Session slot (01–06) before saving as Signed or Paid.");
+      setFormErr("Assign a Session slot or ALL (General Partner) before saving as Signed or Paid.");
       return;
     }
     if (
@@ -369,7 +386,7 @@ export function SponsorsScreen({
       <SectionHeader
         kicker="Event & Site · Partnerships"
         title="Sponsors & CRM"
-        subtitle="Manage the 6 exclusive session slots. Financial details are visible only to Owner and Finance."
+        subtitle="Manage session sponsorship slots and event partners dynamically. Financial details are visible only to Owner and Finance."
         actions={
           canEditPublic ? (
             <button type="button" onClick={openNew} className={ADMIN_BTN_PRIMARY}>
@@ -382,12 +399,16 @@ export function SponsorsScreen({
       {canFinance && commercialKpis ? (
         <SummaryStrip
           items={[
-            { label: "Slots Signed", value: `${commercialKpis.signedSlots} / 6`, sub: "Max 6 partners" },
+            {
+              label: "Slots Signed",
+              value: `${commercialKpis.signedSlots} / ${dynamicSessionSlots.length}`,
+              sub: `${dynamicSessionSlots.length} session slots (+ ALL)`,
+            },
             {
               label: "Paid Partners",
-              value: `${commercialKpis.paidCount} / 6`,
+              value: `${commercialKpis.paidCount}`,
               tone: "green",
-              sub: "Settled",
+              sub: "Settled partners",
             },
             { label: "Total Agreed", value: naira(commercialKpis.totalAgreed), sub: "Committed" },
             {
@@ -415,7 +436,7 @@ export function SponsorsScreen({
       <TabBar
         tabs={[
           { id: "pipeline" as const, label: "Pipeline", count: sponsors.length },
-          { id: "slots" as const, label: "Slots", count: 6 },
+          { id: "slots" as const, label: "Slots", count: dynamicSessionSlots.length },
           { id: "companies" as const, label: "Companies" },
           {
             id: "assets" as const,
@@ -546,7 +567,8 @@ export function SponsorsScreen({
                 className={`${ADMIN_INPUT} mt-1`}
               >
                 <option value="">Unassigned</option>
-                {["01", "02", "03", "04", "05", "06"].map((n) => (
+                <option value="ALL">ALL — General Event Partner</option>
+                {dynamicSessionSlots.map((n) => (
                   <option key={n} value={n}>
                     Session {n}
                   </option>
@@ -561,7 +583,7 @@ export function SponsorsScreen({
                 className={`${ADMIN_INPUT} mt-1`}
               >
                 <option value="">Single Slot (2 Pro comps)</option>
-                {["01", "02", "03", "04", "05", "06"]
+                {dynamicSessionSlots
                   .filter((n) => n !== editing.sessionN)
                   .map((n) => (
                     <option key={n} value={n}>
@@ -1275,9 +1297,12 @@ export function SponsorsScreen({
       {/* TAB 2: SLOTS & 14-DAY RESERVATIONS */}
       {tab === "slots" ? (
         <div className="space-y-4">
-          <Card title="6 Founding Session Slots Exclusivity Matrix" kicker="Session-level Ownership">
+          <Card
+            title={`${dynamicSessionSlots.length} Session Slots Exclusivity Matrix`}
+            kicker="Dynamic Programme Slots & Event Partners"
+          >
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {["01", "02", "03", "04", "05", "06"].map((n) => {
+              {dynamicSessionSlots.map((n) => {
                 const signedOwner = sponsors.find(
                   (s) =>
                     (s.sessionN === n || s.bundleSessionN === n) &&
@@ -1337,6 +1362,32 @@ export function SponsorsScreen({
                 );
               })}
             </div>
+            {generalPartners.length > 0 ? (
+              <div className="mt-4 border-t border-black/10 pt-3">
+                <p className="mb-2 font-space-mono text-[11px] font-bold uppercase text-black/65">
+                  General Event Partners (ALL Sessions)
+                </p>
+                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {generalPartners.map((gp) => (
+                    <div key={gp.id} className="rounded-lg border border-black/10 bg-[#fafafa] p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-space-grotesk text-[14px] font-bold">{gp.company}</span>
+                        <StatusPill tone={gp.stage === "paid" || gp.stage === "signed" ? "purple" : "neutral"}>
+                          {gp.stage}
+                        </StatusPill>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openExisting(gp)}
+                        className="mt-2 font-space-mono text-[11px] uppercase text-[#6408cd] underline"
+                      >
+                        Open Sponsor Drawer
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
           </Card>
 
           {isOwner ? (
@@ -1361,7 +1412,8 @@ export function SponsorsScreen({
                   onChange={(e) => setReserveSlot(e.target.value)}
                   className={ADMIN_INPUT}
                 >
-                  {["01", "02", "03", "04", "05", "06"].map((n) => (
+                  <option value="ALL">ALL (General Event Partner)</option>
+                  {dynamicSessionSlots.map((n) => (
                     <option key={n} value={n}>
                       Session {n}
                     </option>

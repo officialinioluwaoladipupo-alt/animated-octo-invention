@@ -918,6 +918,20 @@ export function PollsScreen({
   const { role, polls, attendees } = admin;
   const canEdit = can(role, "programme_edit") || can(role, "kill_switches");
 
+  const { pollSessionTags, pollSessionFilterTags } = useMemo(() => {
+    const ordered = [...admin.sessions]
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+      .map((s) => (s.day === "Build Day" || s.n === "BD" ? "BD" : s.n.startsWith("S") ? s.n : `S${s.n}`));
+    const fromPolls = polls.map((p) => p.sessionN).filter(Boolean);
+    const allTags = Array.from(new Set([...ordered, ...fromPolls]));
+    const filterTags = allTags.length > 0 ? allTags : ["BD", "S01", "S02", "S03", "S04", "S05", "S06"];
+    const sponsorTags = filterTags.filter((t) => t !== "BD");
+    return {
+      pollSessionTags: sponsorTags.length > 0 ? sponsorTags : filterTags,
+      pollSessionFilterTags: filterTags,
+    };
+  }, [admin.sessions, polls]);
+
   const [sessionFilter, setSessionFilter] = useState("ALL");
   const [importSession, setImportSession] = useState("S01");
   const [importTitle, setImportTitle] = useState("");
@@ -1156,7 +1170,7 @@ ${items || "<p>No polls with ≥10 responses recorded for this session yet.</p>"
               aria-label="Sponsor summary session"
               className="rounded-md border border-black/15 bg-white px-2.5 py-1.5 font-space-mono text-[12px]"
             >
-              {["S01", "S02", "S03", "S04", "S05", "S06"].map((s) => (
+              {pollSessionTags.map((s) => (
                 <option key={s} value={s}>
                   Sponsor Scope: {s}
                 </option>
@@ -1187,7 +1201,7 @@ ${items || "<p>No polls with ≥10 responses recorded for this session yet.</p>"
                 onChange={(e) => setImportSession(e.target.value)}
                 className={ADMIN_INPUT}
               >
-                {["BD", "S01", "S02", "S03", "S04", "S05", "S06"].map((s) => (
+                {pollSessionFilterTags.map((s) => (
                   <option key={s} value={s}>
                     {s}
                   </option>
@@ -1341,7 +1355,7 @@ ${items || "<p>No polls with ≥10 responses recorded for this session yet.</p>"
               className="rounded-md border border-black/15 bg-white px-2 py-1 font-space-mono text-[11px]"
             >
               <option value="ALL">All Sessions</option>
-              {["BD", "S01", "S02", "S03", "S04", "S05", "S06"].map((s) => (
+              {pollSessionFilterTags.map((s) => (
                 <option key={s} value={s}>
                   {s}
                 </option>

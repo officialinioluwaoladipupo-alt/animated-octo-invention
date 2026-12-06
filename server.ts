@@ -360,19 +360,49 @@ async function fsGetDoc(docPath: string, bearerToken?: string): Promise<Record<s
   }
 }
 
+function runQueryEndpointFor(colPath: string): { endpoint: string; collectionId: string } {
+  const parts = colPath.split("/").filter(Boolean);
+  const collectionId = parts.pop() || colPath;
+  const parentPath = parts.join("/");
+  const endpoint = parentPath
+    ? `${FIRESTORE_DOC_BASE}/${parentPath}:runQuery`
+    : `${FIRESTORE_DOC_BASE}:runQuery`;
+  return { endpoint, collectionId };
+}
+
 async function fsListCollection(
   colPath: string,
   bearerToken?: string,
   pageSize = 300,
 ): Promise<Record<string, unknown>[]> {
-  const headers: Record<string, string> = {};
-  if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
-  const r = await fetch(`${FIRESTORE_DOC_BASE}/${colPath}?pageSize=${pageSize}`, { headers });
-  if (!r.ok) return [];
-  const json = (await r.json()) as {
-    documents?: { name?: string; fields?: Record<string, FsValue> }[];
-  };
-  return (json.documents || []).map(parseFsDoc);
+  try {
+    const { endpoint, collectionId } = runQueryEndpointFor(colPath);
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+    const r = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId }],
+          limit: pageSize,
+        },
+      }),
+    });
+    if (!r.ok) return [];
+    const rows = (await r.json()) as {
+      document?: { name?: string; fields?: Record<string, FsValue> };
+    }[];
+    const docs: Record<string, unknown>[] = [];
+    for (const row of rows) {
+      if (row.document) docs.push(parseFsDoc(row.document));
+    }
+    return docs;
+  } catch {
+    return [];
+  }
 }
 
 async function fsDeleteDoc(docPath: string, bearerToken: string): Promise<{ ok: boolean; error?: string }> {
@@ -388,28 +418,46 @@ async function fsDeleteDoc(docPath: string, bearerToken: string): Promise<{ ok: 
 }
 
 async function fsListAllDocIds(colPath: string, bearerToken: string): Promise<string[]> {
+  const { endpoint, collectionId } = runQueryEndpointFor(colPath);
   const ids: string[] = [];
-  let pageToken = "";
+  let lastDocName = "";
+  const pageLimit = 300;
   while (true) {
-    const qs = new URLSearchParams({ pageSize: "300" });
-    if (pageToken) qs.set("pageToken", pageToken);
-    const r = await fetch(`${FIRESTORE_DOC_BASE}/${colPath}?${qs.toString()}`, {
-      headers: { Authorization: `Bearer ${bearerToken}` },
+    const structuredQuery: Record<string, unknown> = {
+      from: [{ collectionId }],
+      select: { fields: [{ fieldPath: "__name__" }] },
+      orderBy: [{ field: { fieldPath: "__name__" }, direction: "ASCENDING" }],
+      limit: pageLimit,
+    };
+    if (lastDocName) {
+      structuredQuery.startAt = {
+        values: [{ referenceValue: lastDocName }],
+        before: false,
+      };
+    }
+    const r = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${bearerToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ structuredQuery }),
     });
     if (!r.ok) {
       const errText = await r.text().catch(() => `HTTP ${r.status}`);
       throw new Error(`Failed listing ${colPath}: ${errText}`);
     }
-    const json = (await r.json()) as {
-      documents?: { name?: string }[];
-      nextPageToken?: string;
-    };
-    for (const doc of json.documents || []) {
-      const id = doc.name ? doc.name.split("/").pop() || "" : "";
+    const rows = (await r.json()) as {
+      document?: { name?: string };
+    }[];
+    const pageDocs = rows.filter((row) => Boolean(row.document?.name));
+    for (const row of pageDocs) {
+      const fullName = row.document!.name!;
+      const id = fullName.split("/").pop() || "";
       if (id) ids.push(id);
+      lastDocName = fullName;
     }
-    if (!json.nextPageToken) break;
-    pageToken = json.nextPageToken;
+    if (pageDocs.length < pageLimit) break;
   }
   return ids;
 }
@@ -495,6 +543,7 @@ async function fetchPublicSummitConfig(): Promise<{
   topicsReleased: boolean;
   speakersReleased: boolean;
   paymentsEnabled: boolean;
+  freeSummitMode: boolean;
   maintenance: boolean;
   standardEarlyPrice: number;
   standardRegularPrice: number;
@@ -533,7 +582,8 @@ async function fetchPublicSummitConfig(): Promise<{
       phase: typeof doc.phase === "string" ? doc.phase : "waitlist",
       topicsReleased: Boolean(doc.topicsReleased),
       speakersReleased: Boolean(doc.speakersReleased),
-      paymentsEnabled: doc.paymentsEnabled !== false,
+      paymentsEnabled: doc.freeSummitMode === true ? false : doc.paymentsEnabled !== false,
+      freeSummitMode: Boolean(doc.freeSummitMode),
       maintenance: Boolean(doc.maintenance),
       standardEarlyPrice: Number(doc.standardEarlyPrice ?? DEFAULT_PRICES.standard.early),
       standardRegularPrice: Number(doc.standardRegularPrice ?? DEFAULT_PRICES.standard.regular),
@@ -571,6 +621,7 @@ async function fetchPublicSummitConfig(): Promise<{
       topicsReleased: false,
       speakersReleased: false,
       paymentsEnabled: true,
+      freeSummitMode: false,
       maintenance: false,
       standardEarlyPrice: DEFAULT_PRICES.standard.early,
       standardRegularPrice: DEFAULT_PRICES.standard.regular,
@@ -1170,6 +1221,7 @@ export function createApiApp() {
 
     res.json({
       phase: activePhase,
+      freeSummitMode: liveCfg.freeSummitMode,
       preview: validPreview,
       blocks: sanitized,
     });
@@ -1184,6 +1236,10 @@ export function createApiApp() {
       const liveCfg = await fetchPublicSummitConfig();
       if (liveCfg.maintenance) {
         res.status(503).json({ error: "Summit site is temporarily in maintenance mode." });
+        return;
+      }
+      if (liveCfg.freeSummitMode) {
+        res.status(400).json({ error: "Summit is in Free Access mode — no payment is required." });
         return;
       }
       if (!liveCfg.paymentsEnabled) {
@@ -1334,6 +1390,10 @@ export function createApiApp() {
             return;
           }
           const liveCfg = await fetchPublicSummitConfig();
+          if (liveCfg.freeSummitMode) {
+            res.status(400).json({ error: "Summit is in Free Access mode — no payment is required." });
+            return;
+          }
           const minExpected =
             tier === "standard" ? liveCfg.standardEarlyPrice : liveCfg.proEarlyPrice;
           const paidNgn = Math.floor((tx.amount || 0) / 100);
@@ -1951,6 +2011,7 @@ export function createApiApp() {
         "maintenance",
         "maintenanceKeepAccess",
         "paymentsEnabled",
+        "freeSummitMode",
         "freeRegistrationEnabled",
         "waitlistEnabled",
         "showSponsorForm",
@@ -1960,11 +2021,11 @@ export function createApiApp() {
         return;
       }
 
-      if (flag === "maintenance" || flag === "paymentsEnabled") {
+      if (flag === "maintenance" || flag === "paymentsEnabled" || flag === "freeSummitMode") {
         const age = Math.floor(Date.now() / 1000) - (req.sessionAuthTime || 0);
         if (age > REAUTH_WINDOW_SECONDS) {
           res.status(401).json({
-            error: "Re-authentication required for maintenance or payment kill switch.",
+            error: "Re-authentication required for maintenance, Free Summit mode, or payment switch.",
             code: "REAUTH_REQUIRED",
           });
           return;
@@ -1972,7 +2033,12 @@ export function createApiApp() {
       }
 
       // Turning service OFF or turning maintenance ON requires >= 10 char reason
-      const isAlertState = flag === "maintenance" ? value === true : flag !== "maintenanceKeepAccess" && value === false;
+      const isAlertState =
+        flag === "maintenance"
+          ? value === true
+          : flag === "freeSummitMode"
+            ? false
+            : flag !== "maintenanceKeepAccess" && value === false;
       if (isAlertState && reason.length < 10) {
         res.status(400).json({
           error: "A reason of at least 10 characters is required when pausing a service or enabling maintenance.",
@@ -1986,12 +2052,25 @@ export function createApiApp() {
         return;
       }
 
+      const nowIso = new Date().toISOString();
       const killSwitchChangedAt = { ...(live.killSwitchChangedAt || {}) };
-      killSwitchChangedAt[flag] = new Date().toISOString();
+      killSwitchChangedAt[flag] = nowIso;
+
+      const patch: Record<string, unknown> = { [flag]: value, killSwitchChangedAt };
+      if (flag === "freeSummitMode") {
+        if (value) {
+          patch.paymentsEnabled = false;
+          patch.freeRegistrationEnabled = true;
+          killSwitchChangedAt.paymentsEnabled = nowIso;
+        } else if (b.keepPaymentsPaused !== true) {
+          patch.paymentsEnabled = true;
+          killSwitchChangedAt.paymentsEnabled = nowIso;
+        }
+      }
 
       const r = await fsCommitWrites(
         [
-          buildSummitConfigWrite(live, { [flag]: value, killSwitchChangedAt }, req.user!.email!),
+          buildSummitConfigWrite(live, patch, req.user!.email!),
           newAuditWrite({
             uid: req.user!.uid,
             email: req.user!.email!,
@@ -1999,9 +2078,15 @@ export function createApiApp() {
             action: `flag_${flag}_${value ? "on" : "off"}`,
             targetCollection: "config",
             targetId: "summit",
-            reason: reason || `Restored ${flag} to normal`,
-            before: { [flag]: live[flag] },
-            after: { [flag]: value },
+            reason:
+              reason ||
+              (flag === "freeSummitMode"
+                ? value
+                  ? "Enabled Free Summit Mode (payments disabled, event free to attend)"
+                  : "Disabled Free Summit Mode"
+                : `Restored ${flag} to normal`),
+            before: { [flag]: live[flag], paymentsEnabled: live.paymentsEnabled },
+            after: { [flag]: value, ...(flag === "freeSummitMode" ? { paymentsEnabled: patch.paymentsEnabled } : {}) },
           }),
         ],
         token,
@@ -2010,7 +2095,7 @@ export function createApiApp() {
         res.status(500).json({ error: r.error || "Failed to update flag." });
         return;
       }
-      res.json({ ok: true, flag, value, version: live.version + 1 });
+      res.json({ ok: true, flag, value, patch, version: live.version + 1 });
     },
   );
 
@@ -2042,22 +2127,22 @@ export function createApiApp() {
 
       if (value) {
         if (target === "topics") {
-          const sessions = await fsListCollection("sessions", token, 50);
+          const sessions = await fsListCollection("sessions", token, 200);
           const pubCount = sessions.filter((s) => s.isPublished === true).length;
-          if (pubCount < 6) {
+          if (pubCount < 1) {
             res.status(400).json({
-              error: `Cannot release Programme: only ${pubCount}/6 sessions are published.`,
+              error: `Cannot release Programme: publish at least 1 session first (${pubCount} of ${sessions.length} published).`,
             });
             return;
           }
         } else {
-          const speakers = await fsListCollection("speakers", token, 50);
+          const speakers = await fsListCollection("speakers", token, 200);
           const validCount = speakers.filter(
             (s) => s.isPublished === true && s.bio && String(s.name) !== "Speaker to be announced",
           ).length;
-          if (validCount < 4) {
+          if (validCount < 1) {
             res.status(400).json({
-              error: `Cannot release Speakers: at least 4 published speakers with bios are required (${validCount} ready).`,
+              error: `Cannot release Speakers: at least 1 published speaker with a bio is required (${validCount} ready).`,
             });
             return;
           }
@@ -3659,6 +3744,82 @@ ${bankBlock}
     },
   );
 
+  app.delete(
+    "/api/admin/speakers/:id",
+    requireAdminRoles(["owner", "editor"]),
+    async (req: AuthedRequest, res: Response) => {
+      const token = req.rawToken;
+      if (!token) {
+        res.status(401).json({ error: "Bearer token required." });
+        return;
+      }
+      const speakerId = String(req.params.id || "").trim();
+      const existing = await fsGetDoc(`speakers/${encodeURIComponent(speakerId)}`, token);
+      if (!existing) {
+        res.status(404).json({ error: "Speaker not found." });
+        return;
+      }
+      const del = await fsDeleteDoc(`speakers/${encodeURIComponent(speakerId)}`, token);
+      if (!del.ok) {
+        res.status(500).json({ error: del.error || "Failed to delete speaker." });
+        return;
+      }
+      await fsCommitWrites(
+        [
+          newAuditWrite({
+            uid: req.user!.uid,
+            email: req.user!.email!,
+            role: req.adminRole!,
+            action: "delete_speaker",
+            targetCollection: "speakers",
+            targetId: speakerId,
+            reason: `Deleted speaker ${String(existing.name || speakerId)}`,
+          }),
+        ],
+        token,
+      ).catch(() => {});
+      res.json({ ok: true, id: speakerId });
+    },
+  );
+
+  app.delete(
+    "/api/admin/moderators/:id",
+    requireAdminRoles(["owner", "editor"]),
+    async (req: AuthedRequest, res: Response) => {
+      const token = req.rawToken;
+      if (!token) {
+        res.status(401).json({ error: "Bearer token required." });
+        return;
+      }
+      const modId = String(req.params.id || "").trim();
+      const existing = await fsGetDoc(`moderators/${encodeURIComponent(modId)}`, token);
+      if (!existing) {
+        res.status(404).json({ error: "Moderator not found." });
+        return;
+      }
+      const del = await fsDeleteDoc(`moderators/${encodeURIComponent(modId)}`, token);
+      if (!del.ok) {
+        res.status(500).json({ error: del.error || "Failed to delete moderator." });
+        return;
+      }
+      await fsCommitWrites(
+        [
+          newAuditWrite({
+            uid: req.user!.uid,
+            email: req.user!.email!,
+            role: req.adminRole!,
+            action: "delete_moderator",
+            targetCollection: "moderators",
+            targetId: modId,
+            reason: `Deleted moderator ${String(existing.name || modId)}`,
+          }),
+        ],
+        token,
+      ).catch(() => {});
+      res.json({ ok: true, id: modId });
+    },
+  );
+
   app.post(
     "/api/admin/speakers/:id/withdraw",
     requireAdminRoles(["owner", "editor"]),
@@ -4091,10 +4252,10 @@ ${bankBlock}
       }
       const sponsorId = String(req.params.id || "").trim();
       const b = (req.body ?? {}) as Record<string, unknown>;
-      const sessionN = String(b.sessionN || "").trim();
+      const sessionN = String(b.sessionN || "").trim().slice(0, 8);
       const days = Math.max(1, Math.min(14, Math.round(Number(b.days || 14))));
-      if (!["01", "02", "03", "04", "05", "06"].includes(sessionN)) {
-        res.status(400).json({ error: "Select a valid session slot (01–06)." });
+      if (!sessionN || !/^[A-Za-z0-9_-]{1,8}$/.test(sessionN)) {
+        res.status(400).json({ error: "Select a valid session slot or ALL." });
         return;
       }
       const [allSponsors, existing] = await Promise.all([
@@ -4106,14 +4267,18 @@ ${bankBlock}
         return;
       }
       const nowMs = Date.now();
-      const conflict = allSponsors.find((s) => {
-        if (String(s.id) === sponsorId) return false;
-        const holdsSlot = String(s.sessionN) === sessionN || String(s.bundleSessionN || "") === sessionN;
-        if (!holdsSlot) return false;
-        if (s.stage === "signed" || s.stage === "paid") return true;
-        if (typeof s.reservedUntil === "string" && Date.parse(s.reservedUntil) > nowMs) return true;
-        return false;
-      });
+      const conflict =
+        sessionN === "ALL"
+          ? undefined
+          : allSponsors.find((s) => {
+              if (String(s.id) === sponsorId) return false;
+              const holdsSlot =
+                String(s.sessionN) === sessionN || String(s.bundleSessionN || "") === sessionN;
+              if (!holdsSlot) return false;
+              if (s.stage === "signed" || s.stage === "paid") return true;
+              if (typeof s.reservedUntil === "string" && Date.parse(s.reservedUntil) > nowMs) return true;
+              return false;
+            });
       if (conflict) {
         res.status(409).json({
           error: `Session ${sessionN} is already committed or reserved by ${String(conflict.company)}.`,
@@ -4214,31 +4379,31 @@ ${bankBlock}
       }
       if (nextStage === "signed" || nextStage === "paid") {
         if (!sessionN) {
-          res.status(400).json({ error: "Assign a Session slot (01–06) before moving to Signed or Paid." });
+          res.status(400).json({ error: "Assign a Session slot (or ALL for General Partner) before moving to Signed or Paid." });
           return;
         }
         if (agreementStatus !== "signed" && !existing.agreementFileUrl) {
           res.status(400).json({ error: "Signed stage requires Agreement Status = signed (or agreement file URL)." });
           return;
         }
-        // Enforce 6 total signed/paid session slots cap
+        // Enforce single-sponsor exclusivity per specific session slot ("ALL" is shared general partner tier)
         const occupiedSlots = new Set<string>();
         for (const s of allSponsors) {
           if (String(s.id) === sponsorId) continue;
           if (s.stage === "signed" || s.stage === "paid") {
-            if (s.sessionN) occupiedSlots.add(String(s.sessionN));
-            if (s.bundleSessionN) occupiedSlots.add(String(s.bundleSessionN));
+            if (s.sessionN && String(s.sessionN) !== "ALL") occupiedSlots.add(String(s.sessionN));
+            if (s.bundleSessionN && String(s.bundleSessionN) !== "ALL") {
+              occupiedSlots.add(String(s.bundleSessionN));
+            }
           }
         }
-        if (occupiedSlots.has(sessionN) || (bundleSessionN && occupiedSlots.has(bundleSessionN))) {
+        if (
+          (sessionN !== "ALL" && occupiedSlots.has(sessionN)) ||
+          (bundleSessionN && bundleSessionN !== "ALL" && occupiedSlots.has(bundleSessionN))
+        ) {
           res.status(409).json({
             error: `Selected slot (${sessionN}) is already signed/paid by another sponsor.`,
           });
-          return;
-        }
-        const needed = bundleSessionN ? 2 : 1;
-        if (occupiedSlots.size + needed > 6) {
-          res.status(400).json({ error: "All 6 Founding Session slots are already allocated." });
           return;
         }
       }
@@ -10298,6 +10463,7 @@ h1{font-size:32px;margin:12px 0}.meta{font-family:monospace;font-size:13px;color
           configPatch.scheduledTopicsAt = "";
           configPatch.manualGuards = {};
           configPatch.maintenance = false;
+          configPatch.freeSummitMode = false;
           configPatch.paymentsEnabled = true;
           configPatch.freeRegistrationEnabled = true;
           configPatch.waitlistEnabled = true;
@@ -10378,7 +10544,7 @@ h1{font-size:32px;margin:12px 0}.meta{font-family:monospace;font-size:13px;color
         fsListCollection("sessions", token, 100),
         fsListCollection("speakers", token, 100),
         fsListCollection("moderators", token, 100),
-        fsListCollection("sponsorsCRM", token, 200),
+        fsListCollection("sponsors", token, 200),
         fsListCollection("registrations", token, 1000),
         fsListCollection("orders", token, 1000),
         fsListCollection("studios", token, 200),

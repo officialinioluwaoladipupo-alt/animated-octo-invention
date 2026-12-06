@@ -111,7 +111,7 @@ export const SUMMIT_SESSIONS: Session[] = [
 ];
 
 export const AFTER_SUMMIT: { label: string; note: string }[] = [
-  { label: "Session replays", note: "Full recordings of all six sessions" },
+  { label: "Session replays", note: "Full recordings of all summit sessions" },
   { label: "Tear-Down slide pack", note: "Tool stacks, costs and firm notes" },
   { label: "Workflow workshop", note: "Post-summit hands-on build session" },
   { label: "Downloads", note: "Templates, checklists and starter files" },

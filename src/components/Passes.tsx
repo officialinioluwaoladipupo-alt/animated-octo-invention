@@ -70,12 +70,15 @@ const TIERS: {
 export function Passes() {
   const store = useSummit();
   const { run, open } = useFlow();
-  const { phase, freeSeatsRemaining, attendee, studios, refundCutoff, topicsReleased, seatCaps, configFlags } = store;
+  const { phase, freeSeatsRemaining, attendee, studios, refundCutoff, topicsReleased, seatCaps, configFlags, sessions } = store;
 
-  const freeSoldOut = freeSeatsRemaining === 0;
+  const freeMode = configFlags.freeSummitMode;
+  const freeSoldOut = !freeMode && freeSeatsRemaining === 0;
   const standardFrom = store.priceFor("standard")?.amount ?? store.regularPriceFor("standard");
   const approvedStudios = studios.filter((s) => s.approved);
   const sectionNum = topicsReleased ? "03" : "02";
+  const mainSessionsCount =
+    sessions.filter((s) => s.day !== "Build Day" && s.n !== "BD").length || sessions.length || 6;
 
   // In Phase 4 (after), show post-summit vault passes (Standard, Pro) cleanly
   const displayedTiers = phase === "after" ? TIERS.filter((t) => t.id !== "free") : TIERS;
@@ -88,15 +91,28 @@ export function Passes() {
       <div className="flex flex-col gap-6 lg:gap-8">
         <SectionLabel>{sectionNum} // PASSES</SectionLabel>
         <Display>
-          {phase === "after" ? "Unlock the vault." : "Three ways to attend."}
+          {freeMode
+            ? phase === "after"
+              ? "Unlock the vault free."
+              : "Free all-access pass."
+            : phase === "after"
+              ? "Unlock the vault."
+              : "Three ways to attend."}
         </Display>
       </div>
+      {freeMode ? (
+        <div className="mt-5 border border-[#121212] bg-[#e2ff51] px-4 py-3 font-space-mono text-[12px] font-bold uppercase tracking-[-0.15px] text-black">
+          FREE SUMMIT MODE ACTIVE — PAYMENTS ARE OFF (₦0). LIVE INTERACTIVE ROOMS, REPLAYS &amp; CERTIFICATE ARE OPEN TO EVERYONE.
+        </div>
+      ) : null}
       <p className="mt-5 max-w-[56ch] font-switzer text-[16px] leading-[1.4] tracking-[-0.32px] text-black/75 lg:text-[18px]">
-        {phase === "waitlist"
-          ? "Waitlist members get first access to the lowest prices. Prices are shown when tickets open."
-          : phase === "after"
-            ? "Post-summit vault access includes all six session replays, the Tear-Down slide pack, workshop access, downloads and your certificate."
-            : "Free to watch, or pick a pass for the interactive room, replays, workshop, downloads and certificate."}
+        {freeMode
+          ? `This edition is 100% free to attend (₦0) — claim your pass below for live sessions, interactive Zoom Q&A, all ${mainSessionsCount} session replays, downloads and your certificate.`
+          : phase === "waitlist"
+            ? "Waitlist members get first access to the lowest prices. Prices are shown when tickets open."
+            : phase === "after"
+              ? `Post-summit vault access includes all ${mainSessionsCount} session replays, the Tear-Down slide pack, workshop access, downloads and your certificate.`
+              : "Free to watch, or pick a pass for the interactive room, replays, workshop, downloads and certificate."}
       </p>
 
       <div
@@ -112,11 +128,13 @@ export function Passes() {
           const seatsCap = paidTier ? seatCaps[paidTier] : seatCaps.free;
           const owned =
             paidTier === "standard"
-              ? attendee.status === "paid_standard" || attendee.status === "paid_pro"
+              ? attendee.status === "paid_standard" ||
+                attendee.status === "paid_pro" ||
+                (freeMode && attendee.status === "free_live")
               : paidTier === "pro"
-                ? attendee.status === "paid_pro"
+                ? attendee.status === "paid_pro" || (freeMode && attendee.status === "free_live")
                 : attendee.status === "free_live";
-          const isUpgradeToPro = paidTier === "pro" && attendee.status === "paid_standard";
+          const isUpgradeToPro = !freeMode && paidTier === "pro" && attendee.status === "paid_standard";
 
           return (
             <article
@@ -134,13 +152,35 @@ export function Passes() {
                 {tier.name}
               </h3>
               <p className="mt-2 min-h-[48px] font-switzer text-[15px] leading-[1.4] tracking-[-0.3px] text-black/80">
-                {phase === "waitlist" ? tier.waitlistBlurb : tier.blurb}
+                {freeMode && tier.id === "free"
+                  ? "Open admission — interactive access and replays included free."
+                  : phase === "waitlist"
+                    ? tier.waitlistBlurb
+                    : tier.blurb}
               </p>
 
               {/* Prices hidden during waitlist phase per v3 rule */}
               {phase !== "waitlist" ? (
                 <div className="mt-5 border-t border-black/15 pt-4">
-                  {tier.id === "free" ? (
+                  {freeMode ? (
+                    <>
+                      <div className="flex flex-wrap items-baseline gap-3">
+                        <span className="font-jost text-[40px] leading-none tracking-[-1.2px]">
+                          ₦0
+                        </span>
+                        {paidTier ? (
+                          <span className="font-space-mono text-[12px] uppercase text-[#6408cd]">
+                            Free to attend
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="mt-1.5 font-space-mono text-[12px] uppercase tracking-[-0.18px] text-black/70">
+                        {tier.id === "pro"
+                          ? "Community & roundtable access included"
+                          : "Full live + interactive & replay access"}
+                      </p>
+                    </>
+                  ) : tier.id === "free" ? (
                     <>
                       <div className="flex flex-wrap items-baseline gap-3">
                         <span className="font-jost text-[40px] leading-none tracking-[-1.2px]">
@@ -182,9 +222,11 @@ export function Passes() {
               ) : (
                 <div className="mt-5 border-t border-black/15 pt-4">
                   <p className="font-space-mono text-[12px] uppercase tracking-[-0.18px] text-black/70">
-                    {tier.id === "free"
-                      ? "First 100 registrants"
-                      : `First ${nat(seatsCap)} early-bird seats to waitlist`}
+                    {freeMode
+                      ? "Free admission (₦0)"
+                      : tier.id === "free"
+                        ? `First ${nat(seatCaps.free)} registrants`
+                        : `First ${nat(seatsCap)} early-bird seats to waitlist`}
                   </p>
                 </div>
               )}
@@ -226,11 +268,13 @@ export function Passes() {
 
       <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="font-space-mono text-[12px] uppercase leading-[1.5] tracking-[-0.18px] text-black/70">
-          {phase === "waitlist"
-            ? "Waitlist members get first access to the lowest prices. Prices are shown when tickets open."
-            : phase === "open"
-              ? "Early-bird pricing is held for waitlist members while stock lasts."
-              : "Paystack checkout. Replays and resources stay with you."}
+          {freeMode
+            ? "Free admission enabled (₦0). No payment required."
+            : phase === "waitlist"
+              ? "Waitlist members get first access to the lowest prices. Prices are shown when tickets open."
+              : phase === "open"
+                ? "Early-bird pricing is held for waitlist members while stock lasts."
+                : "Paystack checkout. Replays and resources stay with you."}
         </p>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
           <button
@@ -240,7 +284,7 @@ export function Passes() {
           >
             Already registered or paid? Sign in.
           </button>
-          {phase !== "after" ? (
+          {phase !== "after" && !freeMode ? (
             <span className="font-space-mono text-[12px] uppercase tracking-[-0.18px] text-black/70">
               Refundable until {refundCutoff}
             </span>
@@ -326,6 +370,14 @@ function PassCta({
     return (
       <Button onClick={onWaitlist} disabled={!configFlags.waitlistEnabled} className="w-full">
         {configFlags.waitlistEnabled ? "Join the waitlist" : "Waitlist paused"}
+      </Button>
+    );
+  }
+
+  if (configFlags.freeSummitMode) {
+    return (
+      <Button onClick={onFree} className="w-full">
+        Claim free pass — ₦0
       </Button>
     );
   }

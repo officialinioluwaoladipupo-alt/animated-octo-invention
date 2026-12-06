@@ -161,9 +161,14 @@ export function DashboardScreen({
   const refundedCount = attendees.filter((a) => a.refundStatus === "refunded").length;
   const pendingRefundRequests = attendees.filter((a) => a.refundStatus === "requested").length;
 
+  const interactiveZoomCap = Math.max(1, stdCap + proCap);
   const totalZoomPaid = stdPaid.length + proPaid.length;
   const zoomTone: "green" | "amber" | "red" =
-    totalZoomPaid >= 290 ? "red" : totalZoomPaid >= 250 ? "amber" : "green";
+    totalZoomPaid >= Math.round(interactiveZoomCap * 0.95)
+      ? "red"
+      : totalZoomPaid >= Math.round(interactiveZoomCap * 0.83)
+        ? "amber"
+        : "green";
 
   // Revenue Ledger (Owner & Finance only) — single shared source of truth across Dashboard & Orders
   const revenueStats = useMemo(() => {
@@ -310,12 +315,12 @@ export function DashboardScreen({
         target: "refunds",
       });
     }
-    if (totalZoomPaid >= 250) {
+    if (totalZoomPaid >= Math.round(interactiveZoomCap * 0.83)) {
       items.push({
         id: "zoom_capacity",
-        severity: totalZoomPaid >= 290 ? "red" : "amber",
-        title: `Zoom interactive seats at ${totalZoomPaid} / 300`,
-        detail: "Monitor Zoom Business seat limit or upgrade tier.",
+        severity: totalZoomPaid >= Math.round(interactiveZoomCap * 0.95) ? "red" : "amber",
+        title: `Zoom interactive seats at ${totalZoomPaid} / ${interactiveZoomCap}`,
+        detail: "Monitor Zoom interactive seat cap or adjust seat capacity.",
         target: "pricing",
       });
     }
@@ -341,7 +346,7 @@ export function DashboardScreen({
       });
     }
     return items;
-  }, [config.maintenance, needsReviewOrders.length, pendingRefundRequests, speakers, totalZoomPaid]);
+  }, [config.maintenance, interactiveZoomCap, needsReviewOrders.length, pendingRefundRequests, speakers, totalZoomPaid]);
 
   // Country & Discipline breakdowns
   const topCountries = useMemo(() => {
@@ -439,7 +444,7 @@ export function DashboardScreen({
       {/* Alert Strip (Only shown if there are real blockers or paused safeguards) */}
       {(needsAttentionItems.length > 0 ||
         config.maintenance ||
-        config.paymentsEnabled === false ||
+        (config.paymentsEnabled === false && !config.freeSummitMode) ||
         config.freeRegistrationEnabled === false) && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3">
           <div className="min-w-0">
@@ -507,9 +512,13 @@ export function DashboardScreen({
               </span>
             </div>
             <div className="flex items-center justify-between">
-              <span>Payments</span>
+              <span>Access Model</span>
               <span className="font-medium text-black">
-                {config.paymentsEnabled !== false ? "Active" : "Paused"}
+                {config.freeSummitMode
+                  ? "Free Summit (₦0)"
+                  : config.paymentsEnabled !== false
+                    ? "Paid Active"
+                    : "Payments Paused"}
               </span>
             </div>
           </div>
@@ -518,7 +527,7 @@ export function DashboardScreen({
         {/* Card 2: Zoom & Paid Capacity */}
         <Card
           kicker="Interactive Zoom Cap"
-          title={`${totalZoomPaid} / 300`}
+          title={`${totalZoomPaid} / ${interactiveZoomCap}`}
           right={
             canAccessNav(role, "pricing") ? (
               <button
@@ -540,7 +549,7 @@ export function DashboardScreen({
                     ? "bg-amber-500"
                     : "bg-emerald-600"
               }`}
-              style={{ width: `${Math.min(100, Math.round((totalZoomPaid / 300) * 100))}%` }}
+              style={{ width: `${Math.min(100, Math.round((totalZoomPaid / interactiveZoomCap) * 100))}%` }}
             />
           </div>
           <div className="mt-3 flex items-center justify-between font-switzer text-[13px] text-black/70 tabular-nums">
@@ -842,7 +851,11 @@ export function DashboardScreen({
                 : `Stage: Session ${config.liveSessionN}`
             }
             kicker="Live Stage Control & Quick Safeguards"
-            right={<StatusPill tone={zoomTone}>Zoom Cap: {totalZoomPaid} / 300</StatusPill>}
+            right={
+              <StatusPill tone={zoomTone}>
+                Zoom Cap: {totalZoomPaid} / {interactiveZoomCap}
+              </StatusPill>
+            }
           >
             {can(role, "kill_switches") ? (
               <div className="flex flex-wrap gap-2">
@@ -1092,7 +1105,11 @@ export function DashboardScreen({
 
           <Card
             title="Sponsor Pipeline"
-            kicker="6 Founding Session Partners"
+            kicker={
+              sessions.length > 0
+                ? `${sessions.filter((s) => s.n !== "BD" && s.day !== "Build Day").length || sessions.length} Session Partner Slots (+ General)`
+                : "Session & General Partners"
+            }
             className="col-span-12 lg:col-span-5"
             right={
               canAccessNav(role, "sponsors") ? (
@@ -1107,8 +1124,10 @@ export function DashboardScreen({
             }
           >
             <p className="font-jost text-[28px] font-medium leading-none tabular-nums">
-              {sponsorPaidOrSigned} / 6{" "}
-              <span className="font-switzer text-[14px] font-normal text-black/60">confirmed</span>
+              {sponsorPaidOrSigned}{" "}
+              <span className="font-switzer text-[14px] font-normal text-black/60">
+                confirmed · {sponsors.length} tracked
+              </span>
             </p>
             {canSeeMoney ? (
               <p className="mt-1.5 font-switzer text-[13px] text-[#6408cd] tabular-nums">
