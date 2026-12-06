@@ -1,16 +1,14 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
-import { createApiApp } from "../server.js";
+let cachedApp = null;
 
-let cachedApp: ReturnType<typeof createApiApp> | null = null;
-
-function getApp() {
-  if (!cachedApp) {
-    cachedApp = createApiApp();
-  }
-  return cachedApp;
+async function getApp() {
+  if (cachedApp) return cachedApp;
+  const mod = await import("./_server.mjs");
+  const app = mod.createApiApp();
+  cachedApp = app;
+  return app;
 }
 
-export default async function handler(req: IncomingMessage, res: ServerResponse) {
+export default async function handler(req, res) {
   try {
     const rawUrl = req.url || "/";
     const parsed = new URL(rawUrl, "http://localhost");
@@ -27,13 +25,23 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     // If Vercel runtime already parsed req.body, tell Express body-parser not to re-read drained stream
-    const reqAny = req as IncomingMessage & { body?: unknown; _body?: boolean };
-    if (reqAny.body !== undefined && reqAny._body !== true) {
-      reqAny._body = true;
+    try {
+      const hasBody = req.body !== undefined;
+      if (hasBody && req._body !== true) {
+        if (typeof req.body === "string") {
+          const ct = String(req.headers["content-type"] || "").toLowerCase();
+          if (ct.includes("application/json")) {
+            req.body = req.body.trim() ? JSON.parse(req.body) : {};
+          }
+        }
+        req._body = true;
+      }
+    } catch {
+      // Ignore pre-parsed body inspection errors and let Express handle raw stream
     }
 
-    const app = getApp();
-    await new Promise<void>((resolve) => {
+    const app = await getApp();
+    await new Promise((resolve, reject) => {
       let settled = false;
       const done = () => {
         if (!settled) {
@@ -43,7 +51,20 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       };
       res.once("finish", done);
       res.once("close", done);
-      app(req as Parameters<typeof app>[0], res as Parameters<typeof app>[1]);
+      res.once("error", (err) => {
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      });
+      try {
+        app(req, res);
+      } catch (err) {
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      }
     });
   } catch (err) {
     console.error("Vercel API handler error:", err);

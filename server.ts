@@ -3,20 +3,41 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { getApp, getApps, initializeApp } from "firebase-admin/app";
-import { getAuth, type DecodedIdToken } from "firebase-admin/auth";
+
+interface DecodedIdToken {
+  uid: string;
+  email?: string;
+  email_verified?: boolean;
+  auth_time?: number;
+  sub?: string;
+  aud?: string;
+  iss?: string;
+  iat?: number;
+  exp?: number;
+  [key: string]: unknown;
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const firebaseConfigPath = [
   path.resolve(__dirname, "firebase-applet-config.json"),
+  path.resolve(__dirname, "..", "firebase-applet-config.json"),
   path.resolve(process.cwd(), "firebase-applet-config.json"),
 ].find((p) => fs.existsSync(p));
-if (!firebaseConfigPath) {
-  throw new Error("firebase-applet-config.json not found");
-}
-const firebaseConfig = JSON.parse(fs.readFileSync(firebaseConfigPath, "utf8")) as {
-  projectId: string;
-  firestoreDatabaseId: string;
+const parsedFirebaseConfig = firebaseConfigPath
+  ? (JSON.parse(fs.readFileSync(firebaseConfigPath, "utf8")) as {
+      projectId?: string;
+      firestoreDatabaseId?: string;
+    })
+  : {};
+const firebaseConfig = {
+  projectId:
+    parsedFirebaseConfig.projectId ||
+    process.env.FIREBASE_PROJECT_ID ||
+    "principal-day-6n50x",
+  firestoreDatabaseId:
+    parsedFirebaseConfig.firestoreDatabaseId ||
+    process.env.FIRESTORE_DATABASE_ID ||
+    "ai-studio-animatedoctoinve-f3602829-a629-4382-81b4-459cb3960c16",
 };
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === "production";
@@ -42,10 +63,88 @@ let currentAdminSessionSecret =
   process.env.ADMIN_SESSION_SECRET ||
   crypto.createHmac("sha256", RECEIPT_SECRET).update("ctrlbuild-admin").digest("hex");
 
-const firebaseAdminApp = getApps().length
-  ? getApp()
-  : initializeApp({ projectId: firebaseConfig.projectId });
-const adminAuth = getAuth(firebaseAdminApp);
+const FIREBASE_CERTS_URL =
+  "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
+let cachedFirebaseCerts: Record<string, string> = {};
+let cachedFirebaseCertsExpiresAt = 0;
+
+async function fetchFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && now < cachedFirebaseCertsExpiresAt && Object.keys(cachedFirebaseCerts).length > 0) {
+    return cachedFirebaseCerts;
+  }
+  const res = await fetch(FIREBASE_CERTS_URL);
+  if (!res.ok) {
+    if (Object.keys(cachedFirebaseCerts).length > 0) return cachedFirebaseCerts;
+    throw new Error(`Failed to fetch Firebase public keys (HTTP ${res.status})`);
+  }
+  const json = (await res.json()) as Record<string, string>;
+  const cc = res.headers.get("cache-control") || "";
+  const maxAgeMatch = /max-age=(\d+)/i.exec(cc);
+  const maxAgeSec = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) : 300;
+  cachedFirebaseCerts = json;
+  cachedFirebaseCertsExpiresAt = now + maxAgeSec * 1000;
+  return cachedFirebaseCerts;
+}
+
+function decodeBase64UrlJson<T>(segment: string): T {
+  return JSON.parse(Buffer.from(segment, "base64url").toString("utf8")) as T;
+}
+
+async function verifyFirebaseIdToken(token: string): Promise<DecodedIdToken> {
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    throw new Error("Malformed JWT");
+  }
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(headerB64);
+  if (header.alg !== "RS256" || typeof header.kid !== "string" || !header.kid) {
+    throw new Error("Invalid JWT header");
+  }
+
+  let certs = await fetchFirebasePublicCerts(false);
+  let cert = certs[header.kid];
+  if (!cert) {
+    certs = await fetchFirebasePublicCerts(true);
+    cert = certs[header.kid];
+  }
+  if (!cert) {
+    throw new Error("Unknown Firebase signing key");
+  }
+
+  const verifier = crypto.createVerify("RSA-SHA256");
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+  const sigOk = verifier.verify(cert, Buffer.from(sigB64, "base64url"));
+  if (!sigOk) {
+    throw new Error("Invalid JWT signature");
+  }
+
+  const payload = decodeBase64UrlJson<Record<string, unknown>>(payloadB64);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const exp = typeof payload.exp === "number" ? payload.exp : 0;
+  const iat = typeof payload.iat === "number" ? payload.iat : 0;
+  const authTime = typeof payload.auth_time === "number" ? payload.auth_time : iat;
+  const sub = typeof payload.sub === "string" ? payload.sub : "";
+  const aud = typeof payload.aud === "string" ? payload.aud : "";
+  const iss = typeof payload.iss === "string" ? payload.iss : "";
+  const expectedIss = `https://securetoken.google.com/${firebaseConfig.projectId}`;
+
+  if (exp <= nowSec - 60) throw new Error("Firebase ID token expired");
+  if (iat > nowSec + 300) throw new Error("Firebase ID token issued in future");
+  if (authTime > nowSec + 300) throw new Error("Firebase auth_time in future");
+  if (aud !== firebaseConfig.projectId) throw new Error("Invalid Firebase token audience");
+  if (iss !== expectedIss) throw new Error("Invalid Firebase token issuer");
+  if (!sub || sub.length > 128) throw new Error("Invalid Firebase token subject");
+
+  return {
+    ...payload,
+    uid: sub,
+    email: typeof payload.email === "string" ? payload.email : undefined,
+    email_verified: Boolean(payload.email_verified),
+    auth_time: authTime,
+  };
+}
 
 interface AuthedRequest extends Request {
   user?: DecodedIdToken;
@@ -526,7 +625,7 @@ async function requireVerifiedAuth(req: AuthedRequest, res: Response, next: Next
     return;
   }
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
+    const decoded = await verifyFirebaseIdToken(token);
     if (!decoded.email_verified || !decoded.email) {
       res.status(403).json({ error: "Verified Google email is required." });
       return;
@@ -546,7 +645,7 @@ function requireAdminRoles(allowedRoles: AdminRoleName[], options?: { highRisk?:
 
     if (bearer) {
       try {
-        const decoded = await adminAuth.verifyIdToken(bearer);
+        const decoded = await verifyFirebaseIdToken(bearer);
         if (!decoded.email_verified || !decoded.email) {
           res.status(403).json({ error: "Verified Google account is required." });
           return;
@@ -1295,109 +1394,119 @@ export function createApiApp() {
 
   // --- ADMIN AUTH & SESSION ENDPOINTS (Screen 0) ---
   app.post("/api/admin/session", async (req: Request, res: Response) => {
-    const ip = getClientIp(req);
-    const blockRemainingMs = getIpBlockRemainingMs(ip);
-    if (blockRemainingMs > 0) {
-      res.status(429).json({
-        authorized: false,
-        code: "IP_RATE_LIMITED",
-        error: `Too many failed sign-in attempts from this IP. Blocked for ${Math.ceil(blockRemainingMs / 60000)} minutes.`,
-      });
-      return;
-    }
-
-    const header = req.headers.authorization || "";
-    if (!header.startsWith("Bearer ")) {
-      recordFailedAttempt(ip, "missing-token", "missing_bearer");
-      res.status(401).json({ error: "Sign in required." });
-      return;
-    }
-    const token = header.slice(7).trim();
-    let decoded: DecodedIdToken;
     try {
-      decoded = await adminAuth.verifyIdToken(token);
-    } catch {
-      recordFailedAttempt(ip, "invalid-token", "invalid_id_token");
-      res.status(401).json({ error: "Invalid or expired Google token.", code: "SESSION_EXPIRED" });
-      return;
-    }
+      const ip = getClientIp(req);
+      const blockRemainingMs = getIpBlockRemainingMs(ip);
+      if (blockRemainingMs > 0) {
+        res.status(429).json({
+          authorized: false,
+          code: "IP_RATE_LIMITED",
+          error: `Too many failed sign-in attempts from this IP. Blocked for ${Math.ceil(blockRemainingMs / 60000)} minutes.`,
+        });
+        return;
+      }
 
-    if (!decoded.email_verified || !decoded.email) {
-      recordFailedAttempt(ip, decoded.email || "unverified", "email_not_verified");
-      res.status(403).json({ authorized: false, error: "Verified Google email required." });
-      return;
-    }
+      const header = req.headers.authorization || "";
+      if (!header.startsWith("Bearer ")) {
+        recordFailedAttempt(ip, "missing-token", "missing_bearer");
+        res.status(401).json({ error: "Sign in required." });
+        return;
+      }
+      const token = header.slice(7).trim();
+      let decoded: DecodedIdToken;
+      try {
+        decoded = await verifyFirebaseIdToken(token);
+      } catch {
+        recordFailedAttempt(ip, "invalid-token", "invalid_id_token");
+        res.status(401).json({ error: "Invalid or expired Google token.", code: "SESSION_EXPIRED" });
+        return;
+      }
 
-    const { role, hasAdminDoc } = await resolveAdminRole(decoded, token);
-    if (!role) {
-      recordFailedAttempt(ip, decoded.email, "not_in_allowlist");
-      res.status(403).json({
-        authorized: false,
-        error: "This Google account doesn't have admin access. Ask the owner.",
+      if (!decoded.email_verified || !decoded.email) {
+        recordFailedAttempt(ip, decoded.email || "unverified", "email_not_verified");
+        res.status(403).json({ authorized: false, error: "Verified Google email required." });
+        return;
+      }
+
+      const { role, hasAdminDoc } = await resolveAdminRole(decoded, token);
+      if (!role) {
+        recordFailedAttempt(ip, decoded.email, "not_in_allowlist");
+        res.status(403).json({
+          authorized: false,
+          error: "This Google account doesn't have admin access. Ask the owner.",
+        });
+        return;
+      }
+
+      // Clear IP failure counter on successful sign-in
+      failedAttemptsByIp.delete(ip);
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      const authTime = decoded.auth_time || nowSec;
+      const authAge = nowSec - authTime;
+      const exp = authTime + SESSION_MAX_AGE_SECONDS;
+
+      if (authAge > SESSION_MAX_AGE_SECONDS) {
+        clearAdminSessionCookie(req, res);
+        res.status(401).json({
+          authorized: false,
+          code: "SESSION_EXPIRED",
+          error: "Your session ended. Sign in again.",
+        });
+        return;
+      }
+
+      // Record lastLoginAt in admins/{uid} when doc exists
+      if (hasAdminDoc) {
+        const existingAdmin = await fsGetDoc(`admins/${encodeURIComponent(decoded.uid)}`, token);
+        if (existingAdmin) {
+          const nextDoc: Record<string, unknown> = { ...existingAdmin, lastLoginAt: new Date().toISOString() };
+          delete nextDoc.id;
+          delete nextDoc.updatedAt;
+          await fsCommitWrites(
+            [
+              {
+                docPath: `admins/${decoded.uid}`,
+                data: nextDoc,
+                updateMask: ["lastLoginAt", "updatedAt"],
+                serverTimeFields: ["updatedAt"],
+              },
+            ],
+            token,
+          ).catch(() => {});
+        }
+      }
+
+      setAdminSessionCookie(req, res, {
+        uid: decoded.uid,
+        email: decoded.email,
+        role,
+        authTime,
+        iat: nowSec,
+        exp,
       });
-      return;
-    }
 
-    // Clear IP failure counter on successful sign-in
-    failedAttemptsByIp.delete(ip);
-
-    const nowSec = Math.floor(Date.now() / 1000);
-    const authTime = decoded.auth_time || nowSec;
-    const authAge = nowSec - authTime;
-    const exp = authTime + SESSION_MAX_AGE_SECONDS;
-
-    if (authAge > SESSION_MAX_AGE_SECONDS) {
-      clearAdminSessionCookie(req, res);
-      res.status(401).json({
-        authorized: false,
-        code: "SESSION_EXPIRED",
-        error: "Your session ended. Sign in again.",
+      const cfg = await fetchPublicSummitConfig();
+      res.json({
+        authorized: true,
+        uid: decoded.uid,
+        email: decoded.email,
+        role,
+        authTime,
+        sessionExpiresAt: exp * 1000,
+        reauthRequiredForHighRisk: authAge > REAUTH_WINDOW_SECONDS,
+        environment: cfg.environment || "production",
+        buildVersion: SERVER_BUILD_VERSION,
       });
-      return;
-    }
-
-    // Record lastLoginAt in admins/{uid} when doc exists
-    if (hasAdminDoc) {
-      const existingAdmin = await fsGetDoc(`admins/${encodeURIComponent(decoded.uid)}`, token);
-      if (existingAdmin) {
-        const nextDoc: Record<string, unknown> = { ...existingAdmin, lastLoginAt: new Date().toISOString() };
-        delete nextDoc.id;
-        delete nextDoc.updatedAt;
-        await fsCommitWrites(
-          [
-            {
-              docPath: `admins/${decoded.uid}`,
-              data: nextDoc,
-              updateMask: ["lastLoginAt", "updatedAt"],
-              serverTimeFields: ["updatedAt"],
-            },
-          ],
-          token,
-        ).catch(() => {});
+    } catch (err) {
+      console.error("Admin session error:", err);
+      if (!res.headersSent) {
+        res.status(500).json({
+          authorized: false,
+          error: err instanceof Error ? err.message : "Failed to establish admin session.",
+        });
       }
     }
-
-    setAdminSessionCookie(req, res, {
-      uid: decoded.uid,
-      email: decoded.email,
-      role,
-      authTime,
-      iat: nowSec,
-      exp,
-    });
-
-    const cfg = await fetchPublicSummitConfig();
-    res.json({
-      authorized: true,
-      uid: decoded.uid,
-      email: decoded.email,
-      role,
-      authTime,
-      sessionExpiresAt: exp * 1000,
-      reauthRequiredForHighRisk: authAge > REAUTH_WINDOW_SECONDS,
-      environment: cfg.environment || "production",
-      buildVersion: SERVER_BUILD_VERSION,
-    });
   });
 
   app.post("/api/admin/logout", (req: Request, res: Response) => {
@@ -10244,26 +10353,22 @@ h1{font-size:32px;margin:12px 0}.meta{font-family:monospace;font-size:13px;color
     res.status(404).json({ error: "API route not found." });
   });
 
-  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
     if (res.headersSent) {
       next(err);
       return;
     }
     console.error("Unhandled Express API error:", err);
-    if (req.path.startsWith("/api") || req.headers["x-requested-with"] === "XMLHttpRequest") {
-      const status =
-        typeof (err as { status?: unknown })?.status === "number"
-          ? (err as { status: number }).status
-          : 500;
-      res.status(status).json({
-        error:
-          err instanceof Error && status < 500
-            ? err.message
-            : "Internal server error while processing API request.",
-      });
-      return;
-    }
-    next(err);
+    const status =
+      typeof (err as { status?: unknown })?.status === "number"
+        ? (err as { status: number }).status
+        : 500;
+    res.status(status).json({
+      error:
+        err instanceof Error && status < 500
+          ? err.message
+          : "Internal server error while processing API request.",
+    });
   });
 
   return app;
