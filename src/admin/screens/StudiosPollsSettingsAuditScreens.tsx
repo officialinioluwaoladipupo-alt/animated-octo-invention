@@ -1533,6 +1533,15 @@ export function SettingsScreen({
   const canSeePayout = role === "owner" || role === "finance";
 
   const [subTab, setSubTab] = useState<SettingsSubTab>(isOwner ? "roles" : "payout");
+  const [cleanResetScopes, setCleanResetScopes] = useState({
+    attendeesAndPayments: true,
+    inquiriesAndPartners: true,
+    logsAndComms: true,
+    sponsors: false,
+    programmeAndPolls: false,
+    auditTrail: false,
+    resetPhaseToWaitlist: false,
+  });
 
   // Roles form
   const [newUid, setNewUid] = useState("");
@@ -1696,6 +1705,17 @@ export function SettingsScreen({
         kicker="Comms & Settings · Settings"
         title="Settings & Security"
         subtitle="Team roles, integrations, event dates, seat capacities, legal versions, payout coordinates, and data requests."
+        actions={
+          isOwner ? (
+            <button
+              type="button"
+              onClick={() => setSubTab("danger")}
+              className={subTab === "danger" ? ADMIN_BTN_DANGER : ADMIN_BTN_OUTLINE}
+            >
+              Reset DB Clean
+            </button>
+          ) : null
+        }
       />
 
       <TabBar<SettingsSubTab>
@@ -2682,13 +2702,163 @@ export function SettingsScreen({
               </button>
             </div>
 
+            <div className="border border-red-800/50 bg-red-50/90 p-4 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <p className="font-space-grotesk text-[16px] font-bold text-red-950">
+                    Clean Database Reset (Pre-Launch / Full Wipe)
+                  </p>
+                  <p className="font-switzer text-[13px] text-red-900">
+                    Wipes selected Firestore collections cleanly and restores seat availability counters. CMS copy, Email Templates, Links Vault, and Admin Team remain untouched.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCleanResetScopes({
+                        attendeesAndPayments: true,
+                        inquiriesAndPartners: true,
+                        logsAndComms: true,
+                        sponsors: false,
+                        programmeAndPolls: false,
+                        auditTrail: false,
+                        resetPhaseToWaitlist: false,
+                      })
+                    }
+                    className={ADMIN_BTN_OUTLINE}
+                  >
+                    Preset: Launch Clean
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCleanResetScopes({
+                        attendeesAndPayments: true,
+                        inquiriesAndPartners: true,
+                        logsAndComms: true,
+                        sponsors: true,
+                        programmeAndPolls: true,
+                        auditTrail: true,
+                        resetPhaseToWaitlist: true,
+                      })
+                    }
+                    className={ADMIN_BTN_OUTLINE}
+                  >
+                    Preset: Wipe Everything
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid gap-2 sm:grid-cols-2">
+                {[
+                  {
+                    key: "attendeesAndPayments" as const,
+                    label: "Attendees, Orders & Referrals",
+                    detail: `${admin.attendees.length} attendees · ${admin.orders.length} orders · ${admin.referralsList.length} referrals · referral codes · nextEdition · resets seat counters`,
+                  },
+                  {
+                    key: "inquiriesAndPartners" as const,
+                    label: "Inquiries, Studios & Country Leads",
+                    detail: `${admin.studios.length} studios · ${admin.countryLeads.length} country leads · all inquiries · ${admin.dataRequests.length} data requests`,
+                  },
+                  {
+                    key: "logsAndComms" as const,
+                    label: "Finance Logs, Email Queue & Alerts",
+                    detail: `${admin.emailQueue.length} queued emails · reminders · campaigns · suppression · ${admin.reconciliationRuns.length} reconciliations · settlements · notifications · security events`,
+                  },
+                  {
+                    key: "sponsors" as const,
+                    label: "Sponsors & Commercial Deals",
+                    detail: `${admin.sponsors.length} sponsor CRM records & commercial finance docs`,
+                  },
+                  {
+                    key: "programmeAndPolls" as const,
+                    label: "Programme & Polls",
+                    detail: `${admin.sessions.length} sessions · ${admin.speakers.length} speakers · ${admin.moderators.length} moderators · talent contacts · ${admin.polls.length} polls`,
+                  },
+                  {
+                    key: "auditTrail" as const,
+                    label: "Audit Log History",
+                    detail: `${admin.auditLogs.length} historical audit entries (writes 1 fresh reset entry afterwards)`,
+                  },
+                  {
+                    key: "resetPhaseToWaitlist" as const,
+                    label: "Reset Phase & Release Toggles",
+                    detail: "Resets phase to waitlist, hides topics/speakers release flags, clears scheduled launches & manual guards",
+                  },
+                ].map((item) => (
+                  <label
+                    key={item.key}
+                    className="flex cursor-pointer items-start gap-2.5 border border-red-900/20 bg-white p-3"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={cleanResetScopes[item.key]}
+                      onChange={(e) =>
+                        setCleanResetScopes((prev) => ({
+                          ...prev,
+                          [item.key]: e.target.checked,
+                        }))
+                      }
+                      className="mt-1 h-4 w-4 accent-red-700"
+                    />
+                    <span className="min-w-0">
+                      <span className="block font-space-grotesk text-[13px] font-bold text-black">
+                        {item.label}
+                      </span>
+                      <span className="block font-switzer text-[12px] text-black/70">
+                        {item.detail}
+                      </span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <p className="font-space-mono text-[11px] text-red-900">
+                  Tip: Download a Full Backup JSON below first if you want a snapshot before resetting.
+                </p>
+                <button
+                  type="button"
+                  disabled={!Object.values(cleanResetScopes).some(Boolean)}
+                  onClick={() => {
+                    const selectedNames = [
+                      cleanResetScopes.attendeesAndPayments && "Attendees/Orders/Referrals + Seat Counters",
+                      cleanResetScopes.inquiriesAndPartners && "Inquiries/Studios/Country Leads/DSAR",
+                      cleanResetScopes.logsAndComms && "Email Queue/Finance Logs/Notifications/Security",
+                      cleanResetScopes.sponsors && "Sponsors & Commercial Deals",
+                      cleanResetScopes.programmeAndPolls && "Programme Sessions/Speakers/Moderators/Polls",
+                      cleanResetScopes.auditTrail && "Audit Trail",
+                      cleanResetScopes.resetPhaseToWaitlist && "Summit Phase -> Waitlist",
+                    ].filter(Boolean);
+                    onRequestConfirm({
+                      level: 3,
+                      title: "Execute Clean Database Reset?",
+                      summary: `Permanently wipes: ${selectedNames.join(" · ")}.`,
+                      typedWord: "RESET CLEAN",
+                      requireReason: true,
+                      minReasonLength: 4,
+                      defaultReason: "Clean database reset from Admin Settings",
+                      onConfirm: async (reason) => {
+                        await admin.resetDatabaseCleanServer(cleanResetScopes, reason);
+                      },
+                    });
+                  }}
+                  className={ADMIN_BTN_DANGER}
+                >
+                  Run Clean Database Reset
+                </button>
+              </div>
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-3 border border-red-700/40 bg-red-50 p-4">
               <div>
                 <p className="font-space-grotesk text-[15px] font-bold text-red-950">
-                  Reset Attendee Database ({admin.attendees.length} attendees · {admin.orders.length} orders)
+                  Quick Reset: Attendees &amp; Orders Only ({admin.attendees.length} attendees · {admin.orders.length} orders)
                 </p>
                 <p className="font-switzer text-[13px] text-red-900">
-                  Permanently deletes all registrations, orders, referrals, and referral codes, and resets Free/Early-Bird seat counters back to their caps. Programme, sponsors, and CMS copy remain untouched.
+                  Deletes only registrations, orders, referrals, and referral codes, and resets Free/Early-Bird seat counters back to their caps.
                 </p>
               </div>
               <button

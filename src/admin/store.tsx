@@ -682,6 +682,18 @@ export interface AdminConsoleContextValue {
   rotateSigningSecretServer: () => Promise<boolean>;
   clearStagingDataServer: () => Promise<boolean>;
   resetAttendeeDatabaseServer: (reason?: string) => Promise<boolean>;
+  resetDatabaseCleanServer: (
+    scopes: {
+      attendeesAndPayments: boolean;
+      inquiriesAndPartners: boolean;
+      logsAndComms: boolean;
+      sponsors: boolean;
+      programmeAndPolls: boolean;
+      auditTrail: boolean;
+      resetPhaseToWaitlist: boolean;
+    },
+    reason?: string,
+  ) => Promise<boolean>;
   exportFullBackupServer: () => Promise<boolean>;
   exportAuditCsvServer: (filters: {
     actor?: string;
@@ -3994,9 +4006,45 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
           : "Attendee database and seat counters reset.",
         "success",
       );
+      await refreshDashboard();
       return true;
     },
-    [adminFetch, store],
+    [adminFetch, refreshDashboard, store],
+  );
+
+  const resetDatabaseCleanServer = useCallback(
+    async (
+      scopes: {
+        attendeesAndPayments: boolean;
+        inquiriesAndPartners: boolean;
+        logsAndComms: boolean;
+        sponsors: boolean;
+        programmeAndPolls: boolean;
+        auditTrail: boolean;
+        resetPhaseToWaitlist: boolean;
+      },
+      reason?: string,
+    ) => {
+      const { ok, data } = await adminFetch<{
+        ok?: boolean;
+        totalDeleted?: number;
+        deletedByCollection?: Record<string, number>;
+      }>("/api/admin/settings/danger/reset-clean", {
+        method: "POST",
+        body: JSON.stringify({ confirmWord: "RESET CLEAN", scopes, reason }),
+      });
+      if (!ok || !data.ok) {
+        store.toast(data.error || "Failed to run clean database reset.", "error");
+        return false;
+      }
+      store.toast(
+        `Clean DB reset complete: deleted ${data.totalDeleted ?? 0} document(s) and refreshed console.`,
+        "success",
+      );
+      await refreshDashboard();
+      return true;
+    },
+    [adminFetch, refreshDashboard, store],
   );
 
   const exportFullBackupServer = useCallback(async () => {
@@ -4246,6 +4294,7 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       rotateSigningSecretServer,
       clearStagingDataServer,
       resetAttendeeDatabaseServer,
+      resetDatabaseCleanServer,
       exportFullBackupServer,
       exportAuditCsvServer,
     }),
@@ -4344,6 +4393,7 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       requireRecentAuth,
       reserveSponsorSlotServer,
       resetAttendeeDatabaseServer,
+      resetDatabaseCleanServer,
       resolveOrderServer,
       restoreContentVersion,
       retryEmailQueueServer,

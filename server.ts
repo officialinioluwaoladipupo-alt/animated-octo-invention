@@ -10164,6 +10164,193 @@ h1{font-size:32px;margin:12px 0}.meta{font-family:monospace;font-size:13px;color
   );
 
   app.post(
+    "/api/admin/settings/danger/reset-clean",
+    requireAdminRoles(["owner"], { highRisk: true }),
+    async (req: AuthedRequest, res: Response) => {
+      const token = req.rawToken;
+      if (!token) {
+        res.status(401).json({ error: "Bearer token required." });
+        return;
+      }
+      const body = (req.body ?? {}) as {
+        confirmWord?: string;
+        reason?: string;
+        scopes?: {
+          attendeesAndPayments?: boolean;
+          inquiriesAndPartners?: boolean;
+          logsAndComms?: boolean;
+          sponsors?: boolean;
+          programmeAndPolls?: boolean;
+          auditTrail?: boolean;
+          resetPhaseToWaitlist?: boolean;
+        };
+      };
+      const word = String(body.confirmWord || "").trim();
+      if (word !== "RESET CLEAN" && word !== "RESET") {
+        res.status(400).json({ error: "Type RESET CLEAN exactly to confirm clean database reset." });
+        return;
+      }
+
+      const scopes = {
+        attendeesAndPayments: body.scopes?.attendeesAndPayments !== false,
+        inquiriesAndPartners: body.scopes?.inquiriesAndPartners !== false,
+        logsAndComms: body.scopes?.logsAndComms !== false,
+        sponsors: Boolean(body.scopes?.sponsors),
+        programmeAndPolls: Boolean(body.scopes?.programmeAndPolls),
+        auditTrail: Boolean(body.scopes?.auditTrail),
+        resetPhaseToWaitlist: Boolean(body.scopes?.resetPhaseToWaitlist),
+      };
+
+      const collectionsToWipe: string[] = [];
+      if (scopes.attendeesAndPayments) {
+        collectionsToWipe.push(
+          "registrations",
+          "orders",
+          "referrals",
+          "referralCodes",
+          "nextEdition",
+        );
+      }
+      if (scopes.inquiriesAndPartners) {
+        collectionsToWipe.push("inquiries", "studios", "countryLeads", "dataRequests");
+      }
+      if (scopes.logsAndComms) {
+        collectionsToWipe.push(
+          "emailQueue",
+          "emailReminders",
+          "emailCampaigns",
+          "emailSuppression",
+          "reconciliationRuns",
+          "settlements",
+          "counterAdjustments",
+          "notifications",
+          "securityEvents",
+          "savedViews",
+        );
+      }
+      if (scopes.sponsors) {
+        collectionsToWipe.push("sponsors", "sponsorFinance");
+      }
+      if (scopes.programmeAndPolls) {
+        collectionsToWipe.push("sessions", "speakers", "moderators", "talentContacts", "polls");
+      }
+      if (scopes.auditTrail) {
+        collectionsToWipe.push("auditLogs");
+      }
+
+      if (collectionsToWipe.length === 0 && !scopes.resetPhaseToWaitlist) {
+        res.status(400).json({ error: "Select at least one data scope to reset." });
+        return;
+      }
+
+      try {
+        const liveCfg = await fetchPublicSummitConfig();
+        const deletedByCollection: Record<string, number> = {};
+        const errors: string[] = [];
+
+        for (const col of collectionsToWipe) {
+          try {
+            const ids = await fsListAllDocIds(col, token);
+            if (ids.length === 0) {
+              deletedByCollection[col] = 0;
+              continue;
+            }
+            const delRes = await fsDeleteDocIds(col, ids, token);
+            deletedByCollection[col] = delRes.deleted;
+            if (delRes.failed > 0) {
+              errors.push(`${col}: ${delRes.failed} failed (${delRes.lastError || "permission/error"})`);
+            }
+          } catch (colErr) {
+            const colMsg = colErr instanceof Error ? colErr.message : String(colErr);
+            errors.push(`${col}: ${colMsg}`);
+          }
+        }
+
+        if (errors.length > 0) {
+          res.status(500).json({
+            error: `Partial clean reset: ${errors.slice(0, 3).join("; ")}`,
+            deletedByCollection,
+          });
+          return;
+        }
+
+        const totalDeleted = Object.values(deletedByCollection).reduce((sum, n) => sum + n, 0);
+        const nextFree = Number(liveCfg.freeCap ?? 100);
+        const nextStandardEb = Number(liveCfg.standardCap ?? 150);
+        const nextProEb = Number(liveCfg.proCap ?? 75);
+        const reason =
+          String(body.reason || "").trim() || "Owner executed clean database reset";
+
+        const configPatch: Record<string, unknown> = {};
+        if (scopes.attendeesAndPayments) {
+          configPatch.freeSeatsRemaining = nextFree;
+          configPatch.standardEbRemaining = nextStandardEb;
+          configPatch.proEbRemaining = nextProEb;
+        }
+        if (scopes.resetPhaseToWaitlist) {
+          configPatch.phase = "waitlist";
+          configPatch.topicsReleased = false;
+          configPatch.speakersReleased = false;
+          configPatch.earlyBirdStartsAt = "";
+          configPatch.earlyBirdEndsAt = "";
+          configPatch.scheduledPhase = "";
+          configPatch.scheduledPhaseAt = "";
+          configPatch.scheduledTopicsAt = "";
+          configPatch.manualGuards = {};
+          configPatch.maintenance = false;
+          configPatch.paymentsEnabled = true;
+          configPatch.freeRegistrationEnabled = true;
+          configPatch.waitlistEnabled = true;
+        }
+
+        const writes: FsCommitWrite[] = [
+          newAuditWrite({
+            uid: req.user!.uid,
+            email: req.user!.email!,
+            role: req.adminRole!,
+            action: "clean_database_reset",
+            targetCollection: "config",
+            targetId: "summit",
+            reason,
+            before: { scopes },
+            after: { totalDeleted, deletedByCollection, configPatch },
+            severity: "high_risk",
+            req,
+          }),
+        ];
+        if (Object.keys(configPatch).length > 0) {
+          writes.unshift(buildSummitConfigWrite(liveCfg, configPatch, req.user!.email!));
+        }
+
+        const commitRes = await fsCommitWrites(writes, token);
+        if (!commitRes.ok) {
+          res.status(500).json({
+            error: commitRes.error || "Records deleted but failed to reset summit config counters.",
+            deletedByCollection,
+          });
+          return;
+        }
+
+        res.json({
+          ok: true,
+          totalDeleted,
+          deletedByCollection,
+          resetCounters: scopes.attendeesAndPayments
+            ? {
+                freeSeatsRemaining: nextFree,
+                standardEbRemaining: nextStandardEb,
+                proEbRemaining: nextProEb,
+              }
+            : undefined,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to run clean database reset.";
+        res.status(500).json({ error: msg });
+      }
+    },
+  );
+
+  app.post(
     "/api/admin/settings/danger/backup",
     requireAdminRoles(["owner"], { highRisk: true }),
     async (req: AuthedRequest, res: Response) => {

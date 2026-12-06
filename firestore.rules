@@ -1070,6 +1070,7 @@ service cloud.firestore {
       allow get, list: if isRole(['owner', 'ops']);
       allow create: if isValidId(leadId) && isRole(['owner', 'ops']) && isValidCountryLead(incoming()) && incoming().createdAt == request.time;
       allow update: if isValidId(leadId) && isRole(['owner', 'ops']) && isValidCountryLead(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(leadId) && isRole(['owner']);
     }
 
     match /settings/{docId} {
@@ -1081,6 +1082,7 @@ service cloud.firestore {
       allow get, list: if isRole(['owner', 'ops']);
       allow create: if isValidId(reqId) && isRole(['owner', 'ops']) && isValidDataRequest(incoming()) && incoming().createdAt == request.time;
       allow update: if isValidId(reqId) && isRole(['owner', 'ops']) && isValidDataRequest(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(reqId) && isRole(['owner']);
     }
 
     match /registrations/{uid} {
@@ -1211,6 +1213,7 @@ service cloud.firestore {
     match /reconciliationRuns/{runId} {
       allow get, list: if isRole(['owner', 'finance']);
       allow create, update: if isValidId(runId) && isRole(['owner', 'finance']) && isValidReconciliationRun(incoming());
+      allow delete: if isValidId(runId) && isRole(['owner']);
     }
 
     match /settlements/{settlementId} {
@@ -1238,6 +1241,7 @@ service cloud.firestore {
       allow get, list: if isRole(['owner', 'ops', 'support']);
       allow create: if isValidId(itemId) && isRole(['owner', 'ops']) && isValidEmailQueueItem(incoming()) && incoming().createdAt == request.time;
       allow update: if isValidId(itemId) && isRole(['owner', 'ops']) && isValidEmailQueueItem(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(itemId) && isRole(['owner']);
     }
 
     match /emailReminders/{remId} {
@@ -1249,6 +1253,7 @@ service cloud.firestore {
     match /emailCampaigns/{campaignId} {
       allow get, list: if isRole(['owner', 'ops', 'support']);
       allow create: if isValidId(campaignId) && isRole(['owner', 'ops', 'support']) && isValidEmailCampaign(incoming());
+      allow delete: if isValidId(campaignId) && isRole(['owner']);
     }
 
     match /emailSuppression/{suppressionId} {
@@ -1267,6 +1272,7 @@ service cloud.firestore {
     match /counterAdjustments/{adjId} {
       allow get, list: if isRole(['owner', 'finance']);
       allow create: if isValidId(adjId) && isRole(['owner']) && isValidCounterAdjustment(incoming());
+      allow delete: if isValidId(adjId) && isRole(['owner']);
     }
 
     match /savedViews/{viewId} {
@@ -1284,11 +1290,13 @@ service cloud.firestore {
       allow get: if isValidId(logId) && (isRole(['owner']) || (isRole(['ops']) && existing().actorUid == request.auth.uid));
       allow list: if isRole(['owner']) || (isRole(['ops']) && resource.data.actorUid == request.auth.uid);
       allow create: if isValidId(logId) && isAdmin() && isValidAuditLog(incoming());
+      allow delete: if isValidId(logId) && isRole(['owner']);
     }
 
     match /securityEvents/{eventId} {
       allow get, list: if isRole(['owner']);
       allow create: if isValidId(eventId) && isEmailVerified() && isValidSecurityEvent(incoming());
+      allow delete: if isValidId(eventId) && isRole(['owner']);
     }
 
     match /notifications/{notificationId} {
@@ -1299,6 +1307,7 @@ service cloud.firestore {
         && isValidAdminNotification(incoming())
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['acknowledgedBy', 'acknowledgedAt']);
+      allow delete: if isValidId(notificationId) && isRole(['owner']);
     }
 
     match /referralCodes/{code} {
@@ -1356,6 +1365,7 @@ service cloud.firestore {
         && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+      allow delete: if isValidId(inquiryId) && isRole(['owner']);
     }
 
     match /admins/{uid} {
@@ -1388,7 +1398,7 @@ service cloud.firestore {
       allow create: if isValidId(docId)
         && isValidNextEdition(incoming())
         && incoming().createdAt == request.time;
-      allow delete: if isRole(['owner']);
+      allow delete: if isValidId(docId) && isRole(['owner']);
     }
   }
 }
