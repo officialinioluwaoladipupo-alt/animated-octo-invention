@@ -122,6 +122,7 @@ const DEFAULT_EXT_CONFIG: ExtendedSummitConfig = {
   freeRegistrationEnabled: true,
   waitlistEnabled: true,
   showSponsorForm: true,
+  showCommunityPulse: true,
   standardEarlyPrice: PRICES.standard.early,
   standardRegularPrice: PRICES.standard.regular,
   proEarlyPrice: PRICES.pro.early,
@@ -272,7 +273,8 @@ export interface AdminConsoleContextValue {
       | "freeSummitMode"
       | "freeRegistrationEnabled"
       | "waitlistEnabled"
-      | "showSponsorForm",
+      | "showSponsorForm"
+      | "showCommunityPulse",
     value: boolean,
     reason?: string,
   ) => Promise<boolean>;
@@ -1076,7 +1078,7 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       allowRetry = true,
     ): Promise<{ ok: boolean; status: number; data: T & { error?: string; code?: string; lockedBy?: string; remote?: unknown } }> => {
       const exec = async () => {
-        const token = auth.currentUser ? await auth.currentUser.getIdToken() : null;
+        const token = auth.currentUser ? await auth.currentUser.getIdToken(!allowRetry) : null;
         const headers: Record<string, string> = {
           "X-Requested-With": "XMLHttpRequest",
           ...(init.body ? { "Content-Type": "application/json" } : {}),
@@ -1708,7 +1710,8 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
         | "freeSummitMode"
         | "freeRegistrationEnabled"
         | "waitlistEnabled"
-        | "showSponsorForm",
+        | "showSponsorForm"
+        | "showCommunityPulse",
       value: boolean,
       reason = "",
     ): Promise<boolean> => {
@@ -3111,6 +3114,41 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
           });
         }
       }
+
+      const updatedSponsorsList = [
+        ...sponsors.filter((s) => s.id !== sponsorId),
+        {
+          id: sponsorId,
+          stage: crm.stage,
+          showPublic: Boolean(payload.showPublic),
+          publicName: String(payload.publicName || crm.company || ""),
+          company: crm.company,
+          publicLogoUrl: String(payload.publicLogoUrl || ""),
+          sessionN: crm.sessionN || "",
+          publicTagline: crm.publicTagline || "",
+        },
+      ];
+      const publicPartnerRows = updatedSponsorsList
+        .filter((sp) => sp.showPublic && sp.stage !== "declined")
+        .map((sp) => {
+          const cleanName = (sp.publicName || sp.company || "").replace(/@/g, "").trim().slice(0, 140);
+          const rawLogo = (sp.publicLogoUrl || "").trim();
+          const safeLogo = /^https:\/\/.+/i.test(rawLogo) ? rawLogo.slice(0, 500) : "";
+          return {
+            id: sp.id.replace(/[^a-zA-Z0-9_.\-]/g, "_").slice(0, 128) || "partner",
+            name: cleanName,
+            logoUrl: safeLogo,
+            sessionN: (sp.sessionN || "").trim().slice(0, 16),
+            tagline: (sp.publicTagline || "").replace(/@/g, "").trim().slice(0, 160),
+          };
+        })
+        .filter((row) => Boolean(row.name))
+        .slice(0, 40);
+
+      batch.set(doc(db, "publicStats", "partners"), {
+        partners: publicPartnerRows,
+        updatedAt: serverTimestamp(),
+      });
 
       await batch.commit();
       await writeAudit({

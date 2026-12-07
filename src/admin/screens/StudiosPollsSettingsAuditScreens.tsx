@@ -8,6 +8,7 @@ import {
   parseSummitDateRange,
   SEAT_CAPS,
 } from "../../config";
+import { resolveImageAssetUrl } from "../../lib/media";
 import { POLL_QUESTION_BANK } from "../defaults";
 import {
   can,
@@ -483,17 +484,27 @@ export function StudiosLeadsScreen({
                               className={`${ADMIN_INPUT} w-24`}
                             />
                           </div>
-                          <input
-                            value={edit.logoUrl}
-                            onChange={(e) =>
-                              setStudioEdits((p) => ({
-                                ...p,
-                                [c.canonicalKey]: { ...edit, logoUrl: e.target.value },
-                              }))
-                            }
-                            placeholder="Logo https://... (optional)"
-                            className={ADMIN_INPUT}
-                          />
+                          <div className="flex items-center gap-2">
+                            <input
+                              value={edit.logoUrl}
+                              onChange={(e) =>
+                                setStudioEdits((p) => ({
+                                  ...p,
+                                  [c.canonicalKey]: { ...edit, logoUrl: e.target.value },
+                                }))
+                              }
+                              placeholder="Logo https:// or public Google Drive link (optional)"
+                              className={ADMIN_INPUT}
+                            />
+                            {resolveImageAssetUrl(edit.logoUrl) ? (
+                              <img
+                                src={resolveImageAssetUrl(edit.logoUrl)}
+                                alt={edit.name || c.displayName}
+                                referrerPolicy="no-referrer"
+                                className="size-8 shrink-0 rounded border border-black/15 bg-white object-contain p-0.5"
+                              />
+                            ) : null}
+                          </div>
                         </td>
                         <td className="p-2">
                           {c.warnings.length === 0 ? (

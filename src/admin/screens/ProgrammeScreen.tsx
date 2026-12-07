@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { formatSessionTimes, safeExternalUrl } from "../../config";
+import { resolveImageAssetUrl } from "../../lib/media";
 import type { SessionDoc, SpeakerDoc } from "../../store";
 import { can } from "../rbac";
 import { useAdminConsole } from "../store";
@@ -1210,10 +1211,11 @@ export function ProgrammeScreen({
                 {/* 1:1 Photo Crop Preview */}
                 <div className="space-y-2">
                   <div className="size-32 overflow-hidden border-2 border-black bg-[#f6f6f6]">
-                    {editSpeaker.photoUrl ? (
+                    {resolveImageAssetUrl(editSpeaker.photoUrl) ? (
                       <img
-                        src={editSpeaker.photoUrl}
+                        src={resolveImageAssetUrl(editSpeaker.photoUrl)}
                         alt={editSpeaker.name}
+                        referrerPolicy="no-referrer"
                         className={`size-full object-cover ${headshotCrop}`}
                       />
                     ) : (
@@ -1237,7 +1239,7 @@ export function ProgrammeScreen({
               <div className="mt-3 grid gap-3 sm:grid-cols-2">
                 <label className="block">
                   <span className="font-space-mono text-[12px] uppercase">
-                    Photo URL (https://)
+                    Photo URL (https:// or public Google Drive link)
                   </span>
                   <input
                     type="url"
@@ -1448,10 +1450,11 @@ export function ProgrammeScreen({
                   className="flex flex-col justify-between gap-3 rounded-lg border border-black/10 bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.02)]"
                 >
                   <div className="flex items-start gap-3">
-                    {sp.photoUrl ? (
+                    {resolveImageAssetUrl(sp.photoUrl) ? (
                       <img
-                        src={sp.photoUrl}
+                        src={resolveImageAssetUrl(sp.photoUrl)}
                         alt={sp.name}
+                        referrerPolicy="no-referrer"
                         className="size-12 shrink-0 rounded-md border border-black/15 object-cover"
                       />
                     ) : (

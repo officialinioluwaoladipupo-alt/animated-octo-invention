@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import {
   PRICES,
   SEAT_CAPS,
@@ -5,11 +6,43 @@ import {
   type PaidTier,
   type Tier,
 } from "../config";
+import { resolveImageAssetUrl } from "../lib/media";
 import { nat } from "../lib/text";
 import { useFlow } from "../flow";
-import { useSummit } from "../store";
+import { useSummit, type StudioDoc } from "../store";
 import { ArrowUpRight } from "./Icon";
 import { Button, Display, SectionLabel } from "./ui";
+
+function StudioWallCard({ studio }: { studio: StudioDoc }) {
+  const [logoErr, setLogoErr] = useState(false);
+  const resolvedLogo = resolveImageAssetUrl(studio.logoUrl);
+
+  useEffect(() => {
+    setLogoErr(false);
+  }, [resolvedLogo]);
+
+  return (
+    <div className="flex items-center gap-3 border border-black/20 bg-white px-3.5 py-2.5">
+      {resolvedLogo && !logoErr ? (
+        <img
+          key={resolvedLogo}
+          src={resolvedLogo}
+          alt={studio.name}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => setLogoErr(true)}
+          className="size-10 shrink-0 border border-black/10 bg-white object-contain p-1"
+        />
+      ) : null}
+      <div className="min-w-0">
+        <p className="truncate font-jost text-[18px] leading-tight text-black">{studio.name}</p>
+        <p className="mt-1 truncate font-space-mono text-[12px] uppercase text-black/70">
+          {studio.city}, {studio.country} · {studio.seatCount} passes
+        </p>
+      </div>
+    </div>
+  );
+}
 
 const TIERS: {
   id: Tier;
@@ -354,12 +387,7 @@ export function Passes() {
           </p>
           <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
             {approvedStudios.map((st) => (
-              <div key={st.id} className="border border-black/20 bg-white px-3.5 py-2.5">
-                <p className="font-jost text-[18px] leading-tight text-black">{st.name}</p>
-                <p className="mt-1 font-space-mono text-[12px] uppercase text-black/70">
-                  {st.city}, {st.country} · {st.seatCount} passes
-                </p>
-              </div>
+              <StudioWallCard key={st.id} studio={st} />
             ))}
           </div>
         </div>

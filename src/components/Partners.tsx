@@ -1,6 +1,7 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { InquiryKind } from "../config";
 import { useFlow } from "../flow";
+import { resolveImageAssetUrl } from "../lib/media";
 import { useSummit } from "../store";
 import { ArrowUpRight } from "./Icon";
 import { Display, SectionLabel } from "./ui";
@@ -120,8 +121,52 @@ function Panel({
   );
 }
 
+function PartnerLogoCard({
+  name,
+  logoUrl,
+  sessionN,
+  tagline,
+}: {
+  name: string;
+  logoUrl?: string;
+  sessionN?: string;
+  tagline?: string;
+}) {
+  const [imgErr, setImgErr] = useState(false);
+  const resolvedLogo = resolveImageAssetUrl(logoUrl);
+
+  useEffect(() => {
+    setImgErr(false);
+  }, [resolvedLogo]);
+
+  return (
+    <div className="flex items-center gap-3 border border-black/25 bg-white px-4 py-2.5">
+      {resolvedLogo && !imgErr ? (
+        <img
+          key={resolvedLogo}
+          src={resolvedLogo}
+          alt={name}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => setImgErr(true)}
+          className="h-8 max-w-[110px] object-contain"
+        />
+      ) : null}
+      <div className="min-w-0">
+        <p className="truncate font-space-mono text-[13px] font-bold uppercase text-black">
+          {name}
+          {sessionN ? ` · S${sessionN}` : ""}
+        </p>
+        {tagline ? (
+          <p className="truncate font-switzer text-[12px] text-black/70">{tagline}</p>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export function Partners() {
-  const { topicsReleased, speakersReleased, phase, sessions, configFlags } = useSummit();
+  const { topicsReleased, speakersReleased, phase, sessions, publicPartners, configFlags } = useSummit();
 
   let num = 3;
   if (topicsReleased) num += 1;
@@ -144,7 +189,19 @@ export function Partners() {
           session is labelled.
         </p>
 
-        {phase === "after" && activePartners.length > 0 ? (
+        {publicPartners.length > 0 ? (
+          <div className="mt-6 flex flex-wrap gap-3">
+            {publicPartners.map((p) => (
+              <PartnerLogoCard
+                key={p.id || p.name}
+                name={p.name}
+                logoUrl={p.logoUrl}
+                sessionN={p.sessionN}
+                tagline={p.tagline}
+              />
+            ))}
+          </div>
+        ) : phase === "after" && activePartners.length > 0 ? (
           <div className="mt-6 flex flex-wrap gap-2">
             {activePartners.map((partner) => (
               <span

@@ -29,6 +29,7 @@
         "freeRegistrationEnabled": { "type": "boolean" },
         "waitlistEnabled": { "type": "boolean" },
         "showSponsorForm": { "type": "boolean" },
+        "showCommunityPulse": { "type": "boolean" },
         "scheduledPhase": { "type": "string", "maxLength": 16 },
         "scheduledPhaseAt": { "type": "string", "maxLength": 64 },
         "scheduledTopicsAt": { "type": "string", "maxLength": 64 },
@@ -930,6 +931,16 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["totalRegistrations", "countryCounts", "cityCounts", "leaderboard", "updatedAt"]
+    },
+    "PublicPartnerList": {
+      "title": "PublicPartnerList",
+      "description": "Public non-PII showcase list of confirmed Founding Partners and their HTTPS brand logos for the homepage marquee.",
+      "type": "object",
+      "properties": {
+        "partners": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["partners", "updatedAt"]
     }
   },
   "firestore": {
@@ -1087,7 +1098,7 @@
     },
     "/publicStats/{docId}": {
       "schema": { "$ref": "#/entities/PublicCommunityStats" },
-      "description": "Public non-PII community country/city counts and anonymized leaderboard."
+      "description": "Public non-PII community country/city counts, leaderboard, and partner logo showcase."
     }
   }
 }

@@ -70,6 +70,7 @@ export interface ExtendedSummitConfig {
   freeRegistrationEnabled?: boolean;
   waitlistEnabled?: boolean;
   showSponsorForm?: boolean;
+  showCommunityPulse?: boolean;
   scheduledPhase?: string;
   scheduledPhaseAt?: string;
   scheduledTopicsAt?: string;

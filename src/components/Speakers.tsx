@@ -1,5 +1,5 @@
-import { LIMITS } from "../config";
 import { useFlow } from "../flow";
+import { resolveImageAssetUrl } from "../lib/media";
 import { useSummit } from "../store";
 import { Display, SectionLabel } from "./ui";
 
@@ -35,14 +35,15 @@ export function Speakers() {
 
       <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:mt-14 lg:grid-cols-3">
         {visibleSpeakers.map((sp) => {
-          const hasPhoto = Boolean(sp.photoUrl && LIMITS.httpsPattern.test(sp.photoUrl));
+          const resolvedPhoto = resolveImageAssetUrl(sp.photoUrl);
           return (
             <article key={sp.id} className="flex flex-col border border-[#383838] bg-white">
-              {hasPhoto ? (
+              {resolvedPhoto ? (
                 <div className="relative aspect-[4/3] w-full overflow-hidden border-b border-[#383838] bg-black">
                   <img
-                    src={sp.photoUrl}
+                    src={resolvedPhoto}
                     alt={`${sp.name} — ${sp.firm}`}
+                    referrerPolicy="no-referrer"
                     className="h-full w-full object-cover grayscale"
                   />
                   <span className="absolute right-3 bottom-3 bg-black/80 px-2.5 py-1 font-space-mono text-[12px] uppercase text-white">

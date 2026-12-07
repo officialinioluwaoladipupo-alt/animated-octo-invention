@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { BRAND_LOGOS } from "../data/media";
+import { resolveImageAssetUrl } from "../lib/media";
 
 function countWords(text: string): number {
   return text.trim() ? text.trim().split(/\s+/).length : 0;
@@ -289,13 +290,13 @@ export function PublicIntakePortal({
                   <div className="space-y-3">
                     <label className="block">
                       <span className="font-space-mono text-[12px] uppercase">
-                        1:1 Headshot URL (https://)
+                        1:1 Headshot URL (https:// or public Google Drive link)
                       </span>
                       <input
                         type="url"
                         value={photoUrl}
                         onChange={(e) => setPhotoUrl(e.target.value)}
-                        placeholder="https://..."
+                        placeholder="https://... or https://drive.google.com/file/d/..."
                         className="mt-1 w-full border border-[#383838] px-3 py-2 text-[14px] outline-none focus:border-[#6408cd]"
                       />
                     </label>
@@ -313,10 +314,11 @@ export function PublicIntakePortal({
                     </label>
                   </div>
                   <div className="flex size-28 items-center justify-center overflow-hidden border border-black bg-[#f6f6f6]">
-                    {photoUrl.startsWith("https://") ? (
+                    {resolveImageAssetUrl(photoUrl) ? (
                       <img
-                        src={photoUrl}
+                        src={resolveImageAssetUrl(photoUrl)}
                         alt="Headshot preview"
+                        referrerPolicy="no-referrer"
                         className="size-full object-cover"
                       />
                     ) : (
@@ -378,16 +380,29 @@ export function PublicIntakePortal({
                   </label>
                   <label className="block">
                     <span className="font-space-mono text-[12px] uppercase">
-                      Logo SVG/PNG URL (https://)
+                      Logo SVG/PNG URL (https:// or public Google Drive link)
                     </span>
                     <input
                       type="url"
                       value={publicLogoUrl}
                       onChange={(e) => setPublicLogoUrl(e.target.value)}
-                      placeholder="https://..."
+                      placeholder="https://... or https://drive.google.com/file/d/..."
                       className="mt-1 w-full border border-[#383838] px-3 py-2 text-[14px] outline-none focus:border-[#6408cd]"
                     />
                   </label>
+                  {resolveImageAssetUrl(publicLogoUrl) ? (
+                    <div className="flex items-center gap-3 border border-black/15 bg-[#f6f6f6] px-3 py-2 sm:col-span-2">
+                      <img
+                        src={resolveImageAssetUrl(publicLogoUrl)}
+                        alt={publicName || company || "Partner logo preview"}
+                        referrerPolicy="no-referrer"
+                        className="h-8 max-w-[120px] object-contain"
+                      />
+                      <span className="font-space-mono text-[11px] uppercase text-black/70">
+                        Logo Preview (set Google Drive sharing to Anyone with the link)
+                      </span>
+                    </div>
+                  ) : null}
                   <label className="block sm:col-span-2">
                     <span className="font-space-mono text-[12px] uppercase">One-Line Tagline</span>
                     <input

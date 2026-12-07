@@ -16,6 +16,7 @@ import {
 } from "../config";
 import { BRAND_LOGOS } from "../data/media";
 import { useFlow } from "../flow";
+import { resolveImageAssetUrl } from "../lib/media";
 import { useSummit } from "../store";
 import { ShareCardGenerator, downloadReferralBonusPackHtml } from "./ShareCardGenerator";
 import { Button } from "./ui";
@@ -1503,6 +1504,7 @@ function StudioCheckoutForm() {
   const [studioName, setStudioName] = useState(store.attendee.organization || "");
   const [studioCountry, setStudioCountry] = useState(store.attendee.city || AEC_LOCATIONS[0]);
   const [studioCity, setStudioCity] = useState(store.attendee.localCity || "");
+  const [studioLogoUrl, setStudioLogoUrl] = useState("");
   const [tier, setTier] = useState<PaidTier>("standard");
   const [quantity, setQuantity] = useState(3);
   const [pending, setPending] = useState(false);
@@ -1571,6 +1573,11 @@ function StudioCheckoutForm() {
         return;
       }
 
+      const cleanLogoUrl =
+        studioLogoUrl.trim() && /^https:\/\/.+/i.test(studioLogoUrl.trim())
+          ? studioLogoUrl.trim().slice(0, 500)
+          : "";
+
       const initRes = await fetch("/api/paystack/initialize", {
         method: "POST",
         headers: {
@@ -1584,6 +1591,7 @@ function StudioCheckoutForm() {
           studioName: studioName.trim(),
           studioCountry,
           studioCity: studioCity.trim() || studioCountry,
+          studioLogoUrl: cleanLogoUrl || undefined,
           callbackOrigin: window.location.origin,
         }),
       });
@@ -1617,6 +1625,7 @@ function StudioCheckoutForm() {
               studioName: studioName.trim(),
               studioCountry,
               studioCity: studioCity.trim() || studioCountry,
+              studioLogoUrl: cleanLogoUrl || undefined,
               profile: {
                 displayName: profile.displayName,
                 discipline: profile.discipline,
@@ -1675,6 +1684,7 @@ function StudioCheckoutForm() {
         studioName: studioName.trim(),
         studioCountry,
         studioCity: studioCity.trim() || studioCountry,
+        studioLogoUrl: cleanLogoUrl || undefined,
         chargeNgn: verifyData.chargeNgn,
         totalNgn: verifyData.totalNgn,
         feeKobo: verifyData.feeKobo,
@@ -1847,6 +1857,33 @@ function StudioCheckoutForm() {
               </div>
             </label>
           </div>
+
+          <label className="block">
+            <span className="font-space-mono text-[12px] uppercase text-black/70">
+              Studio logo URL (optional, https:// or public Google Drive link — marquee &amp; wall)
+            </span>
+            <input
+              type="url"
+              maxLength={500}
+              value={studioLogoUrl}
+              onChange={(e) => setStudioLogoUrl(e.target.value)}
+              placeholder="https://yourstudio.com/logo.png or https://drive.google.com/file/d/..."
+              className={`${INPUT} mt-1`}
+            />
+            {resolveImageAssetUrl(studioLogoUrl) ? (
+              <div className="mt-2 flex items-center gap-2.5 border border-black/15 bg-[#f9f9f9] px-3 py-1.5">
+                <img
+                  src={resolveImageAssetUrl(studioLogoUrl)}
+                  alt="Studio logo preview"
+                  referrerPolicy="no-referrer"
+                  className="h-7 max-w-[100px] object-contain"
+                />
+                <span className="font-space-mono text-[11px] uppercase text-black/60">
+                  Logo preview
+                </span>
+              </div>
+            ) : null}
+          </label>
 
           <div className="border border-[#383838] bg-[#f9f9f9] p-3.5">
             <div className="flex items-baseline justify-between">

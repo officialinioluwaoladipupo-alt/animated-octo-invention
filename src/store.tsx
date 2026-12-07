@@ -68,6 +68,7 @@ export interface SummitConfigDoc {
   freeRegistrationEnabled?: boolean;
   waitlistEnabled?: boolean;
   showSponsorForm?: boolean;
+  showCommunityPulse?: boolean;
   standardEarlyPrice?: number;
   standardRegularPrice?: number;
   proEarlyPrice?: number;
@@ -185,6 +186,15 @@ export interface StudioDoc {
   country: string;
   seatCount: number;
   approved: boolean;
+  logoUrl?: string;
+}
+
+export interface PublicPartnerItem {
+  id: string;
+  name: string;
+  logoUrl: string;
+  sessionN: string;
+  tagline: string;
 }
 
 export interface LeaderboardEntry {
@@ -287,6 +297,7 @@ const DEFAULT_CONFIG: SummitConfigDoc = {
   freeRegistrationEnabled: true,
   waitlistEnabled: true,
   showSponsorForm: true,
+  showCommunityPulse: true,
   standardEarlyPrice: PRICES.standard.early,
   standardRegularPrice: PRICES.standard.regular,
   proEarlyPrice: PRICES.pro.early,
@@ -495,6 +506,7 @@ export interface Store {
     freeRegistrationEnabled: boolean;
     waitlistEnabled: boolean;
     showSponsorForm: boolean;
+    showCommunityPulse: boolean;
   };
   seatCaps: {
     free: number;
@@ -507,6 +519,7 @@ export interface Store {
   sessions: SessionDoc[];
   speakers: SpeakerDoc[];
   studios: StudioDoc[];
+  publicPartners: PublicPartnerItem[];
   vaultFree: VaultFreeDoc | null;
   vaultStandard: VaultStandardDoc | null;
   vaultPro: VaultProDoc | null;
@@ -548,6 +561,7 @@ export interface Store {
     studioName: string;
     studioCountry: string;
     studioCity: string;
+    studioLogoUrl?: string;
     chargeNgn?: number;
     totalNgn: number;
     feeKobo?: number;
@@ -615,6 +629,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
   const [sessions, setSessions] = useState<SessionDoc[]>(DEFAULT_SESSIONS);
   const [speakers, setSpeakers] = useState<SpeakerDoc[]>(DEFAULT_SPEAKERS);
   const [studios, setStudios] = useState<StudioDoc[]>([]);
+  const [publicPartners, setPublicPartners] = useState<PublicPartnerItem[]>([]);
   const [communityStats, setCommunityStats] = useState<PublicCommunityStats>(EMPTY_COMMUNITY_STATS);
 
   const [registration, setRegistration] = useState<RegistrationDoc | null>(null);
@@ -825,7 +840,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
   // Public community stats listener (non-PII country/city counts + leaderboard)
   useEffect(() => {
     if (!authReady) return;
-    return onSnapshot(
+    const u1 = onSnapshot(
       doc(db, "publicStats", "community"),
       (snap) => {
         if (snap.exists()) {
@@ -844,6 +859,24 @@ export function SummitProvider({ children }: { children: ReactNode }) {
         /* ignore if doc does not exist yet */
       },
     );
+    const u2 = onSnapshot(
+      doc(db, "publicStats", "partners"),
+      (snap) => {
+        if (snap.exists()) {
+          const raw = snap.data() as { partners?: PublicPartnerItem[] };
+          setPublicPartners(Array.isArray(raw.partners) ? raw.partners : []);
+        } else {
+          setPublicPartners([]);
+        }
+      },
+      () => {
+        /* ignore if doc does not exist yet */
+      },
+    );
+    return () => {
+      u1();
+      u2();
+    };
   }, [authReady]);
 
   // Authenticated user's own registration, referrals, and inquiries
@@ -1586,6 +1619,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       studioName,
       studioCountry,
       studioCity,
+      studioLogoUrl,
       chargeNgn,
       totalNgn,
       feeKobo,
@@ -1601,6 +1635,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       studioName: string;
       studioCountry: string;
       studioCity: string;
+      studioLogoUrl?: string;
       chargeNgn?: number;
       totalNgn: number;
       feeKobo?: number;
@@ -1622,6 +1657,8 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       const cleanStudioName = studioName.trim().slice(0, 140);
       const cleanCountry = (studioCountry || profile.city || "Nigeria").trim().slice(0, 80);
       const cleanLocalCity = (studioCity || profile.localCity || cleanCountry).trim().slice(0, 80);
+      const rawLogo = (studioLogoUrl || "").trim();
+      const cleanLogoUrl = /^https:\/\/.+/i.test(rawLogo) ? rawLogo.slice(0, 500) : "";
       const displayName = profile.displayName.trim().slice(0, LIMITS.displayNameMax) || cleanStudioName;
       const discipline = profile.discipline.trim().slice(0, LIMITS.disciplineMax);
       const organization = cleanStudioName.slice(0, LIMITS.organizationMax);
@@ -1765,6 +1802,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
             seatCount,
             approved: true,
             status: "approved",
+            ...(cleanLogoUrl ? { logoUrl: cleanLogoUrl } : {}),
             buyerUid: uid,
             orderReference: paymentReference.slice(0, 128),
             updatedAt: serverTimestamp(),
@@ -2219,6 +2257,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
         freeRegistrationEnabled: Boolean(config.freeSummitMode) || config.freeRegistrationEnabled !== false,
         waitlistEnabled: config.waitlistEnabled !== false,
         showSponsorForm: config.showSponsorForm !== false,
+        showCommunityPulse: config.showCommunityPulse !== false,
       },
       seatCaps: {
         free: config.freeCap ?? SEAT_CAPS.free,
@@ -2231,6 +2270,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       sessions,
       speakers,
       studios,
+      publicPartners,
       vaultFree,
       vaultStandard,
       vaultPro,
@@ -2296,6 +2336,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       pendingRefCode,
       previewInfo,
       priceFor,
+      publicPartners,
       registerFree,
       regularPriceFor,
       removeAdminRole,

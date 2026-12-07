@@ -97,6 +97,7 @@ function PaystackReturnHandler() {
           studioName?: string;
           studioCountry?: string;
           studioCity?: string;
+          studioLogoUrl?: string;
           feeKobo?: number;
           channel?: string;
           paidAt?: string;
@@ -122,6 +123,7 @@ function PaystackReturnHandler() {
           studioName?: string;
           studioCountry?: string;
           studioCity?: string;
+          studioLogoUrl?: string;
         } = {};
         try {
           const raw = window.sessionStorage.getItem("ctrlbuild.pendingProfile");
@@ -132,6 +134,7 @@ function PaystackReturnHandler() {
               studioName?: string;
               studioCountry?: string;
               studioCity?: string;
+              studioLogoUrl?: string;
               profile?: typeof storedProfile;
             };
             if (parsed.profile) {
@@ -143,6 +146,7 @@ function PaystackReturnHandler() {
               studioName: parsed.studioName,
               studioCountry: parsed.studioCountry,
               studioCity: parsed.studioCity,
+              studioLogoUrl: parsed.studioLogoUrl,
             };
             window.sessionStorage.removeItem("ctrlbuild.pendingProfile");
           }
@@ -167,6 +171,7 @@ function PaystackReturnHandler() {
             data.studioCountry || studioMeta.studioCountry || storedProfile.city || "Nigeria";
           const studioCity =
             data.studioCity || studioMeta.studioCity || storedProfile.localCity || studioCountry;
+          const studioLogoUrl = data.studioLogoUrl || studioMeta.studioLogoUrl;
 
           const ok = await store.completeVerifiedBulkPurchase({
             tier,
@@ -174,6 +179,7 @@ function PaystackReturnHandler() {
             studioName,
             studioCountry,
             studioCity,
+            studioLogoUrl,
             chargeNgn: data.chargeNgn,
             totalNgn: data.totalNgn,
             feeKobo: data.feeKobo,
@@ -284,12 +290,12 @@ function PublicSite() {
       <div className="flex flex-1 flex-col">
         <main>
           <Hero />
-          <CommunityPulse />
           <Thesis />
           <ProgrammeShowcase />
           <Programme />
           <VaultSection />
           <Passes />
+          <CommunityPulse />
           <Speakers />
           <Partners />
           <Faq />

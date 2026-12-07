@@ -122,7 +122,7 @@ service cloud.firestore {
         'buildDayDate', 'summitDate', 'refundCutoff', 'transferCutoff', 'contactEmail',
         'liveSessionN', 'liveBreakTime',
         'maintenance', 'maintenanceKeepAccess', 'paymentsEnabled', 'freeSummitMode',
-        'freeRegistrationEnabled', 'waitlistEnabled', 'showSponsorForm',
+        'freeRegistrationEnabled', 'waitlistEnabled', 'showSponsorForm', 'showCommunityPulse',
         'scheduledPhase', 'scheduledPhaseAt', 'scheduledTopicsAt',
         'standardEarlyPrice', 'standardRegularPrice', 'proEarlyPrice', 'proRegularPrice',
         'freeCap', 'standardCap', 'proCap', 'earlyBirdHours', 'earlyBirdAudience',
@@ -155,6 +155,7 @@ service cloud.firestore {
       && (!('freeRegistrationEnabled' in data) || data.freeRegistrationEnabled is bool)
       && (!('waitlistEnabled' in data) || data.waitlistEnabled is bool)
       && (!('showSponsorForm' in data) || data.showSponsorForm is bool)
+      && (!('showCommunityPulse' in data) || data.showCommunityPulse is bool)
       && (!('scheduledPhase' in data) || (data.scheduledPhase is string && data.scheduledPhase.size() <= 16))
       && (!('scheduledPhaseAt' in data) || (data.scheduledPhaseAt is string && data.scheduledPhaseAt.size() <= 64))
       && (!('scheduledTopicsAt' in data) || (data.scheduledTopicsAt is string && data.scheduledTopicsAt.size() <= 64))
@@ -991,6 +992,26 @@ service cloud.firestore {
       && data.updatedAt == request.time;
     }
 
+    function isValidPublicPartners(data) {
+      return data.keys().hasAll(['partners', 'updatedAt'])
+      && data.keys().hasOnly(['partners', 'updatedAt'])
+      && data.partners is list && data.partners.size() <= 40
+      && (
+        data.partners.size() == 0 ||
+        (
+          data.partners[0] is map
+          && data.partners[0].keys().hasOnly(['id', 'name', 'logoUrl', 'sessionN', 'tagline'])
+          && data.partners[0].id is string && isValidId(data.partners[0].id)
+          && data.partners[0].name is string && data.partners[0].name.size() >= 1 && data.partners[0].name.size() <= 140
+          && !data.partners[0].name.matches('.*@.*')
+          && isValidHttpsOrEmpty(data.partners[0].logoUrl)
+          && data.partners[0].sessionN is string && data.partners[0].sessionN.size() <= 16
+          && data.partners[0].tagline is string && data.partners[0].tagline.size() <= 160
+        )
+      )
+      && data.updatedAt == request.time;
+    }
+
     // --- Collection Rules ---
 
     match /test/connection {
@@ -1006,7 +1027,7 @@ service cloud.firestore {
           isRole(['ops']) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'maintenance', 'maintenanceKeepAccess', 'paymentsEnabled', 'freeSummitMode',
-            'freeRegistrationEnabled', 'waitlistEnabled', 'showSponsorForm',
+            'freeRegistrationEnabled', 'waitlistEnabled', 'showSponsorForm', 'showCommunityPulse',
             'killSwitchChangedAt', 'liveSessionN', 'liveBreakTime',
             'lastEditedBy', 'version', 'updatedAt'
           ])
@@ -1464,22 +1485,37 @@ service cloud.firestore {
     }
 
     match /publicStats/{docId} {
-      allow get: if isValidId(docId) && docId == 'community';
-      allow create: if isValidId(docId)
-        && docId == 'community'
-        && isEmailVerified()
-        && isValidPublicCommunityStats(incoming());
-      allow update: if isValidId(docId)
-        && docId == 'community'
-        && isEmailVerified()
-        && isValidPublicCommunityStats(incoming())
-        && (
-          isRole(['owner', 'ops']) ||
-          (
-            incoming().totalRegistrations >= existing().totalRegistrations &&
-            incoming().totalRegistrations <= existing().totalRegistrations + 10
+      allow get: if isValidId(docId) && (docId == 'community' || docId == 'partners');
+      allow list: if isRole(['owner', 'ops']);
+      allow create: if isValidId(docId) && (
+        (
+          docId == 'community'
+          && isEmailVerified()
+          && isValidPublicCommunityStats(incoming())
+        ) || (
+          docId == 'partners'
+          && isRole(['owner', 'editor', 'ops', 'finance'])
+          && isValidPublicPartners(incoming())
+        )
+      );
+      allow update: if isValidId(docId) && (
+        (
+          docId == 'community'
+          && isEmailVerified()
+          && isValidPublicCommunityStats(incoming())
+          && (
+            isRole(['owner', 'ops']) ||
+            (
+              incoming().totalRegistrations >= existing().totalRegistrations &&
+              incoming().totalRegistrations <= existing().totalRegistrations + 10
+            )
           )
-        );
+        ) || (
+          docId == 'partners'
+          && isRole(['owner', 'editor', 'ops', 'finance'])
+          && isValidPublicPartners(incoming())
+        )
+      );
       allow delete: if isValidId(docId) && isRole(['owner']);
     }
   }

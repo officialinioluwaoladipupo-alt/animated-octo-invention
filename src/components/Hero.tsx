@@ -10,6 +10,7 @@ import {
 import { BRAND_LOGOS, HERO_MEDIA } from "../data/media";
 import { useFlow } from "../flow";
 import { stateButtonCta, statusLine } from "../lib/cta";
+import { resolveImageAssetUrl } from "../lib/media";
 import { nat } from "../lib/text";
 import { useSummit } from "../store";
 import { ArrowUpRight, ChevronDown } from "./Icon";
@@ -81,8 +82,54 @@ function SummitLabel({ year }: { year: string }) {
   );
 }
 
+function MarqueeBrandLogo({
+  src,
+  alt,
+  fallbackText,
+  subLabel,
+  accentClass,
+}: {
+  src?: string;
+  alt: string;
+  fallbackText: string;
+  subLabel: string;
+  accentClass: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  const resolvedSrc = resolveImageAssetUrl(src);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [resolvedSrc]);
+
+  return (
+    <div className="flex h-[68px] min-w-[168px] shrink-0 flex-col items-center justify-center border-l border-black/15 px-5 lg:h-[112px] lg:min-w-[230px] lg:px-7">
+      {resolvedSrc && !failed ? (
+        <img
+          key={resolvedSrc}
+          src={resolvedSrc}
+          alt={alt}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+          className="max-h-[32px] max-w-[128px] object-contain grayscale contrast-125 lg:max-h-[48px] lg:max-w-[176px]"
+        />
+      ) : (
+        <span className="max-w-[160px] truncate text-center font-jost text-[20px] leading-none font-medium tracking-[-0.4px] text-black lg:max-w-[210px] lg:text-[26px]">
+          {fallbackText}
+        </span>
+      )}
+      <span
+        className={`mt-1.5 max-w-[160px] truncate font-space-mono text-[11px] leading-none uppercase tracking-[-0.2px] lg:max-w-[210px] lg:text-[12px] ${accentClass}`}
+      >
+        {subLabel}
+      </span>
+    </div>
+  );
+}
+
 function Numbers() {
-  const { seatCaps, sessions, configFlags } = useSummit();
+  const { seatCaps, sessions, configFlags, publicPartners, studios } = useSummit();
   const mainSessionsCount =
     sessions.filter((s) => s.day !== "Build Day" && s.n !== "BD").length || sessions.length;
   const numbers = configFlags.freeSummitMode
@@ -99,32 +146,99 @@ function Numbers() {
         { value: String(mainSessionsCount), label: "Sessions" },
       ];
 
+  const partnerSlides = useMemo(() => {
+    const seen = new Set<string>();
+    const list: { key: string; name: string; logoUrl?: string; subLabel: string }[] = [];
+    for (const p of publicPartners) {
+      const cleanName = (p.name || "").trim();
+      if (!cleanName) continue;
+      seen.add(cleanName.toLowerCase());
+      list.push({
+        key: `partner-${p.id || cleanName}`,
+        name: cleanName,
+        logoUrl: p.logoUrl || undefined,
+        subLabel: p.logoUrl ? `${cleanName} · Partner` : p.sessionN ? `Partner · S${p.sessionN}` : "Founding Partner",
+      });
+    }
+    for (const s of sessions) {
+      if (!s.isPublished || !s.partner) continue;
+      const pName = s.partner.trim();
+      if (!pName || seen.has(pName.toLowerCase())) continue;
+      seen.add(pName.toLowerCase());
+      list.push({
+        key: `sess-partner-${s.n}-${pName}`,
+        name: pName,
+        subLabel: `Partner · S${s.n}`,
+      });
+    }
+    return list;
+  }, [publicPartners, sessions]);
+
+  const studioSlides = useMemo(
+    () =>
+      studios
+        .filter((st) => st.approved && st.name)
+        .map((st) => ({
+          key: `studio-${st.id}`,
+          name: st.name.trim(),
+          logoUrl: st.logoUrl || undefined,
+          subLabel: `${st.logoUrl ? `${st.name.trim()} · ` : "Studio · "}${st.seatCount} seats`,
+        })),
+    [studios],
+  );
+
+  const totalItemsPerLoop = numbers.length + partnerSlides.length + studioSlides.length;
+  const repeatCount = Math.max(2, Math.min(6, Math.ceil(12 / Math.max(1, totalItemsPerLoop))));
+  const hasBrandLogos = partnerSlides.length > 0 || studioSlides.length > 0;
+
   return (
     <div className="relative flex-1 pt-10 pb-6 lg:pt-14 lg:pb-8">
       <span className="absolute inset-x-0 top-0 h-px bg-black" />
       <span className="absolute inset-x-0 bottom-0 h-px bg-black" />
       <div className="absolute top-[14px] left-0 hidden font-space-mono text-[14px] leading-[1.3] tracking-[-0.3px] text-black/75 lg:block">
-        By the numbers
+        {hasBrandLogos ? "By the numbers · Sponsors & Participating Studios" : "By the numbers"}
       </div>
       <div className="w-full overflow-hidden">
         <div className="ticker flex w-max">
           {[0, 1].map((i) => (
-            <div key={i} aria-hidden={i === 1} className="flex shrink-0 items-center gap-4 pr-4">
-              {[0, 1, 2, 3, 4, 5].map((j) =>
-                numbers.map((item) => (
-                  <div
-                    key={`${j}-${item.label}`}
-                    className="flex h-[68px] w-[156px] flex-col items-center justify-center lg:h-[112px] lg:w-[240px]"
-                  >
-                    <span className="font-jost text-[30px] leading-none font-medium tracking-[-0.6px] lg:text-[46px]">
-                      {item.value}
-                    </span>
-                    <span className="mt-1.5 font-space-mono text-[12px] leading-none tracking-[-0.2px] text-black/75 lg:text-[13px]">
-                      {item.label.toUpperCase()}
-                    </span>
-                  </div>
-                )),
-              )}
+            <div key={i} aria-hidden={i === 1} className="flex shrink-0 items-center">
+              {Array.from({ length: repeatCount }).map((_, j) => (
+                <div key={j} className="flex shrink-0 items-center">
+                  {numbers.map((item) => (
+                    <div
+                      key={`${j}-${item.label}`}
+                      className="flex h-[68px] w-[156px] shrink-0 flex-col items-center justify-center px-3 lg:h-[112px] lg:w-[230px]"
+                    >
+                      <span className="font-jost text-[30px] leading-none font-medium tracking-[-0.6px] lg:text-[46px]">
+                        {item.value}
+                      </span>
+                      <span className="mt-1.5 font-space-mono text-[12px] leading-none tracking-[-0.2px] text-black/75 lg:text-[13px]">
+                        {item.label.toUpperCase()}
+                      </span>
+                    </div>
+                  ))}
+                  {partnerSlides.map((sp) => (
+                    <MarqueeBrandLogo
+                      key={`${j}-${sp.key}`}
+                      src={sp.logoUrl}
+                      alt={`${sp.name} — Founding Partner`}
+                      fallbackText={sp.name}
+                      subLabel={sp.subLabel}
+                      accentClass="text-[#6408cd]"
+                    />
+                  ))}
+                  {studioSlides.map((st) => (
+                    <MarqueeBrandLogo
+                      key={`${j}-${st.key}`}
+                      src={st.logoUrl}
+                      alt={`${st.name} — Participating Studio`}
+                      fallbackText={st.name}
+                      subLabel={st.subLabel}
+                      accentClass="text-black/70"
+                    />
+                  ))}
+                </div>
+              ))}
             </div>
           ))}
         </div>

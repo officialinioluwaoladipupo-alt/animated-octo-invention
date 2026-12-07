@@ -742,6 +742,22 @@ export function PhaseFlagsScreen({
                   Keep <strong>My pass &amp; Vault</strong> open during Maintenance Mode
                 </span>
               </label>
+
+              <label className="flex cursor-pointer items-center gap-2.5 border border-black/15 bg-[#f8f8f8] p-3">
+                <input
+                  type="checkbox"
+                  disabled={!canKill}
+                  checked={config.showCommunityPulse !== false}
+                  onChange={(e) =>
+                    void admin.toggleFlagServer("showCommunityPulse", e.target.checked, "")
+                  }
+                  className="size-4 accent-[#6408cd]"
+                />
+                <span className="font-switzer text-[13px] text-black">
+                  Show <strong>Live Continental Pulse &amp; Referral Leaderboard</strong> on the
+                  public homepage
+                </span>
+              </label>
             </div>
           </Card>
         </div>

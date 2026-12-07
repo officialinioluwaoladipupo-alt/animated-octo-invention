@@ -418,46 +418,36 @@ async function fsDeleteDoc(docPath: string, bearerToken: string): Promise<{ ok: 
 }
 
 async function fsListAllDocIds(colPath: string, bearerToken: string): Promise<string[]> {
-  const { endpoint, collectionId } = runQueryEndpointFor(colPath);
   const ids: string[] = [];
-  let lastDocName = "";
-  const pageLimit = 300;
+  let pageToken = "";
+  const pageSize = 300;
   while (true) {
-    const structuredQuery: Record<string, unknown> = {
-      from: [{ collectionId }],
-      select: { fields: [{ fieldPath: "__name__" }] },
-      orderBy: [{ field: { fieldPath: "__name__" }, direction: "ASCENDING" }],
-      limit: pageLimit,
-    };
-    if (lastDocName) {
-      structuredQuery.startAt = {
-        values: [{ referenceValue: lastDocName }],
-        before: false,
-      };
-    }
-    const r = await fetch(endpoint, {
-      method: "POST",
+    const qs = new URLSearchParams({ pageSize: String(pageSize) });
+    if (pageToken) qs.set("pageToken", pageToken);
+    const url = `${FIRESTORE_DOC_BASE}/${colPath}?${qs.toString()}`;
+    const r = await fetch(url, {
+      method: "GET",
       headers: {
         Authorization: `Bearer ${bearerToken}`,
-        "Content-Type": "application/json",
       },
-      body: JSON.stringify({ structuredQuery }),
     });
+    if (r.status === 404) break;
     if (!r.ok) {
       const errText = await r.text().catch(() => `HTTP ${r.status}`);
       throw new Error(`Failed listing ${colPath}: ${errText}`);
     }
-    const rows = (await r.json()) as {
-      document?: { name?: string };
-    }[];
-    const pageDocs = rows.filter((row) => Boolean(row.document?.name));
-    for (const row of pageDocs) {
-      const fullName = row.document!.name!;
+    const data = (await r.json()) as {
+      documents?: { name?: string }[];
+      nextPageToken?: string;
+    };
+    const docs = Array.isArray(data.documents) ? data.documents : [];
+    for (const d of docs) {
+      const fullName = d.name || "";
       const id = fullName.split("/").pop() || "";
       if (id) ids.push(id);
-      lastDocName = fullName;
     }
-    if (pageDocs.length < pageLimit) break;
+    if (!data.nextPageToken || docs.length === 0) break;
+    pageToken = data.nextPageToken;
   }
   return ids;
 }
@@ -572,6 +562,7 @@ async function fetchPublicSummitConfig(): Promise<{
   freeRegistrationEnabled?: boolean;
   waitlistEnabled?: boolean;
   showSponsorForm?: boolean;
+  showCommunityPulse?: boolean;
   [k: string]: unknown;
 }> {
   try {
@@ -1304,6 +1295,8 @@ export function createApiApp() {
         typeof body.studioCountry === "string" ? body.studioCountry.trim().slice(0, 80) : "";
       const studioCity =
         typeof body.studioCity === "string" ? body.studioCity.trim().slice(0, 80) : "";
+      const rawLogoUrl = typeof body.studioLogoUrl === "string" ? body.studioLogoUrl.trim().slice(0, 500) : "";
+      const studioLogoUrl = /^https:\/\/.+/i.test(rawLogoUrl) ? rawLogoUrl : "";
       if (isBulk && studioName.length < 2) {
         res.status(400).json({ error: "Enter your studio or firm name for bulk checkout." });
         return;
@@ -1390,6 +1383,7 @@ export function createApiApp() {
                 studioName: isBulk ? studioName : undefined,
                 studioCountry: isBulk ? studioCountry : undefined,
                 studioCity: isBulk ? studioCity : undefined,
+                studioLogoUrl: isBulk && studioLogoUrl ? studioLogoUrl : undefined,
                 isUpgrade: !isBulk && tier === "pro" && alreadyPaidNgn > 0,
               },
             }),
@@ -1487,6 +1481,7 @@ export function createApiApp() {
                 studioName?: string;
                 studioCountry?: string;
                 studioCity?: string;
+                studioLogoUrl?: string;
               };
             };
           };
@@ -1534,6 +1529,8 @@ export function createApiApp() {
           }
           const feeKobo =
             typeof tx.fees === "number" ? tx.fees : estimatePaystackFeeKobo(paidNgn);
+          const rawMetaLogo = typeof tx.metadata?.studioLogoUrl === "string" ? tx.metadata.studioLogoUrl.trim() : "";
+          const safeMetaLogo = /^https:\/\/.+/i.test(rawMetaLogo) ? rawMetaLogo.slice(0, 500) : undefined;
           res.json({
             verified: true,
             mode: "paystack",
@@ -1545,6 +1542,7 @@ export function createApiApp() {
             studioName: tx.metadata?.studioName || undefined,
             studioCountry: tx.metadata?.studioCountry || undefined,
             studioCity: tx.metadata?.studioCity || undefined,
+            studioLogoUrl: safeMetaLogo,
             feeKobo,
             channel: tx.channel || "card",
             paidAt: tx.paid_at || new Date().toISOString(),
@@ -2160,6 +2158,7 @@ export function createApiApp() {
         "freeRegistrationEnabled",
         "waitlistEnabled",
         "showSponsorForm",
+        "showCommunityPulse",
       ];
       if (!allowedFlags.includes(flag)) {
         res.status(400).json({ error: "Invalid kill switch key." });
@@ -2181,7 +2180,7 @@ export function createApiApp() {
       const isAlertState =
         flag === "maintenance"
           ? value === true
-          : flag === "freeSummitMode"
+          : flag === "freeSummitMode" || flag === "showCommunityPulse"
             ? false
             : flag !== "maintenanceKeepAccess" && value === false;
       if (isAlertState && reason.length < 10) {
@@ -4359,6 +4358,56 @@ ${bankBlock}
     res.json({ ok: true, submittedAt });
   });
 
+  function buildPublicPartnersWrite(sponsorsList: Record<string, unknown>[]): FsCommitWrite {
+    const items = sponsorsList
+      .filter((sp) => Boolean(sp.showPublic) && String(sp.stage || "") !== "declined")
+      .map((sp) => {
+        const rawId = String(sp.id || "")
+          .trim()
+          .replace(/[^a-zA-Z0-9_.\-]/g, "_")
+          .slice(0, 128);
+        const rawName = String(sp.publicName || sp.company || "")
+          .replace(/@/g, "")
+          .trim()
+          .slice(0, 140);
+        const rawLogo = String(sp.publicLogoUrl || "").trim();
+        const safeLogo = /^https:\/\/.+/i.test(rawLogo) ? rawLogo.slice(0, 500) : "";
+        const sessionN = String(sp.sessionN || "").trim().slice(0, 16);
+        const tagline = String(sp.publicTagline || "")
+          .replace(/@/g, "")
+          .trim()
+          .slice(0, 160);
+        return {
+          id: rawId || "partner",
+          name: rawName,
+          logoUrl: safeLogo,
+          sessionN,
+          tagline,
+        };
+      })
+      .filter((item) => Boolean(item.name))
+      .slice(0, 40);
+
+    return {
+      docPath: "publicStats/partners",
+      data: { partners: items },
+      serverTimeFields: ["updatedAt"],
+    };
+  }
+
+  async function syncPublicPartnersServer(
+    token: string,
+    overrides?: Record<string, Record<string, unknown>>,
+  ) {
+    const list = await fsListCollection("sponsors", token, 200);
+    const merged = overrides
+      ? list.map((sp) =>
+          sp.id && overrides[String(sp.id)] ? { ...sp, ...overrides[String(sp.id)] } : sp,
+        )
+      : list;
+    await fsCommitWrites([buildPublicPartnersWrite(merged)], token);
+  }
+
   // --- SPONSORS ROUTES (Screen 6) ---
   app.get(
     "/api/admin/sponsors",
@@ -4371,6 +4420,9 @@ ${bankBlock}
         fsListCollection("sponsors", token, 200),
         canSeeFinance ? fsListCollection("sponsorFinance", token, 200) : Promise.resolve([]),
       ]);
+      if (token) {
+        void fsCommitWrites([buildPublicPartnersWrite(sponsors)], token);
+      }
       const financeMap: Record<string, Record<string, unknown>> = {};
       if (canSeeFinance) {
         financeDocs.forEach((f) => {
@@ -4610,6 +4662,7 @@ ${bankBlock}
         res.status(500).json({ error: r.error || "Stage move failed." });
         return;
       }
+      await syncPublicPartnersServer(token, { [sponsorId]: { ...nextDoc, id: sponsorId } });
       const presenterWarn = isSalesPresenterTitle(String(existing.presenterRole || ""))
         ? "Presenter role looks sales-oriented; practitioner/solutions engineer recommended."
         : undefined;
@@ -4797,6 +4850,7 @@ ${bankBlock}
         res.status(500).json({ error: r.error || "Cancellation failed." });
         return;
       }
+      await syncPublicPartnersServer(token, { [sponsorId]: { ...nextSp, id: sponsorId } });
       res.json({ ok: true, daysUntilSummit, refundableNgn });
     },
   );
@@ -4933,6 +4987,7 @@ ${bankBlock}
         res.status(500).json({ error: r.error || "Asset review save failed." });
         return;
       }
+      await syncPublicPartnersServer(token, { [sponsorId]: { ...nextSp, id: sponsorId } });
       if (decision === "approved") pendingSponsorUploads.delete(sponsorId);
       res.json({ ok: true, decision });
     },
@@ -10519,7 +10574,6 @@ h1{font-size:32px;margin:12px 0}.meta{font-family:monospace;font-size:13px;color
           "referrals",
           "referralCodes",
           "nextEdition",
-          "publicStats",
         );
       }
       if (scopes.inquiriesAndPartners) {
@@ -10575,6 +10629,15 @@ h1{font-size:32px;margin:12px 0}.meta{font-family:monospace;font-size:13px;color
             const colMsg = colErr instanceof Error ? colErr.message : String(colErr);
             errors.push(`${col}: ${colMsg}`);
           }
+        }
+
+        if (scopes.attendeesAndPayments) {
+          const commDel = await fsDeleteDoc("publicStats/community", token);
+          if (commDel.ok) deletedByCollection.publicStats = (deletedByCollection.publicStats || 0) + 1;
+        }
+        if (scopes.sponsors) {
+          const partnerDel = await fsDeleteDoc("publicStats/partners", token);
+          if (partnerDel.ok) deletedByCollection.publicStats = (deletedByCollection.publicStats || 0) + 1;
         }
 
         if (errors.length > 0) {

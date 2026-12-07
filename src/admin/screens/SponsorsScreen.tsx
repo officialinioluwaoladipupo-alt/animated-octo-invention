@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { naira } from "../../config";
+import { resolveImageAssetUrl } from "../../lib/media";
 import { useSummit } from "../../store";
 import { can } from "../rbac";
 import { useAdminConsole } from "../store";
@@ -1076,7 +1077,7 @@ export function SponsorsScreen({
 
             <div className="border border-black/15 p-3 space-y-2">
               <p className="font-space-mono text-[12px] font-bold uppercase text-black">
-                Public Partner Mirror & Badge
+                Public Partner Mirror, Logo &amp; Marquee
               </p>
               <label className="flex items-center gap-2 font-switzer text-[13px]">
                 <input
@@ -1085,7 +1086,7 @@ export function SponsorsScreen({
                   onChange={(e) => setEditing({ ...editing, showPublic: e.target.checked })}
                   className="size-4 accent-[#6408cd]"
                 />
-                Publish partner badge on Programme session card
+                Publish partner name &amp; logo on Homepage Marquee &amp; Programme
               </label>
               <input
                 type="text"
@@ -1098,9 +1099,22 @@ export function SponsorsScreen({
                 type="url"
                 value={editing.publicLogoUrl || ""}
                 onChange={(e) => setEditing({ ...editing, publicLogoUrl: e.target.value })}
-                placeholder="Public SVG/PNG logo URL"
+                placeholder="HTTPS SVG/PNG or public Google Drive file link (shows in homepage marquee)"
                 className={ADMIN_INPUT}
               />
+              {resolveImageAssetUrl(editing.publicLogoUrl) ? (
+                <div className="flex items-center gap-3 border border-black/15 bg-[#f6f6f6] px-3 py-2">
+                  <img
+                    src={resolveImageAssetUrl(editing.publicLogoUrl)}
+                    alt={editing.publicName || editing.company}
+                    referrerPolicy="no-referrer"
+                    className="h-8 max-w-[120px] object-contain"
+                  />
+                  <span className="font-space-mono text-[11px] uppercase text-black/70">
+                    Marquee Logo Preview
+                  </span>
+                </div>
+              ) : null}
               <input
                 type="text"
                 value={editing.publicTagline || ""}

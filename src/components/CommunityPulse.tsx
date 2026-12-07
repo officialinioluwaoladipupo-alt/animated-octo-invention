@@ -4,8 +4,10 @@ import { useSummit } from "../store";
 import { Button, Display, SectionLabel } from "./ui";
 
 export function CommunityPulse() {
-  const { communityStats, studios, attendee, phase, configFlags, topicsReleased } = useSummit();
+  const { communityStats, studios, attendee, phase, configFlags } = useSummit();
   const { open } = useFlow();
+
+  if (!configFlags.showCommunityPulse) return null;
 
   const approvedStudios = studios.filter((s) => s.approved);
   const countryEntries = Object.entries(communityStats.countryCounts || {})
@@ -38,10 +40,6 @@ export function CommunityPulse() {
       open({ kind: "waitlist" });
       return;
     }
-    if (configFlags.freeSummitMode) {
-      open({ kind: "free" });
-      return;
-    }
     open({ kind: "free" });
   }
 
@@ -53,9 +51,7 @@ export function CommunityPulse() {
     >
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <SectionLabel>
-            {topicsReleased ? "01B // LIVE CONTINENTAL PULSE" : "01 // LIVE CONTINENTAL PULSE"}
-          </SectionLabel>
+          <SectionLabel>CONTINENTAL PULSE // LIVE FOOTPRINT</SectionLabel>
           <Display className="mt-4">Who is in the room so far.</Display>
         </div>
         <p className="max-w-[44ch] font-switzer text-[16px] leading-[1.4] text-black/75">
