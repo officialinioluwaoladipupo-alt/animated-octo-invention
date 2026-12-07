@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { LIMITS } from "../config";
 import { useFlow } from "../flow";
 import { useSummit } from "../store";
+import { downloadReferralBonusPackHtml } from "./ShareCardGenerator";
 import { Button, Display, SectionLabel } from "./ui";
 
 function safeUrl(url?: string): string | null {
@@ -173,6 +174,22 @@ export function VaultSection() {
       proOnly: true,
       url: isPro ? safeUrl(store.vaultPro?.directoryUrl) : null,
     },
+    ...(store.attendee.referralUnlocked
+      ? [
+          {
+            item: "Ambassador Bonus Starter Kit (3/3)",
+            detail: "Practice Tech Audit, Low-Bandwidth BIM Protocol & AI Spec Prompts",
+            onAction: () => {
+              downloadReferralBonusPackHtml(
+                store.attendee.displayName || store.user?.displayName || "",
+                store.summitYear,
+              );
+              store.toast("Ambassador Bonus Kit downloaded.", "success");
+            },
+            actionLabel: "Download Kit",
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -243,35 +260,66 @@ export function VaultSection() {
           </table>
         </div>
       ) : (
-        <div className="mt-8 border border-[#383838] bg-white p-6">
-          <p className="font-jost text-[26px] leading-snug text-black">
-            {freeMode
-              ? `Unlock the full ${store.summitYear} Vault free.`
-              : `Unlock the full ${store.summitYear} Vault.`}
-          </p>
-          <p className="mt-2 max-w-[56ch] font-switzer text-[16px] leading-[1.45] text-black/80">
-            Get instant access to all {mainSessionsCount} session replays, the Tear-Down slide pack, the
-            post-summit workshop, downloadable templates and your certificate of attendance.
-          </p>
-          <div className="mt-5 flex flex-wrap gap-3">
-            {freeMode ? (
-              <Button type="button" onClick={() => open({ kind: "free" })}>
-                Unlock vault free — ₦0
+        <div className="mt-8 space-y-4">
+          {store.attendee.referralUnlocked ? (
+            <div className="flex flex-col gap-3 border border-[#121212] bg-[#e2ff51] p-5 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <p className="font-space-mono text-[12px] font-bold uppercase text-black">
+                  3/3 Ambassador Bonus Unlocked
+                </p>
+                <p className="mt-1 font-jost text-[22px] text-black">
+                  Pan-African AEC Tech Stack &amp; BIM Readiness Starter Kit
+                </p>
+              </div>
+              <Button
+                type="button"
+                onClick={() => {
+                  downloadReferralBonusPackHtml(
+                    store.attendee.displayName || store.user?.displayName || "",
+                    store.summitYear,
+                  );
+                  store.toast("Ambassador Bonus Kit downloaded.", "success");
+                }}
+              >
+                Download Bonus Kit →
               </Button>
-            ) : (
-              <>
-                <Button type="button" onClick={() => open({ kind: "checkout", tier: "standard" })}>
-                  Unlock replays — Standard ({store.priceFor("standard")?.amount ? `₦${store.priceFor("standard")!.amount.toLocaleString("en-NG")}` : "₦3,500"})
+            </div>
+          ) : null}
+
+          <div className="border border-[#383838] bg-white p-6">
+            <p className="font-jost text-[26px] leading-snug text-black">
+              {freeMode
+                ? `Unlock the full ${store.summitYear} Vault free.`
+                : `Unlock the full ${store.summitYear} Vault.`}
+            </p>
+            <p className="mt-2 max-w-[56ch] font-switzer text-[16px] leading-[1.45] text-black/80">
+              Get instant access to all {mainSessionsCount} session replays, the Tear-Down slide
+              pack, the post-summit workshop, downloadable templates and your certificate of
+              attendance.
+            </p>
+            <div className="mt-5 flex flex-wrap gap-3">
+              {freeMode ? (
+                <Button type="button" onClick={() => open({ kind: "free" })}>
+                  Unlock vault free — ₦0
                 </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => open({ kind: "checkout", tier: "pro" })}
-                >
-                  Get Pro — {store.priceFor("pro")?.amount ? `₦${store.priceFor("pro")!.amount.toLocaleString("en-NG")}` : "₦10,000"}
-                </Button>
-              </>
-            )}
+              ) : (
+                <>
+                  <Button type="button" onClick={() => open({ kind: "checkout", tier: "standard" })}>
+                    Unlock replays — Standard ({store.priceFor("standard")?.amount ? `₦${store.priceFor("standard")!.amount.toLocaleString("en-NG")}` : "₦3,500"})
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => open({ kind: "checkout", tier: "pro" })}
+                  >
+                    Get Pro —{" "}
+                    {store.priceFor("pro")
+                      ? `₦${(store.priceFor("pro")!.referralDiscountApplied ? store.priceFor("pro")!.referralDiscountedAmount : store.priceFor("pro")!.amount).toLocaleString("en-NG")}`
+                      : "₦10,000"}
+                  </Button>
+                </>
+              )}
+            </div>
           </div>
         </div>
       )}

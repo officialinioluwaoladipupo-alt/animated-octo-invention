@@ -197,11 +197,23 @@ export function Passes() {
                     <>
                       <div className="flex flex-wrap items-baseline gap-3">
                         <span className="font-jost text-[40px] leading-none tracking-[-1.2px]">
-                          {naira(isUpgradeToPro ? price.upgradeDelta : price.amount)}
+                          {naira(
+                            isUpgradeToPro
+                              ? price.referralDiscountApplied
+                                ? price.referralDiscountedDelta
+                                : price.upgradeDelta
+                              : price.referralDiscountApplied
+                                ? price.referralDiscountedAmount
+                                : price.amount,
+                          )}
                         </span>
                         {isUpgradeToPro ? (
                           <span className="font-space-mono text-[12px] uppercase text-[#6408cd]">
-                            Upgrade difference
+                            {price.referralDiscountApplied ? "25% Ambassador discount" : "Upgrade difference"}
+                          </span>
+                        ) : price.referralDiscountApplied ? (
+                          <span className="font-space-mono text-[13px] text-black/55 line-through">
+                            {naira(price.amount)}
                           </span>
                         ) : price.earlyBird ? (
                           <span className="font-space-mono text-[13px] text-black/55 line-through">
@@ -210,11 +222,13 @@ export function Passes() {
                         ) : null}
                       </div>
                       <p className="mt-1.5 font-space-mono text-[12px] uppercase tracking-[-0.18px] text-[#6408cd]">
-                        {phase === "after"
-                          ? "Full replay & vault access"
-                          : price.earlyBird
-                            ? `Early bird · ${nat(seatsLeft)} of ${seatsCap} left`
-                            : "Regular price"}
+                        {price.referralDiscountApplied
+                          ? "3/3 Ambassador 25% reward applied"
+                          : phase === "after"
+                            ? "Full replay & vault access"
+                            : price.earlyBird
+                              ? `Early bird · ${nat(seatsLeft)} of ${seatsCap} left`
+                              : "Regular price"}
                       </p>
                     </>
                   ) : null}
@@ -252,7 +266,15 @@ export function Passes() {
                   isUpgrade={isUpgradeToPro}
                   priceLabel={
                     price
-                      ? naira(isUpgradeToPro ? price.upgradeDelta : price.amount)
+                      ? naira(
+                          isUpgradeToPro
+                            ? price.referralDiscountApplied
+                              ? price.referralDiscountedDelta
+                              : price.upgradeDelta
+                            : price.referralDiscountApplied
+                              ? price.referralDiscountedAmount
+                              : price.amount,
+                        )
                       : naira(standardFrom)
                   }
                   onWaitlist={() => run({ label: "", kind: "waitlist" })}
@@ -292,24 +314,37 @@ export function Passes() {
         </div>
       </div>
 
-      <div className="mt-12 flex flex-col gap-5 bg-[#121212] px-5 py-6 text-white sm:flex-row sm:items-center sm:justify-between lg:px-8">
+      <div className="mt-12 flex flex-col gap-5 bg-[#121212] px-5 py-6 text-white lg:flex-row lg:items-center lg:justify-between lg:px-8">
         <div>
           <p className="font-space-mono text-[12px] uppercase tracking-[-0.2px] text-[#e2ff51]">
-            Studios
+            Studios · 3 to 10 Team Passes
           </p>
           <p className="mt-2 max-w-[58ch] font-switzer text-[16px] leading-[1.4] tracking-[-0.28px] text-white/90 lg:text-[18px]">
-            Register 3 or more passes from your studio to appear on the Participating Studios wall
-            with a live shoutout.
+            {phase !== "waitlist" && configFlags.paymentsEnabled
+              ? "Buy 3–10 Standard or Pro passes in one checkout and publish your practice automatically on the Participating Studios Wall."
+              : "Register 3 or more passes from your studio to appear on the Participating Studios wall with a live shoutout."}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => open({ kind: "inquiry", inquiryKind: "studio" })}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-2 border border-white/50 px-4 py-3 font-space-grotesk text-[15px] font-bold tracking-[-0.2px] text-white transition-colors hover:bg-white hover:text-black"
-        >
-          Register a studio
-          <ArrowUpRight className="size-4" />
-        </button>
+        <div className="flex flex-wrap items-center gap-3">
+          {phase !== "waitlist" && configFlags.paymentsEnabled ? (
+            <button
+              type="button"
+              onClick={() => open({ kind: "studio_checkout" })}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-2 bg-[#e2ff51] px-4 py-3 font-space-grotesk text-[15px] font-bold tracking-[-0.2px] text-black transition-colors hover:bg-white"
+            >
+              Buy 3–10 studio passes
+              <ArrowUpRight className="size-4" />
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => open({ kind: "inquiry", inquiryKind: "studio" })}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-2 border border-white/50 px-4 py-3 font-space-grotesk text-[15px] font-bold tracking-[-0.2px] text-white transition-colors hover:bg-white hover:text-black"
+          >
+            {phase !== "waitlist" && configFlags.paymentsEnabled ? "Custom 11+ / invoice" : "Register a studio"}
+            <ArrowUpRight className="size-4" />
+          </button>
+        </div>
       </div>
 
       {approvedStudios.length > 0 ? (

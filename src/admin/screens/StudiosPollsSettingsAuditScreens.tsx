@@ -291,6 +291,15 @@ export function StudiosLeadsScreen({
             kicker="Live Site Display & Moderator Shoutouts"
             right={
               <div className="flex flex-wrap gap-2">
+                {canEdit ? (
+                  <button
+                    type="button"
+                    onClick={() => void admin.rebuildCommunityStatsServer()}
+                    className={ADMIN_BTN_OUTLINE}
+                  >
+                    Sync Public Pulse
+                  </button>
+                ) : null}
                 <button type="button" onClick={exportShoutoutCsv} className={ADMIN_BTN_OUTLINE}>
                   Shoutout List CSV
                 </button>

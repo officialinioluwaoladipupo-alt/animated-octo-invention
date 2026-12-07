@@ -95,9 +95,12 @@ service cloud.firestore {
         : 7500;
     }
 
-    function meetsTierMinAmount(status, amount) {
+    function meetsTierMinAmount(status, amount, data) {
       return (status == 'paid_standard' && amount >= minStandardPrice() && amount >= 100)
-        || (status == 'paid_pro' && amount >= minProPrice() && amount >= 100);
+        || (status == 'paid_pro' && amount >= 100 && (
+          amount >= minProPrice() ||
+          (('referralDiscountApplied' in data) && data.referralDiscountApplied == true && amount >= (minProPrice() * 3) / 4)
+        ));
     }
 
     function isFreeSummitMode() {
@@ -358,7 +361,8 @@ service cloud.firestore {
       return data.keys().hasAll(['name', 'city', 'country', 'seatCount', 'approved', 'updatedAt'])
       && data.keys().hasOnly([
         'name', 'canonicalKey', 'city', 'country', 'seatCount', 'approved',
-        'status', 'rejectionReason', 'logoUrl', 'wallOrder', 'variantNames', 'fraudWarnings', 'updatedAt'
+        'status', 'rejectionReason', 'logoUrl', 'wallOrder', 'variantNames', 'fraudWarnings',
+        'buyerUid', 'orderReference', 'updatedAt'
       ])
       && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
       && (!('canonicalKey' in data) || (data.canonicalKey is string && data.canonicalKey.size() <= 120))
@@ -373,6 +377,8 @@ service cloud.firestore {
       && (!('wallOrder' in data) || (data.wallOrder is int && data.wallOrder >= 0 && data.wallOrder <= 1000))
       && (!('variantNames' in data) || (data.variantNames is list && data.variantNames.size() <= 20))
       && (!('fraudWarnings' in data) || (data.fraudWarnings is list && data.fraudWarnings.size() <= 10))
+      && (!('buyerUid' in data) || isValidId(data.buyerUid))
+      && (!('orderReference' in data) || (data.orderReference is string && data.orderReference.size() <= 128))
       && data.updatedAt == request.time;
     }
 
@@ -383,8 +389,8 @@ service cloud.firestore {
         'referralCode', 'referredByCode', 'refundStatus', 'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'uid', 'email', 'displayName', 'discipline', 'organization', 'city',
-        'status', 'isWaitlisted', 'amountPaidNgn', 'paymentReference',
+        'uid', 'email', 'displayName', 'discipline', 'organization', 'city', 'localCity',
+        'referralDiscountApplied', 'status', 'isWaitlisted', 'amountPaidNgn', 'paymentReference',
         'referralCode', 'referredByCode', 'refundStatus',
         'updatesOptIn', 'partnerShareOptIn',
         'compType', 'compTier', 'compLinkedId', 'compLinkedLabel', 'compReason',
@@ -399,9 +405,11 @@ service cloud.firestore {
       && data.discipline is string && data.discipline.size() <= 80
       && data.organization is string && data.organization.size() <= 120
       && data.city is string && data.city.size() <= 80
+      && (!('localCity' in data) || (data.localCity is string && data.localCity.size() <= 80))
+      && (!('referralDiscountApplied' in data) || data.referralDiscountApplied is bool)
       && data.status in ['waitlisted', 'free_live', 'paid_standard', 'paid_pro']
       && data.isWaitlisted is bool
-      && data.amountPaidNgn is int && data.amountPaidNgn >= 0 && data.amountPaidNgn <= 1000000
+      && data.amountPaidNgn is int && data.amountPaidNgn >= 0 && data.amountPaidNgn <= 2500000
       && data.paymentReference is string && data.paymentReference.size() <= 128
       && data.referralCode is string && data.referralCode.size() >= 4 && data.referralCode.size() <= 16 && data.referralCode.matches('^[A-Z0-9]+$')
       && data.referredByCode is string && data.referredByCode.size() <= 16
@@ -432,8 +440,9 @@ service cloud.firestore {
         'reference', 'uid', 'email', 'tier', 'priceType', 'amountNgn', 'status', 'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'reference', 'uid', 'email', 'tier', 'priceType', 'amountNgn', 'status',
-        'reviewReason', 'refundReference', 'refundAmountNgn', 'goodwillRefund',
+        'reference', 'uid', 'email', 'tier', 'priceType', 'amountNgn',
+        'seatCount', 'studioName', 'studioCountry', 'studioCity', 'referralDiscountApplied',
+        'status', 'reviewReason', 'refundReference', 'refundAmountNgn', 'goodwillRefund',
         'confirmationSource', 'channel', 'paidAt', 'webhookSignatureValid',
         'disputeStatus', 'events', 'adminNote', 'paystackRaw',
         'feeKobo', 'holdExpiresAt', 'smokeTest', 'mode', 'version',
@@ -443,12 +452,17 @@ service cloud.firestore {
       && isValidId(data.uid)
       && isValidEmail(data.email)
       && data.tier in ['standard', 'pro']
-      && data.priceType in ['early', 'regular', 'upgrade', 'comp']
-      && data.amountNgn is int && data.amountNgn >= 0 && data.amountNgn <= 1000000
+      && data.priceType in ['early', 'regular', 'upgrade', 'comp', 'bulk']
+      && data.amountNgn is int && data.amountNgn >= 0 && data.amountNgn <= 2500000
+      && (!('seatCount' in data) || (data.seatCount is int && data.seatCount >= 1 && data.seatCount <= 50))
+      && (!('studioName' in data) || (data.studioName is string && data.studioName.size() <= 140))
+      && (!('studioCountry' in data) || (data.studioCountry is string && data.studioCountry.size() <= 80))
+      && (!('studioCity' in data) || (data.studioCity is string && data.studioCity.size() <= 80))
+      && (!('referralDiscountApplied' in data) || data.referralDiscountApplied is bool)
       && data.status in ['pending', 'paid', 'verified', 'needs_review', 'abandoned', 'refunded']
       && (!('reviewReason' in data) || (data.reviewReason is string && data.reviewReason.size() <= 300))
       && (!('refundReference' in data) || (data.refundReference is string && data.refundReference.size() <= 128))
-      && (!('refundAmountNgn' in data) || (data.refundAmountNgn is int && data.refundAmountNgn >= 0 && data.refundAmountNgn <= 1000000))
+      && (!('refundAmountNgn' in data) || (data.refundAmountNgn is int && data.refundAmountNgn >= 0 && data.refundAmountNgn <= 2500000))
       && (!('goodwillRefund' in data) || data.goodwillRefund is bool)
       && (!('confirmationSource' in data) || data.confirmationSource in ['webhook', 'return_page', 'reconciliation', 'manual'])
       && (!('channel' in data) || (data.channel is string && data.channel.size() <= 40))
@@ -958,6 +972,25 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
+    function isValidPublicCommunityStats(data) {
+      return data.keys().hasAll(['totalRegistrations', 'countryCounts', 'cityCounts', 'leaderboard', 'updatedAt'])
+      && data.keys().hasOnly(['totalRegistrations', 'countryCounts', 'cityCounts', 'leaderboard', 'updatedAt'])
+      && data.totalRegistrations is int && data.totalRegistrations >= 0 && data.totalRegistrations <= 1000000
+      && data.countryCounts is map && data.countryCounts.size() <= 80
+      && data.cityCounts is map && data.cityCounts.size() <= 150
+      && data.leaderboard is list && data.leaderboard.size() <= 15
+      && (
+        data.leaderboard.size() == 0 ||
+        (
+          data.leaderboard[0] is map
+          && data.leaderboard[0].keys().hasOnly(['code', 'alias', 'discipline', 'country', 'referralCount'])
+          && data.leaderboard[0].alias is string && data.leaderboard[0].alias.size() <= 40
+          && !data.leaderboard[0].alias.matches('.*@.*')
+        )
+      )
+      && data.updatedAt == request.time;
+    }
+
     // --- Collection Rules ---
 
     match /test/connection {
@@ -992,17 +1025,21 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly(['standardEbRemaining', 'updatedAt'])
               && existing().phase == 'open'
               && existing().standardEbRemaining > 0
-              && incoming().standardEbRemaining == existing().standardEbRemaining - 1
-              && regStatusFor(request.auth.uid) in ['unregistered', 'waitlisted', 'free_live']
-              && getAfter(/databases/$(database)/documents/registrations/$(request.auth.uid)).data.status == 'paid_standard'
+              && incoming().standardEbRemaining >= 0
+              && existing().standardEbRemaining - incoming().standardEbRemaining >= 1
+              && existing().standardEbRemaining - incoming().standardEbRemaining <= 10
+              && regStatusFor(request.auth.uid) in ['unregistered', 'waitlisted', 'free_live', 'paid_standard', 'paid_pro']
+              && getAfter(/databases/$(database)/documents/registrations/$(request.auth.uid)).data.status in ['paid_standard', 'paid_pro']
               && getAfter(/databases/$(database)/documents/registrations/$(request.auth.uid)).data.isWaitlisted == true
             ) ||
             (
               incoming().diff(existing()).affectedKeys().hasOnly(['proEbRemaining', 'updatedAt'])
               && existing().phase == 'open'
               && existing().proEbRemaining > 0
-              && incoming().proEbRemaining == existing().proEbRemaining - 1
-              && regStatusFor(request.auth.uid) in ['unregistered', 'waitlisted', 'free_live', 'paid_standard']
+              && incoming().proEbRemaining >= 0
+              && existing().proEbRemaining - incoming().proEbRemaining >= 1
+              && existing().proEbRemaining - incoming().proEbRemaining <= 10
+              && regStatusFor(request.auth.uid) in ['unregistered', 'waitlisted', 'free_live', 'paid_standard', 'paid_pro']
               && getAfter(/databases/$(database)/documents/registrations/$(request.auth.uid)).data.status == 'paid_pro'
               && getAfter(/databases/$(database)/documents/registrations/$(request.auth.uid)).data.isWaitlisted == true
             )
@@ -1072,7 +1109,22 @@ service cloud.firestore {
     match /studios/{studioId} {
       allow get: if isValidId(studioId) && (existing().approved == true || isRole(['owner', 'ops', 'editor']));
       allow list: if resource.data.approved == true || isRole(['owner', 'ops', 'editor']);
-      allow create, update: if isValidId(studioId) && isRole(['owner', 'ops']) && isValidStudio(incoming());
+      allow create: if isValidId(studioId) && isValidStudio(incoming()) && (
+        isRole(['owner', 'ops']) ||
+        (
+          isEmailVerified()
+          && incoming().buyerUid == request.auth.uid
+          && incoming().approved == true
+          && incoming().status == 'approved'
+          && incoming().seatCount >= 3
+          && incoming().seatCount <= 10
+          && existsAfter(/databases/$(database)/documents/orders/$(studioId))
+          && getAfter(/databases/$(database)/documents/orders/$(studioId)).data.priceType == 'bulk'
+          && getAfter(/databases/$(database)/documents/orders/$(studioId)).data.uid == request.auth.uid
+          && getAfter(/databases/$(database)/documents/orders/$(studioId)).data.seatCount == incoming().seatCount
+        )
+      );
+      allow update: if isValidId(studioId) && isRole(['owner', 'ops']) && isValidStudio(incoming());
       allow delete: if isValidId(studioId) && isRole(['owner', 'ops']);
     }
 
@@ -1115,7 +1167,7 @@ service cloud.firestore {
               (incoming().status == 'free_live' && incoming().amountPaidNgn == 0) ||
               (
                 incoming().status in ['paid_standard', 'paid_pro']
-                && meetsTierMinAmount(incoming().status, incoming().amountPaidNgn)
+                && meetsTierMinAmount(incoming().status, incoming().amountPaidNgn, incoming())
                 && incoming().paymentReference.size() >= 6
               )
             )
@@ -1132,7 +1184,7 @@ service cloud.firestore {
           (
             isRole(['ops'])
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'email', 'emailAliases', 'displayName', 'discipline', 'organization', 'city',
+              'email', 'emailAliases', 'displayName', 'discipline', 'organization', 'city', 'localCity',
               'status', 'isWaitlisted', 'compType', 'compTier', 'compLinkedId', 'compLinkedLabel', 'compReason',
               'updatesOptIn', 'partnerShareOptIn', 'marketingConsentAt', 'partnerConsentAt',
               'otpFailedCount', 'otpLockedUntil', 'timeline', 'adminNote', 'version', 'updatedAt'
@@ -1156,23 +1208,23 @@ service cloud.firestore {
             && incoming().referralCode == existing().referralCode
             && incoming().referredByCode == existing().referredByCode
             && (
-              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'discipline', 'organization', 'city', 'updatesOptIn', 'partnerShareOptIn', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'discipline', 'organization', 'city', 'localCity', 'updatesOptIn', 'partnerShareOptIn', 'updatedAt']) ||
               (
                 existing().status == 'waitlisted'
                 && incoming().status == 'free_live'
-                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'displayName', 'discipline', 'organization', 'city', 'updatesOptIn', 'partnerShareOptIn', 'updatedAt'])
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'displayName', 'discipline', 'organization', 'city', 'localCity', 'updatesOptIn', 'partnerShareOptIn', 'updatedAt'])
               ) ||
               (
                 incoming().status in ['paid_standard', 'paid_pro']
                 && !(existing().status == 'paid_pro' && incoming().status == 'paid_standard')
-                && meetsTierMinAmount(incoming().status, incoming().amountPaidNgn)
+                && meetsTierMinAmount(incoming().status, incoming().amountPaidNgn, incoming())
                 && incoming().amountPaidNgn >= existing().amountPaidNgn
                 && incoming().paymentReference.size() >= 6
                 && incoming().isWaitlisted == true
                 && incoming().diff(existing()).affectedKeys().hasOnly([
                   'status', 'isWaitlisted', 'amountPaidNgn', 'paymentReference',
-                  'displayName', 'discipline', 'organization', 'city',
-                  'updatesOptIn', 'partnerShareOptIn', 'updatedAt'
+                  'displayName', 'discipline', 'organization', 'city', 'localCity',
+                  'referralDiscountApplied', 'updatesOptIn', 'partnerShareOptIn', 'updatedAt'
                 ])
               ) ||
               (
@@ -1408,6 +1460,26 @@ service cloud.firestore {
       allow create: if isValidId(docId)
         && isValidNextEdition(incoming())
         && incoming().createdAt == request.time;
+      allow delete: if isValidId(docId) && isRole(['owner']);
+    }
+
+    match /publicStats/{docId} {
+      allow get: if isValidId(docId) && docId == 'community';
+      allow create: if isValidId(docId)
+        && docId == 'community'
+        && isEmailVerified()
+        && isValidPublicCommunityStats(incoming());
+      allow update: if isValidId(docId)
+        && docId == 'community'
+        && isEmailVerified()
+        && isValidPublicCommunityStats(incoming())
+        && (
+          isRole(['owner', 'ops']) ||
+          (
+            incoming().totalRegistrations >= existing().totalRegistrations &&
+            incoming().totalRegistrations <= existing().totalRegistrations + 10
+          )
+        );
       allow delete: if isValidId(docId) && isRole(['owner']);
     }
   }

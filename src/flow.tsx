@@ -13,6 +13,7 @@ export type DialogState =
   | { kind: "waitlist" }
   | { kind: "free" }
   | { kind: "checkout"; tier: PaidTier }
+  | { kind: "studio_checkout" }
   | { kind: "lookup" }
   | { kind: "inquiry"; inquiryKind: InquiryKind }
   | { kind: "session"; sessionId: string }

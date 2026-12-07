@@ -637,6 +637,7 @@ export interface AdminConsoleContextValue {
     rejectionReason: string;
   }) => Promise<boolean>;
   reorderStudiosServer: (orderedIds: string[]) => Promise<boolean>;
+  rebuildCommunityStatsServer: () => Promise<boolean>;
   approveCountryLeadServer: (payload: {
     inquiryId?: string;
     uid?: string;
@@ -3774,6 +3775,22 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
     [adminFetch, store],
   );
 
+  const rebuildCommunityStatsServer = useCallback(async () => {
+    const { ok, data } = await adminFetch<{ ok?: boolean; totalRegistrations?: number }>(
+      "/api/admin/community/rebuild",
+      { method: "POST" },
+    );
+    if (!ok || !data.ok) {
+      store.toast(data.error || "Failed to sync public community stats.", "error");
+      return false;
+    }
+    store.toast(
+      `Public pulse synced (${data.totalRegistrations ?? 0} registrations).`,
+      "success",
+    );
+    return true;
+  }, [adminFetch, store]);
+
   const approveCountryLeadServer = useCallback(
     async (payload: {
       inquiryId?: string;
@@ -4320,6 +4337,7 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       approveStudioServer,
       rejectStudioServer,
       reorderStudiosServer,
+      rebuildCommunityStatsServer,
       approveCountryLeadServer,
       updateCountryLeadServer,
       issueLeadCertificateServer,
@@ -4431,6 +4449,7 @@ export function AdminConsoleProvider({ children }: { children: ReactNode }) {
       removeAdminUser,
       removeSuppressionServer,
       reorderStudiosServer,
+      rebuildCommunityStatsServer,
       requireRecentAuth,
       reserveSponsorSlotServer,
       resetAttendeeDatabaseServer,

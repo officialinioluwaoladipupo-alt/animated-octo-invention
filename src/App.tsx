@@ -3,6 +3,7 @@ import { AdminConsole } from "./admin/AdminConsole";
 import { PRICES, tierName, type PaidTier } from "./config";
 import { FlowProvider, useFlow } from "./flow";
 import { SummitProvider, useSummit } from "./store";
+import { CommunityPulse } from "./components/CommunityPulse";
 import { Faq } from "./components/Faq";
 import { FlowDialog } from "./components/FlowDialog";
 import { CookieNotice, Footer } from "./components/Footer";
@@ -68,6 +69,8 @@ function PaystackReturnHandler() {
     const rawTier = params.get("tier");
     const tier: PaidTier | null =
       rawTier === "standard" || rawTier === "pro" ? rawTier : null;
+    const rawQty = Number(params.get("qty") || 1);
+    const urlQuantity = Number.isInteger(rawQty) && rawQty >= 3 && rawQty <= 10 ? rawQty : 1;
     if (!ref || !tier) return;
 
     handledRef.current = true;
@@ -81,7 +84,7 @@ function PaystackReturnHandler() {
             "Content-Type": "application/json",
             Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify({ tier, reference: ref }),
+          body: JSON.stringify({ tier, reference: ref, quantity: urlQuantity }),
         });
         const data = (await res.json()) as {
           verified?: boolean;
@@ -89,6 +92,11 @@ function PaystackReturnHandler() {
           reference?: string;
           chargeNgn?: number;
           totalNgn?: number;
+          quantity?: number;
+          referralDiscountApplied?: boolean;
+          studioName?: string;
+          studioCountry?: string;
+          studioCity?: string;
           feeKobo?: number;
           channel?: string;
           paidAt?: string;
@@ -104,44 +112,107 @@ function PaystackReturnHandler() {
           discipline: store.attendee.discipline || "Architect",
           organization: store.attendee.organization || "",
           city: store.attendee.city || "Nigeria",
+          localCity: store.attendee.localCity || "",
           updatesOptIn: store.attendee.updatesOptIn,
           partnerShareOptIn: store.attendee.partnerShareOptIn,
         };
         let earlyBird = data.totalNgn === PRICES[tier].early;
+        let studioMeta: {
+          quantity?: number;
+          studioName?: string;
+          studioCountry?: string;
+          studioCity?: string;
+        } = {};
         try {
           const raw = window.sessionStorage.getItem("ctrlbuild.pendingProfile");
           if (raw) {
             const parsed = JSON.parse(raw) as {
               earlyBird?: boolean;
+              quantity?: number;
+              studioName?: string;
+              studioCountry?: string;
+              studioCity?: string;
               profile?: typeof storedProfile;
             };
-            if (parsed.profile) storedProfile = parsed.profile;
+            if (parsed.profile) {
+              storedProfile = { ...parsed.profile, localCity: parsed.profile.localCity || "" };
+            }
             if (typeof parsed.earlyBird === "boolean") earlyBird = parsed.earlyBird;
+            studioMeta = {
+              quantity: parsed.quantity,
+              studioName: parsed.studioName,
+              studioCountry: parsed.studioCountry,
+              studioCity: parsed.studioCity,
+            };
             window.sessionStorage.removeItem("ctrlbuild.pendingProfile");
           }
         } catch {
           /* ignore */
         }
 
-        const ok = await store.completeVerifiedPurchase({
-          tier,
-          chargeNgn: data.chargeNgn,
-          totalNgn: data.totalNgn,
-          feeKobo: data.feeKobo,
-          orderMode: data.mode === "paystack" ? "live" : "sandbox",
-          channel: data.channel,
-          paidAt: data.paidAt,
-          paymentReference: data.reference,
-          earlyBird,
-          profile: storedProfile,
-        });
-        if (ok) {
-          store.toast(`${tierName(tier)} pass confirmed (${data.reference}).`, "success");
+        const resolvedQty =
+          data.quantity && data.quantity >= 3
+            ? data.quantity
+            : studioMeta.quantity && studioMeta.quantity >= 3
+              ? studioMeta.quantity
+              : urlQuantity;
+
+        if (resolvedQty >= 3) {
+          const studioName =
+            data.studioName ||
+            studioMeta.studioName ||
+            storedProfile.organization ||
+            "Participating Studio";
+          const studioCountry =
+            data.studioCountry || studioMeta.studioCountry || storedProfile.city || "Nigeria";
+          const studioCity =
+            data.studioCity || studioMeta.studioCity || storedProfile.localCity || studioCountry;
+
+          const ok = await store.completeVerifiedBulkPurchase({
+            tier,
+            quantity: resolvedQty,
+            studioName,
+            studioCountry,
+            studioCity,
+            chargeNgn: data.chargeNgn,
+            totalNgn: data.totalNgn,
+            feeKobo: data.feeKobo,
+            orderMode: data.mode === "paystack" ? "live" : "sandbox",
+            channel: data.channel,
+            paidAt: data.paidAt,
+            paymentReference: data.reference,
+            earlyBird,
+            profile: storedProfile,
+          });
+          if (ok) {
+            store.toast(
+              `${studioName} (${resolvedQty} ${tierName(tier)} passes) listed on Participating Studios Wall!`,
+              "success",
+            );
+          }
+        } else {
+          const ok = await store.completeVerifiedPurchase({
+            tier,
+            chargeNgn: data.chargeNgn,
+            totalNgn: data.totalNgn,
+            referralDiscountApplied: Boolean(data.referralDiscountApplied),
+            feeKobo: data.feeKobo,
+            orderMode: data.mode === "paystack" ? "live" : "sandbox",
+            channel: data.channel,
+            paidAt: data.paidAt,
+            paymentReference: data.reference,
+            earlyBird,
+            profile: storedProfile,
+          });
+          if (ok) {
+            store.toast(`${tierName(tier)} pass confirmed (${data.reference}).`, "success");
+          }
         }
       } finally {
         const url = new URL(window.location.href);
         url.searchParams.delete("paystack_ref");
         url.searchParams.delete("tier");
+        url.searchParams.delete("qty");
         url.searchParams.delete("trxref");
         url.searchParams.delete("reference");
         window.history.replaceState({}, "", url.pathname + url.search + url.hash);
@@ -213,6 +284,7 @@ function PublicSite() {
       <div className="flex flex-1 flex-col">
         <main>
           <Hero />
+          <CommunityPulse />
           <Thesis />
           <ProgrammeShowcase />
           <Programme />

@@ -187,6 +187,28 @@ export interface StudioDoc {
   approved: boolean;
 }
 
+export interface LeaderboardEntry {
+  code: string;
+  alias: string;
+  discipline: string;
+  country: string;
+  referralCount: number;
+}
+
+export interface PublicCommunityStats {
+  totalRegistrations: number;
+  countryCounts: Record<string, number>;
+  cityCounts: Record<string, number>;
+  leaderboard: LeaderboardEntry[];
+}
+
+const EMPTY_COMMUNITY_STATS: PublicCommunityStats = {
+  totalRegistrations: 0,
+  countryCounts: {},
+  cityCounts: {},
+  leaderboard: [],
+};
+
 export interface RegistrationDoc {
   uid: string;
   email: string;
@@ -194,6 +216,8 @@ export interface RegistrationDoc {
   discipline: string;
   organization: string;
   city: string;
+  localCity?: string;
+  referralDiscountApplied?: boolean;
   status: Exclude<UserStatus, "unregistered">;
   isWaitlisted: boolean;
   amountPaidNgn: number;
@@ -237,6 +261,7 @@ export interface AttendeeProfileInput {
   discipline: string;
   organization: string;
   city: string;
+  localCity?: string;
   updatesOptIn?: boolean;
   partnerShareOptIn?: boolean;
 }
@@ -349,17 +374,63 @@ function captureUrlRef(): string {
   }
 }
 
+function formatPublicAlias(displayName: string): string {
+  const clean = (displayName || "").replace(/@/g, "").trim();
+  const parts = clean.split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "AEC Builder";
+  if (parts.length === 1) return parts[0].slice(0, 20);
+  return `${parts[0].slice(0, 18)} ${parts[parts.length - 1][0].toUpperCase()}.`;
+}
+
+function makeCanonicalStudioKey(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/\b(ltd|limited|llc|inc|plc|architects|studio|studios|partners|group|ng|africa)\b/gi, "")
+    .replace(/[^a-z0-9]+/g, "")
+    .slice(0, 80) || "studio";
+}
+
+function buildIncrementedStatsPayload(
+  prev: PublicCommunityStats | null,
+  country: string,
+  localCity?: string,
+): Record<string, unknown> {
+  const base: PublicCommunityStats = prev
+    ? {
+        totalRegistrations: Number(prev.totalRegistrations || 0),
+        countryCounts: { ...(prev.countryCounts || {}) },
+        cityCounts: { ...(prev.cityCounts || {}) },
+        leaderboard: Array.isArray(prev.leaderboard) ? prev.leaderboard.slice(0, 15) : [],
+      }
+    : { totalRegistrations: 0, countryCounts: {}, cityCounts: {}, leaderboard: [] };
+
+  const cleanCountry = (country || "Nigeria").trim().slice(0, 80) || "Nigeria";
+  const cleanCity = (localCity || cleanCountry).trim().slice(0, 80) || cleanCountry;
+  base.totalRegistrations += 1;
+  base.countryCounts[cleanCountry] = Number(base.countryCounts[cleanCountry] || 0) + 1;
+  base.cityCounts[cleanCity] = Number(base.cityCounts[cleanCity] || 0) + 1;
+  return {
+    totalRegistrations: base.totalRegistrations,
+    countryCounts: base.countryCounts,
+    cityCounts: base.cityCounts,
+    leaderboard: base.leaderboard,
+    updatedAt: serverTimestamp(),
+  };
+}
+
 export interface AttendeeView {
   email: string;
   displayName: string;
   discipline: string;
   organization: string;
   city: string;
+  localCity: string;
   status: UserStatus;
   isWaitlisted: boolean;
   amountPaidNgn: number;
   paymentReference: string;
   referralCount: number;
+  referralUnlocked: boolean;
   referralCode: string;
   referredByCode: string;
   refundStatus: RefundStatus;
@@ -373,11 +444,13 @@ const EMPTY_ATTENDEE: AttendeeView = {
   discipline: "",
   organization: "",
   city: "",
+  localCity: "",
   status: "unregistered",
   isWaitlisted: false,
   amountPaidNgn: 0,
   paymentReference: "",
   referralCount: 0,
+  referralUnlocked: false,
   referralCode: "",
   referredByCode: "",
   refundStatus: "none",
@@ -430,6 +503,7 @@ export interface Store {
   };
   regularPriceFor: (tier: PaidTier) => number;
   attendee: AttendeeView;
+  communityStats: PublicCommunityStats;
   sessions: SessionDoc[];
   speakers: SpeakerDoc[];
   studios: StudioDoc[];
@@ -441,7 +515,14 @@ export interface Store {
   adminInquiries: InquiryDoc[];
   adminRoles: AdminRoleDoc[];
   pendingRefCode: string;
-  priceFor: (tier: PaidTier) => { amount: number; upgradeDelta: number; earlyBird: boolean } | null;
+  priceFor: (tier: PaidTier) => {
+    amount: number;
+    upgradeDelta: number;
+    earlyBird: boolean;
+    referralDiscountApplied: boolean;
+    referralDiscountedAmount: number;
+    referralDiscountedDelta: number;
+  } | null;
   earlySeatsLeft: (tier: PaidTier) => number;
   signInWithGoogle: () => Promise<User | null>;
   signOutUser: () => Promise<void>;
@@ -450,6 +531,23 @@ export interface Store {
   registerFree: (profile: AttendeeProfileInput) => Promise<"ok" | "sold_out" | "error">;
   completeVerifiedPurchase: (params: {
     tier: PaidTier;
+    chargeNgn?: number;
+    totalNgn: number;
+    referralDiscountApplied?: boolean;
+    feeKobo?: number;
+    orderMode?: "live" | "sandbox";
+    channel?: string;
+    paidAt?: string;
+    paymentReference: string;
+    earlyBird: boolean;
+    profile: AttendeeProfileInput;
+  }) => Promise<boolean>;
+  completeVerifiedBulkPurchase: (params: {
+    tier: PaidTier;
+    quantity: number;
+    studioName: string;
+    studioCountry: string;
+    studioCity: string;
     chargeNgn?: number;
     totalNgn: number;
     feeKobo?: number;
@@ -517,6 +615,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
   const [sessions, setSessions] = useState<SessionDoc[]>(DEFAULT_SESSIONS);
   const [speakers, setSpeakers] = useState<SpeakerDoc[]>(DEFAULT_SPEAKERS);
   const [studios, setStudios] = useState<StudioDoc[]>([]);
+  const [communityStats, setCommunityStats] = useState<PublicCommunityStats>(EMPTY_COMMUNITY_STATS);
 
   const [registration, setRegistration] = useState<RegistrationDoc | null>(null);
   const [referralCount, setReferralCount] = useState(0);
@@ -723,6 +822,30 @@ export function SummitProvider({ children }: { children: ReactNode }) {
     );
   }, [authReady, canReadDraftProgramme]);
 
+  // Public community stats listener (non-PII country/city counts + leaderboard)
+  useEffect(() => {
+    if (!authReady) return;
+    return onSnapshot(
+      doc(db, "publicStats", "community"),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Partial<PublicCommunityStats>;
+          setCommunityStats({
+            totalRegistrations: Number(data.totalRegistrations || 0),
+            countryCounts: data.countryCounts || {},
+            cityCounts: data.cityCounts || {},
+            leaderboard: Array.isArray(data.leaderboard) ? data.leaderboard : [],
+          });
+        } else {
+          setCommunityStats(EMPTY_COMMUNITY_STATS);
+        }
+      },
+      () => {
+        /* ignore if doc does not exist yet */
+      },
+    );
+  }, [authReady]);
+
   // Authenticated user's own registration, referrals, and inquiries
   useEffect(() => {
     if (!authReady || !user || !user.emailVerified) return;
@@ -764,6 +887,42 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       unsubInq();
     };
   }, [authReady, user]);
+
+  // Keep caller's anonymized referral leaderboard entry synced when referralCount > 0
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified || !registration || referralCount <= 0) return;
+    const code = registration.referralCode;
+    if (!code) return;
+    const currentEntry = communityStats.leaderboard.find((item) => item.code === code);
+    if (currentEntry && currentEntry.referralCount === referralCount) return;
+
+    const statsRef = doc(db, "publicStats", "community");
+    runTransaction(db, async (tx) => {
+      const snap = await tx.get(statsRef);
+      const existing = snap.exists() ? (snap.data() as PublicCommunityStats) : EMPTY_COMMUNITY_STATS;
+      const list = Array.isArray(existing.leaderboard) ? [...existing.leaderboard] : [];
+      const nextEntry: LeaderboardEntry = {
+        code,
+        alias: formatPublicAlias(registration.displayName),
+        discipline: (registration.discipline || "AEC Builder").slice(0, 48),
+        country: (registration.city || "Nigeria").slice(0, 60),
+        referralCount,
+      };
+      const idx = list.findIndex((x) => x.code === code);
+      if (idx >= 0) list[idx] = nextEntry;
+      else list.push(nextEntry);
+      list.sort((a, b) => b.referralCount - a.referralCount);
+      tx.set(statsRef, {
+        totalRegistrations: Number(existing.totalRegistrations || 0),
+        countryCounts: existing.countryCounts || {},
+        cityCounts: existing.cityCounts || {},
+        leaderboard: list.slice(0, 10),
+        updatedAt: serverTimestamp(),
+      });
+    }).catch(() => {
+      /* ignore background leaderboard sync contention */
+    });
+  }, [authReady, communityStats.leaderboard, referralCount, registration, user]);
 
   // Tiered Vault listeners
   const status: UserStatus = registration?.status ?? "unregistered";
@@ -897,18 +1056,20 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       discipline: registration.discipline,
       organization: registration.organization,
       city: registration.city,
+      localCity: registration.localCity || "",
       status: registration.status,
       isWaitlisted: registration.isWaitlisted,
       amountPaidNgn: registration.amountPaidNgn,
       paymentReference: registration.paymentReference,
       referralCount,
+      referralUnlocked: referralCount >= 3 || isAdmin,
       referralCode: registration.referralCode,
       referredByCode: registration.referredByCode,
       refundStatus: registration.refundStatus,
       updatesOptIn: Boolean(registration.updatesOptIn),
       partnerShareOptIn: Boolean(registration.partnerShareOptIn),
     };
-  }, [config.standardEarlyPrice, previewMappedStatus, referralCount, registration, user]);
+  }, [config.standardEarlyPrice, isAdmin, previewMappedStatus, referralCount, registration, user]);
 
   const signInWithGoogle = useCallback(async (): Promise<User | null> => {
     try {
@@ -978,7 +1139,21 @@ export function SummitProvider({ children }: { children: ReactNode }) {
           ? Math.max(config.standardEarlyPrice ?? PRICES.standard.early, attendee.amountPaidNgn)
           : 0;
       const upgradeDelta = priorPaid > 0 ? Math.max(1000, amount - priorPaid) : amount;
-      return { amount, upgradeDelta, earlyBird };
+      const referralDiscountApplied = tier === "pro" && referralCount >= 3;
+      const referralDiscountedAmount = referralDiscountApplied
+        ? Math.max(100, Math.round(amount * 0.75))
+        : amount;
+      const referralDiscountedDelta = referralDiscountApplied
+        ? Math.max(100, Math.round(upgradeDelta * 0.75))
+        : upgradeDelta;
+      return {
+        amount,
+        upgradeDelta,
+        earlyBird,
+        referralDiscountApplied,
+        referralDiscountedAmount,
+        referralDiscountedDelta,
+      };
     },
     [
       attendee.amountPaidNgn,
@@ -988,6 +1163,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       config.standardEarlyPrice,
       earlySeatsLeft,
       effectivePhase,
+      referralCount,
       regularPriceFor,
     ],
   );
@@ -1025,64 +1201,75 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       const discipline = profile.discipline.trim().slice(0, LIMITS.disciplineMax);
       const organization = profile.organization.trim().slice(0, LIMITS.organizationMax);
       const city = profile.city.trim().slice(0, LIMITS.cityMax);
+      const localCity = (profile.localCity || "").trim().slice(0, LIMITS.cityMax);
       const updatesOptIn = Boolean(profile.updatesOptIn);
       const partnerShareOptIn = Boolean(profile.partnerShareOptIn);
 
       try {
-        const regRef = doc(db, "registrations", uid);
-        const existingSnap = await getDoc(regRef);
-        if (existingSnap.exists()) {
-          // Never downgrade an existing free_live or paid_* user!
-          await updateDoc(regRef, {
+        const myCode = makeReferralCode(cleanEmail, uid);
+        const refMatch = await resolveReferrerUid(uid);
+
+        const wasExisting = await runTransaction(db, async (tx) => {
+          const regRef = doc(db, "registrations", uid);
+          const statsRef = doc(db, "publicStats", "community");
+          const [existingSnap, statsSnap] = await Promise.all([tx.get(regRef), tx.get(statsRef)]);
+
+          if (existingSnap.exists()) {
+            tx.update(regRef, {
+              displayName,
+              discipline,
+              organization,
+              city,
+              ...(localCity ? { localCity } : {}),
+              updatesOptIn,
+              partnerShareOptIn,
+              updatedAt: serverTimestamp(),
+            });
+            return true;
+          }
+
+          tx.set(regRef, {
+            uid,
+            email: cleanEmail,
             displayName,
             discipline,
             organization,
             city,
+            ...(localCity ? { localCity } : {}),
+            status: "waitlisted",
+            isWaitlisted: true,
+            amountPaidNgn: 0,
+            paymentReference: "",
+            referralCode: myCode,
+            referredByCode: refMatch ? refMatch.code : "",
+            refundStatus: "none",
             updatesOptIn,
             partnerShareOptIn,
+            createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+          tx.set(doc(db, "referralCodes", myCode), {
+            code: myCode,
+            uid,
+            createdAt: serverTimestamp(),
+          });
+          if (refMatch) {
+            tx.set(doc(db, "referrals", uid), {
+              referredUid: uid,
+              referrerUid: refMatch.referrerUid,
+              code: refMatch.code,
+              createdAt: serverTimestamp(),
+            });
+          }
+          const prevStats = statsSnap.exists() ? (statsSnap.data() as PublicCommunityStats) : null;
+          tx.set(statsRef, buildIncrementedStatsPayload(prevStats, city, localCity));
+          return false;
+        });
+
+        if (wasExisting) {
           toast("Your profile has been updated.", "success");
           return true;
         }
-
-        const myCode = makeReferralCode(cleanEmail, uid);
-        const refMatch = await resolveReferrerUid(uid);
-        const batch = writeBatch(db);
-
-        batch.set(regRef, {
-          uid,
-          email: cleanEmail,
-          displayName,
-          discipline,
-          organization,
-          city,
-          status: "waitlisted",
-          isWaitlisted: true,
-          amountPaidNgn: 0,
-          paymentReference: "",
-          referralCode: myCode,
-          referredByCode: refMatch ? refMatch.code : "",
-          refundStatus: "none",
-          updatesOptIn,
-          partnerShareOptIn,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        batch.set(doc(db, "referralCodes", myCode), {
-          code: myCode,
-          uid,
-          createdAt: serverTimestamp(),
-        });
-        if (refMatch) {
-          batch.set(doc(db, "referrals", uid), {
-            referredUid: uid,
-            referrerUid: refMatch.referrerUid,
-            code: refMatch.code,
-            createdAt: serverTimestamp(),
-          });
-        }
-        await batch.commit();
         try {
           window.sessionStorage.removeItem(PENDING_REF_KEY);
           setPendingRefCode("");
@@ -1095,7 +1282,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
         handleFirestoreError(err, OperationType.WRITE, `registrations/${uid}`);
       }
     },
-    [resolveReferrerUid, toast],
+    [config.waitlistEnabled, resolveReferrerUid, toast],
   );
 
   const registerFree = useCallback(
@@ -1115,6 +1302,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       const discipline = profile.discipline.trim().slice(0, LIMITS.disciplineMax);
       const organization = profile.organization.trim().slice(0, LIMITS.organizationMax);
       const city = profile.city.trim().slice(0, LIMITS.cityMax);
+      const localCity = (profile.localCity || "").trim().slice(0, LIMITS.cityMax);
       const refMatch = await resolveReferrerUid(uid);
 
       try {
@@ -1122,7 +1310,12 @@ export function SummitProvider({ children }: { children: ReactNode }) {
         const result = await runTransaction(db, async (tx) => {
           const configRef = doc(db, "config", "summit");
           const regRef = doc(db, "registrations", uid);
-          const [configSnap, regSnap] = await Promise.all([tx.get(configRef), tx.get(regRef)]);
+          const statsRef = doc(db, "publicStats", "community");
+          const [configSnap, regSnap, statsSnap] = await Promise.all([
+            tx.get(configRef),
+            tx.get(regRef),
+            tx.get(statsRef),
+          ]);
 
           const currentReg = regSnap.exists() ? (regSnap.data() as RegistrationDoc) : null;
           if (currentReg && currentReg.status !== "waitlisted") {
@@ -1152,6 +1345,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
               discipline,
               organization,
               city,
+              ...(localCity ? { localCity } : {}),
               updatedAt: serverTimestamp(),
             });
           } else {
@@ -1163,6 +1357,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
               discipline,
               organization,
               city,
+              ...(localCity ? { localCity } : {}),
               status: "free_live",
               isWaitlisted: false,
               amountPaidNgn: 0,
@@ -1186,6 +1381,8 @@ export function SummitProvider({ children }: { children: ReactNode }) {
                 createdAt: serverTimestamp(),
               });
             }
+            const prevStats = statsSnap.exists() ? (statsSnap.data() as PublicCommunityStats) : null;
+            tx.set(statsRef, buildIncrementedStatsPayload(prevStats, city, localCity));
           }
           return "ok" as const;
         });
@@ -1217,6 +1414,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       tier,
       chargeNgn,
       totalNgn,
+      referralDiscountApplied,
       feeKobo,
       orderMode,
       channel,
@@ -1228,6 +1426,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       tier: PaidTier;
       chargeNgn?: number;
       totalNgn: number;
+      referralDiscountApplied?: boolean;
       feeKobo?: number;
       orderMode?: "live" | "sandbox";
       channel?: string;
@@ -1247,6 +1446,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       const discipline = profile.discipline.trim().slice(0, LIMITS.disciplineMax);
       const organization = profile.organization.trim().slice(0, LIMITS.organizationMax);
       const city = profile.city.trim().slice(0, LIMITS.cityMax);
+      const localCity = (profile.localCity || "").trim().slice(0, LIMITS.cityMax);
       const updatesOptIn = Boolean(profile.updatesOptIn);
       const partnerShareOptIn = Boolean(profile.partnerShareOptIn);
       const refMatch = await resolveReferrerUid(uid);
@@ -1258,12 +1458,16 @@ export function SummitProvider({ children }: { children: ReactNode }) {
         await runTransaction(db, async (tx) => {
           const configRef = doc(db, "config", "summit");
           const regRef = doc(db, "registrations", uid);
+          const statsRef = doc(db, "publicStats", "community");
           const orderId = paymentReference.replace(/[^a-zA-Z0-9_.\-]/g, "_").slice(0, 128);
           const orderRef = doc(db, "orders", orderId);
-          const [configSnap, regSnap] = await Promise.all([tx.get(configRef), tx.get(regRef)]);
+          const [configSnap, regSnap, statsSnap] = await Promise.all([
+            tx.get(configRef),
+            tx.get(regRef),
+            tx.get(statsRef),
+          ]);
 
           const existingReg = regSnap.exists() ? (regSnap.data() as RegistrationDoc) : null;
-          // Idempotent guard: if this exact payment reference already completed on the registration, skip duplicate writes & counter decrements.
           if (existingReg?.paymentReference === paymentReference) {
             return;
           }
@@ -1299,6 +1503,8 @@ export function SummitProvider({ children }: { children: ReactNode }) {
               discipline,
               organization,
               city,
+              ...(localCity ? { localCity } : {}),
+              ...(referralDiscountApplied ? { referralDiscountApplied: true } : {}),
               updatesOptIn,
               partnerShareOptIn,
               updatedAt: serverTimestamp(),
@@ -1312,6 +1518,8 @@ export function SummitProvider({ children }: { children: ReactNode }) {
               discipline,
               organization,
               city,
+              ...(localCity ? { localCity } : {}),
+              ...(referralDiscountApplied ? { referralDiscountApplied: true } : {}),
               status: nextStatus,
               isWaitlisted: true,
               amountPaidNgn: nextCumulativePaidNgn,
@@ -1337,6 +1545,8 @@ export function SummitProvider({ children }: { children: ReactNode }) {
                 createdAt: serverTimestamp(),
               });
             }
+            const prevStats = statsSnap.exists() ? (statsSnap.data() as PublicCommunityStats) : null;
+            tx.set(statsRef, buildIncrementedStatsPayload(prevStats, city, localCity));
           }
 
           const safeFeeKobo =
@@ -1350,6 +1560,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
             tier,
             priceType: isUpgradeOrder ? "upgrade" : earlyBird ? "early" : "regular",
             amountNgn: txChargeNgn,
+            ...(referralDiscountApplied ? { referralDiscountApplied: true } : {}),
             status: "paid",
             confirmationSource: "return_page",
             ...(safeFeeKobo !== undefined ? { feeKobo: safeFeeKobo } : {}),
@@ -1363,6 +1574,220 @@ export function SummitProvider({ children }: { children: ReactNode }) {
         return true;
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `registrations/${uid}`);
+      }
+    },
+    [resolveReferrerUid, toast],
+  );
+
+  const completeVerifiedBulkPurchase = useCallback(
+    async ({
+      tier,
+      quantity,
+      studioName,
+      studioCountry,
+      studioCity,
+      chargeNgn,
+      totalNgn,
+      feeKobo,
+      orderMode,
+      channel,
+      paidAt,
+      paymentReference,
+      earlyBird,
+      profile,
+    }: {
+      tier: PaidTier;
+      quantity: number;
+      studioName: string;
+      studioCountry: string;
+      studioCity: string;
+      chargeNgn?: number;
+      totalNgn: number;
+      feeKobo?: number;
+      orderMode?: "live" | "sandbox";
+      channel?: string;
+      paidAt?: string;
+      paymentReference: string;
+      earlyBird: boolean;
+      profile: AttendeeProfileInput;
+    }): Promise<boolean> => {
+      const currentUser = auth.currentUser;
+      if (!currentUser || !currentUser.email || !currentUser.emailVerified) {
+        toast("Please sign in with Google first.", "error");
+        return false;
+      }
+      const uid = currentUser.uid;
+      const cleanEmail = currentUser.email.toLowerCase();
+      const seatCount = Math.max(3, Math.min(10, Math.floor(quantity)));
+      const cleanStudioName = studioName.trim().slice(0, 140);
+      const cleanCountry = (studioCountry || profile.city || "Nigeria").trim().slice(0, 80);
+      const cleanLocalCity = (studioCity || profile.localCity || cleanCountry).trim().slice(0, 80);
+      const displayName = profile.displayName.trim().slice(0, LIMITS.displayNameMax) || cleanStudioName;
+      const discipline = profile.discipline.trim().slice(0, LIMITS.disciplineMax);
+      const organization = cleanStudioName.slice(0, LIMITS.organizationMax);
+      const updatesOptIn = Boolean(profile.updatesOptIn);
+      const partnerShareOptIn = Boolean(profile.partnerShareOptIn);
+      const refMatch = await resolveReferrerUid(uid);
+      const purchasedStatus = tier === "standard" ? "paid_standard" : "paid_pro";
+      const txChargeNgn = Math.max(0, Math.floor(chargeNgn ?? totalNgn));
+      const cleanTotalNgn = Math.max(txChargeNgn, Math.floor(totalNgn));
+
+      try {
+        await runTransaction(db, async (tx) => {
+          const configRef = doc(db, "config", "summit");
+          const regRef = doc(db, "registrations", uid);
+          const statsRef = doc(db, "publicStats", "community");
+          const orderId = paymentReference.replace(/[^a-zA-Z0-9_.\-]/g, "_").slice(0, 128);
+          const orderRef = doc(db, "orders", orderId);
+          const studioRef = doc(db, "studios", orderId);
+          const inqId = `inq_bulk_${orderId}`.slice(0, 128);
+          const inqRef = doc(db, "inquiries", inqId);
+
+          const [configSnap, regSnap, orderSnap, statsSnap] = await Promise.all([
+            tx.get(configRef),
+            tx.get(regRef),
+            tx.get(orderRef),
+            tx.get(statsRef),
+          ]);
+
+          if (orderSnap.exists()) return;
+
+          const existingReg = regSnap.exists() ? (regSnap.data() as RegistrationDoc) : null;
+          const nextStatus =
+            existingReg?.status === "paid_pro" ? "paid_pro" : purchasedStatus;
+          const nextCumulativePaidNgn = existingReg
+            ? Math.max(cleanTotalNgn, Number(existingReg.amountPaidNgn || 0) + txChargeNgn)
+            : cleanTotalNgn;
+
+          if (configSnap.exists() && earlyBird) {
+            const cfg = configSnap.data() as SummitConfigDoc;
+            if (cfg.phase === "open") {
+              if (tier === "standard" && cfg.standardEbRemaining > 0) {
+                const dec = Math.min(seatCount, cfg.standardEbRemaining);
+                tx.update(configRef, {
+                  standardEbRemaining: cfg.standardEbRemaining - dec,
+                  updatedAt: serverTimestamp(),
+                });
+              } else if (tier === "pro" && cfg.proEbRemaining > 0) {
+                const dec = Math.min(seatCount, cfg.proEbRemaining);
+                tx.update(configRef, {
+                  proEbRemaining: cfg.proEbRemaining - dec,
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            }
+          }
+
+          if (existingReg) {
+            tx.update(regRef, {
+              status: nextStatus,
+              isWaitlisted: true,
+              amountPaidNgn: nextCumulativePaidNgn,
+              paymentReference,
+              displayName,
+              discipline,
+              organization,
+              city: cleanCountry,
+              localCity: cleanLocalCity,
+              updatesOptIn,
+              partnerShareOptIn,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            const myCode = makeReferralCode(cleanEmail, uid);
+            tx.set(regRef, {
+              uid,
+              email: cleanEmail,
+              displayName,
+              discipline,
+              organization,
+              city: cleanCountry,
+              localCity: cleanLocalCity,
+              status: nextStatus,
+              isWaitlisted: true,
+              amountPaidNgn: nextCumulativePaidNgn,
+              paymentReference,
+              referralCode: myCode,
+              referredByCode: refMatch ? refMatch.code : "",
+              refundStatus: "none",
+              updatesOptIn,
+              partnerShareOptIn,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            tx.set(doc(db, "referralCodes", myCode), {
+              code: myCode,
+              uid,
+              createdAt: serverTimestamp(),
+            });
+            if (refMatch) {
+              tx.set(doc(db, "referrals", uid), {
+                referredUid: uid,
+                referrerUid: refMatch.referrerUid,
+                code: refMatch.code,
+                createdAt: serverTimestamp(),
+              });
+            }
+            const prevStats = statsSnap.exists() ? (statsSnap.data() as PublicCommunityStats) : null;
+            tx.set(statsRef, buildIncrementedStatsPayload(prevStats, cleanCountry, cleanLocalCity));
+          }
+
+          const safeFeeKobo =
+            typeof feeKobo === "number" && Number.isFinite(feeKobo) && feeKobo >= 0
+              ? Math.min(10000000, Math.round(feeKobo))
+              : undefined;
+          tx.set(orderRef, {
+            reference: paymentReference.slice(0, 128),
+            uid,
+            email: cleanEmail,
+            tier,
+            priceType: "bulk",
+            amountNgn: txChargeNgn,
+            seatCount,
+            studioName: cleanStudioName,
+            studioCountry: cleanCountry,
+            studioCity: cleanLocalCity,
+            status: "paid",
+            confirmationSource: "return_page",
+            ...(safeFeeKobo !== undefined ? { feeKobo: safeFeeKobo } : {}),
+            ...(orderMode ? { mode: orderMode } : {}),
+            ...(channel ? { channel: channel.slice(0, 40) } : {}),
+            ...(paidAt ? { paidAt: paidAt.slice(0, 64) } : {}),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          tx.set(studioRef, {
+            name: cleanStudioName.slice(0, 120),
+            canonicalKey: makeCanonicalStudioKey(cleanStudioName),
+            city: cleanLocalCity,
+            country: cleanCountry,
+            seatCount,
+            approved: true,
+            status: "approved",
+            buyerUid: uid,
+            orderReference: paymentReference.slice(0, 128),
+            updatedAt: serverTimestamp(),
+          });
+
+          tx.set(inqRef, {
+            uid,
+            email: cleanEmail,
+            kind: "studio",
+            name: displayName,
+            organization: cleanStudioName,
+            country: cleanCountry,
+            seatCount,
+            message: `Studio bulk checkout (${seatCount} ${tier} passes, Ref: ${paymentReference})`,
+            status: "new",
+            adminNote: "",
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        });
+        return true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `orders/${paymentReference}`);
       }
     },
     [resolveReferrerUid, toast],
@@ -1802,6 +2227,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       },
       regularPriceFor,
       attendee,
+      communityStats,
       sessions,
       speakers,
       studios,
@@ -1821,6 +2247,7 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       joinWaitlist,
       registerFree,
       completeVerifiedPurchase,
+      completeVerifiedBulkPurchase,
       requestRefund,
       subscribeNextEdition,
       submitInquiry,
@@ -1850,6 +2277,8 @@ export function SummitProvider({ children }: { children: ReactNode }) {
       adminRoles,
       attendee,
       authReady,
+      communityStats,
+      completeVerifiedBulkPurchase,
       completeVerifiedPurchase,
       config,
       configExists,

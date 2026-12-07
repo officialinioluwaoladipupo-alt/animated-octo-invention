@@ -280,6 +280,8 @@
         "wallOrder": { "type": "number" },
         "variantNames": { "type": "array" },
         "fraudWarnings": { "type": "array" },
+        "buyerUid": { "type": "string", "maxLength": 128 },
+        "orderReference": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "city", "country", "seatCount", "approved", "updatedAt"]
@@ -295,6 +297,8 @@
         "discipline": { "type": "string", "maxLength": 80 },
         "organization": { "type": "string", "maxLength": 120 },
         "city": { "type": "string", "maxLength": 80 },
+        "localCity": { "type": "string", "maxLength": 80 },
+        "referralDiscountApplied": { "type": "boolean" },
         "status": {
           "type": "string",
           "enum": ["waitlisted", "free_live", "paid_standard", "paid_pro"]
@@ -361,8 +365,13 @@
         "uid": { "type": "string", "maxLength": 128 },
         "email": { "type": "string", "format": "email", "maxLength": 160 },
         "tier": { "type": "string", "enum": ["standard", "pro"] },
-        "priceType": { "type": "string", "enum": ["early", "regular", "upgrade", "comp"] },
+        "priceType": { "type": "string", "enum": ["early", "regular", "upgrade", "comp", "bulk"] },
         "amountNgn": { "type": "number" },
+        "seatCount": { "type": "number" },
+        "studioName": { "type": "string", "maxLength": 140 },
+        "studioCountry": { "type": "string", "maxLength": 80 },
+        "studioCity": { "type": "string", "maxLength": 80 },
+        "referralDiscountApplied": { "type": "boolean" },
         "status": {
           "type": "string",
           "enum": ["pending", "paid", "verified", "needs_review", "abandoned", "refunded"]
@@ -908,6 +917,19 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["email", "createdAt"]
+    },
+    "PublicCommunityStats": {
+      "title": "PublicCommunityStats",
+      "description": "Public non-PII live country/city representation counts and anonymized waitlist/referral leaderboard.",
+      "type": "object",
+      "properties": {
+        "totalRegistrations": { "type": "number" },
+        "countryCounts": { "type": "object" },
+        "cityCounts": { "type": "object" },
+        "leaderboard": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["totalRegistrations", "countryCounts", "cityCounts", "leaderboard", "updatedAt"]
     }
   },
   "firestore": {
@@ -1062,6 +1084,10 @@
     "/nextEdition/{docId}": {
       "schema": { "$ref": "#/entities/NextEditionSubscriber" },
       "description": "Emails requesting notification for the next edition."
+    },
+    "/publicStats/{docId}": {
+      "schema": { "$ref": "#/entities/PublicCommunityStats" },
+      "description": "Public non-PII community country/city counts and anonymized leaderboard."
     }
   }
 }

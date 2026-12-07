@@ -151,6 +151,7 @@ function WaitlistJoinCard() {
   const [email, setEmail] = useState(user?.email ?? "");
   const [discipline, setDiscipline] = useState(DISCIPLINES[0]);
   const [country, setCountry] = useState(AEC_LOCATIONS[0]);
+  const [localCity, setLocalCity] = useState("");
   const [pending, setPending] = useState(false);
 
   useEffect(() => {
@@ -191,6 +192,7 @@ function WaitlistJoinCard() {
         discipline,
         organization: "",
         city: country,
+        localCity: localCity.trim(),
       });
       if (!ok) toast("Could not save waitlist entry. Try again.", "error");
     } finally {
@@ -252,6 +254,20 @@ function WaitlistJoinCard() {
         </label>
       </div>
 
+      <label className="block">
+        <span className="font-space-mono text-[12px] uppercase text-black/70">
+          City (optional — puts your city on the live board)
+        </span>
+        <input
+          type="text"
+          maxLength={80}
+          value={localCity}
+          onChange={(e) => setLocalCity(e.target.value)}
+          placeholder="e.g. Lagos, Nairobi, Accra, Kigali"
+          className={`${INPUT} mt-1`}
+        />
+      </label>
+
       <Button type="submit" disabled={pending} className="w-full">
         {pending ? "Joining…" : user ? "Join the waitlist" : "Continue with Google & join"}
       </Button>
@@ -265,6 +281,7 @@ function WaitlistJoinCard() {
 
 function WaitlistConfirmedCard() {
   const { attendee, toast } = useSummit();
+  const { open } = useFlow();
   const [copied, setCopied] = useState(false);
   const displayLink = `${CANONICAL_SHARE_HOST}/?ref=${attendee.referralCode}`;
   const shareUrl = `${window.location.origin}/?ref=${attendee.referralCode}`;
@@ -283,9 +300,16 @@ function WaitlistConfirmedCard() {
   return (
     <div className="relative flex w-full flex-col gap-4 rounded-[4px] border border-[#383838] bg-white p-5 lg:p-6">
       <div>
-        <p className="font-space-grotesk text-[19px] leading-[1.25] font-bold tracking-[-0.4px] text-black">
-          ✓ You&apos;re on the list, {attendee.email}.
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="font-space-grotesk text-[19px] leading-[1.25] font-bold tracking-[-0.4px] text-black">
+            ✓ You&apos;re on the list, {attendee.email}.
+          </p>
+          {attendee.referralUnlocked ? (
+            <span className="border border-[#121212] bg-[#e2ff51] px-2 py-0.5 font-space-mono text-[11px] font-bold uppercase text-black">
+              Ambassador 3/3 Unlocked
+            </span>
+          ) : null}
+        </div>
         <p className="mt-2 font-switzer text-[14px] leading-[1.45] text-black/80">
           You&apos;ll be first to see the programme and speakers, and first in line when tickets
           open.
@@ -293,10 +317,18 @@ function WaitlistConfirmedCard() {
       </div>
 
       <div className="border-t border-black/15 pt-3">
-        <p className="font-switzer text-[14px] leading-[1.4] text-black/85">
-          Move up: share your link with 3 colleagues ({attendee.referralCount}/3) to lock in your
-          early-bird place and get a bonus resource pack.
-        </p>
+        {attendee.referralUnlocked ? (
+          <p className="font-switzer text-[14px] leading-[1.4] text-black">
+            <strong>Rewards unlocked ({attendee.referralCount}/3):</strong> Bonus AEC Tech Starter
+            Kit, VIP Ambassador Share Card, and automatic <strong>25% off Pro</strong> when
+            tickets open.
+          </p>
+        ) : (
+          <p className="font-switzer text-[14px] leading-[1.4] text-black/85">
+            Move up: share your link with 3 colleagues ({Math.min(3, attendee.referralCount)}/3) to
+            unlock the VIP Ambassador badge, Bonus Starter Kit &amp; 25% off Pro.
+          </p>
+        )}
         <div className="mt-2 flex gap-1">
           {[0, 1, 2].map((i) => (
             <span
@@ -321,6 +353,16 @@ function WaitlistConfirmedCard() {
           {copied ? "Copied" : "Copy"}
         </button>
       </div>
+
+      <button
+        type="button"
+        onClick={() => open({ kind: "lookup" })}
+        className="w-full border border-[#383838] bg-[#f4ebff] py-2 font-space-mono text-[12px] font-bold uppercase text-[#6408cd] transition-colors hover:bg-[#6408cd] hover:text-white"
+      >
+        {attendee.referralUnlocked
+          ? "Claim Bonus Kit & Generate Share Card →"
+          : "Generate “I’m Attending” Share Card →"}
+      </button>
     </div>
   );
 }

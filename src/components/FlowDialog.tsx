@@ -17,6 +17,7 @@ import {
 import { BRAND_LOGOS } from "../data/media";
 import { useFlow } from "../flow";
 import { useSummit } from "../store";
+import { ShareCardGenerator, downloadReferralBonusPackHtml } from "./ShareCardGenerator";
 import { Button } from "./ui";
 
 const INPUT =
@@ -26,6 +27,7 @@ const TITLES = {
   waitlist: "Join the waitlist",
   free: "Free live seat",
   checkout: "Pass checkout",
+  studio_checkout: "Studio team checkout",
   lookup: "My pass",
   inquiry: "Application",
   session: "Session details",
@@ -99,7 +101,9 @@ export function FlowDialog() {
           : "Terms of Use"
         : (dialog.kind === "checkout" || dialog.kind === "free") && configFlags.freeSummitMode
           ? "Free all-access pass"
-          : TITLES[dialog.kind];
+          : dialog.kind === "studio_checkout" && configFlags.freeSummitMode
+            ? "Studio group registration"
+            : TITLES[dialog.kind];
 
   return (
     <div
@@ -113,7 +117,7 @@ export function FlowDialog() {
         role="dialog"
         aria-modal="true"
         aria-labelledby="flow-dialog-title"
-        className="max-h-[92vh] w-full max-w-[540px] overflow-y-auto rounded-t-[6px] border border-[#383838] bg-white sm:rounded-[4px]"
+        className="max-h-[92vh] w-full max-w-[560px] overflow-y-auto rounded-t-[6px] border border-[#383838] bg-white sm:rounded-[4px]"
       >
         <div className="flex items-center justify-between border-b border-[#383838] px-5 py-2.5">
           <div className="flex items-center gap-2.5">
@@ -145,6 +149,9 @@ export function FlowDialog() {
           {dialog.kind === "free" ? <FreeForm /> : null}
           {dialog.kind === "checkout" ? (
             configFlags.freeSummitMode ? <FreeForm /> : <CheckoutForm tier={dialog.tier} />
+          ) : null}
+          {dialog.kind === "studio_checkout" ? (
+            configFlags.freeSummitMode ? <InquiryForm kind="studio" /> : <StudioCheckoutForm />
           ) : null}
           {dialog.kind === "lookup" ? <PassPortal /> : null}
           {dialog.kind === "inquiry" ? <InquiryForm kind={dialog.inquiryKind} /> : null}
@@ -213,6 +220,8 @@ function ProfileFields({
   setOrganization,
   city,
   setCity,
+  localCity,
+  setLocalCity,
 }: {
   displayName: string;
   setDisplayName: (v: string) => void;
@@ -222,6 +231,8 @@ function ProfileFields({
   setOrganization: (v: string) => void;
   city: string;
   setCity: (v: string) => void;
+  localCity: string;
+  setLocalCity: (v: string) => void;
 }) {
   return (
     <div className="mt-4 space-y-3">
@@ -276,19 +287,35 @@ function ProfileFields({
         </label>
       </div>
 
-      <label className="block">
-        <span className="font-space-mono text-[12px] uppercase tracking-[-0.15px] text-black/70">
-          Studio / Firm / University (optional)
-        </span>
-        <input
-          type="text"
-          maxLength={LIMITS.organizationMax}
-          value={organization}
-          onChange={(e) => setOrganization(e.target.value)}
-          placeholder="Studio or organisation"
-          className={`${INPUT} mt-1.5`}
-        />
-      </label>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="block">
+          <span className="font-space-mono text-[12px] uppercase tracking-[-0.15px] text-black/70">
+            City (optional)
+          </span>
+          <input
+            type="text"
+            maxLength={LIMITS.cityMax}
+            value={localCity}
+            onChange={(e) => setLocalCity(e.target.value)}
+            placeholder="e.g. Lagos, Nairobi, Accra"
+            className={`${INPUT} mt-1.5`}
+          />
+        </label>
+
+        <label className="block">
+          <span className="font-space-mono text-[12px] uppercase tracking-[-0.15px] text-black/70">
+            Studio / Firm (optional)
+          </span>
+          <input
+            type="text"
+            maxLength={LIMITS.organizationMax}
+            value={organization}
+            onChange={(e) => setOrganization(e.target.value)}
+            placeholder="Studio or organisation"
+            className={`${INPUT} mt-1.5`}
+          />
+        </label>
+      </div>
     </div>
   );
 }
@@ -301,6 +328,7 @@ function useProfileState() {
   const [discipline, setDiscipline] = useState(attendee.discipline || DISCIPLINES[0]);
   const [organization, setOrganization] = useState(attendee.organization || "");
   const [city, setCity] = useState(attendee.city || AEC_LOCATIONS[0]);
+  const [localCity, setLocalCity] = useState(attendee.localCity || "");
 
   useEffect(() => {
     if (attendee.displayName || user?.displayName) {
@@ -309,6 +337,7 @@ function useProfileState() {
     if (attendee.discipline) setDiscipline(attendee.discipline);
     if (attendee.organization) setOrganization(attendee.organization);
     if (attendee.city) setCity(attendee.city);
+    if (attendee.localCity) setLocalCity(attendee.localCity);
   }, [attendee, user]);
 
   return {
@@ -320,6 +349,8 @@ function useProfileState() {
     setOrganization,
     city,
     setCity,
+    localCity,
+    setLocalCity,
   };
 }
 
@@ -348,6 +379,7 @@ function WaitlistForm() {
         discipline: profile.discipline,
         organization: profile.organization,
         city: profile.city,
+        localCity: profile.localCity,
       });
       if (ok) close();
     } catch {
@@ -422,6 +454,7 @@ function FreeForm() {
         discipline: profile.discipline,
         organization: profile.organization,
         city: profile.city,
+        localCity: profile.localCity,
       });
       if (result === "ok") close();
       else if (result === "sold_out") {
@@ -550,7 +583,12 @@ function CheckoutForm({ tier }: { tier: PaidTier }) {
   }
 
   const isUpgrade = tier === "pro" && store.attendee.status === "paid_standard";
-  const chargeAmount = isUpgrade ? price.upgradeDelta : price.amount;
+  const baseChargeAmount = isUpgrade ? price.upgradeDelta : price.amount;
+  const chargeAmount = price.referralDiscountApplied
+    ? isUpgrade
+      ? price.referralDiscountedDelta
+      : price.referralDiscountedAmount
+    : baseChargeAmount;
 
   function goToStep2() {
     if (!store.user) {
@@ -604,6 +642,7 @@ function CheckoutForm({ tier }: { tier: PaidTier }) {
         reference?: string;
         chargeNgn?: number;
         totalNgn?: number;
+        referralDiscountApplied?: boolean;
         exp?: number;
         signature?: string;
       };
@@ -627,6 +666,7 @@ function CheckoutForm({ tier }: { tier: PaidTier }) {
                 discipline: profile.discipline,
                 organization: profile.organization,
                 city: profile.city,
+                localCity: profile.localCity,
                 updatesOptIn,
                 partnerShareOptIn,
               },
@@ -652,6 +692,7 @@ function CheckoutForm({ tier }: { tier: PaidTier }) {
           reference: initData.reference,
           chargeNgn: initData.chargeNgn,
           totalNgn: initData.totalNgn,
+          referralDiscountApplied: Boolean(initData.referralDiscountApplied),
           exp: initData.exp,
           signature: initData.signature,
         }),
@@ -662,6 +703,7 @@ function CheckoutForm({ tier }: { tier: PaidTier }) {
         reference?: string;
         chargeNgn?: number;
         totalNgn?: number;
+        referralDiscountApplied?: boolean;
         feeKobo?: number;
         channel?: string;
         paidAt?: string;
@@ -679,6 +721,7 @@ function CheckoutForm({ tier }: { tier: PaidTier }) {
         tier,
         chargeNgn: verifyData.chargeNgn,
         totalNgn: verifyData.totalNgn,
+        referralDiscountApplied: Boolean(verifyData.referralDiscountApplied),
         feeKobo: verifyData.feeKobo,
         orderMode: verifyData.mode === "paystack" ? "live" : "sandbox",
         channel: verifyData.channel,
@@ -690,6 +733,7 @@ function CheckoutForm({ tier }: { tier: PaidTier }) {
           discipline: profile.discipline,
           organization: profile.organization,
           city: profile.city,
+          localCity: profile.localCity,
           updatesOptIn,
           partnerShareOptIn,
         },
@@ -789,10 +833,23 @@ function CheckoutForm({ tier }: { tier: PaidTier }) {
             {isUpgrade ? "Upgrade Standard → Pro" : `${tierName(tier)} pass`}
           </p>
         </div>
-        <span className="font-jost text-[32px] leading-none tracking-[-0.9px]">
-          {naira(chargeAmount)}
-        </span>
+        <div className="text-right">
+          {price.referralDiscountApplied ? (
+            <span className="mr-2 font-space-mono text-[13px] text-black/50 line-through">
+              {naira(baseChargeAmount)}
+            </span>
+          ) : null}
+          <span className="font-jost text-[32px] leading-none tracking-[-0.9px]">
+            {naira(chargeAmount)}
+          </span>
+        </div>
       </div>
+
+      {price.referralDiscountApplied ? (
+        <div className="mt-3 border border-[#121212] bg-[#e2ff51] px-3 py-2 font-space-mono text-[12px] font-bold uppercase text-black">
+          3/3 Ambassador Reward: 25% off Pro applied automatically
+        </div>
+      ) : null}
 
       {earlyGone ? (
         <ErrorNote>{`Early-bird seats are gone. Regular price: ${naira(regular)}.`}</ErrorNote>
@@ -1163,7 +1220,14 @@ function PassPortal() {
           <div className="border border-[#383838] bg-[#f9f9f9] p-4">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <p className="font-jost text-[26px] leading-tight text-black">{statusLabel}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="font-jost text-[26px] leading-tight text-black">{statusLabel}</p>
+                  {attendee.referralUnlocked ? (
+                    <span className="border border-[#121212] bg-[#e2ff51] px-2 py-0.5 font-space-mono text-[11px] font-bold uppercase text-black">
+                      VIP Ambassador · 3/3
+                    </span>
+                  ) : null}
+                </div>
                 {metaParts.length > 0 ? (
                   <p className="mt-1 font-space-mono text-[12px] text-black/65">
                     {metaParts.join(" · ")}
@@ -1184,7 +1248,7 @@ function PassPortal() {
                   onClick={() => open({ kind: "checkout", tier: "pro" })}
                   className="flex-1 whitespace-nowrap"
                 >
-                  Upgrade to Pro →
+                  {attendee.referralUnlocked ? "Upgrade to Pro (25% off) →" : "Upgrade to Pro →"}
                 </Button>
               ) : !freeMode && attendee.status === "free_live" && store.phase !== "waitlist" ? (
                 <Button
@@ -1205,10 +1269,67 @@ function PassPortal() {
                   Add to calendar
                 </Button>
               ) : null}
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setTab("details")}
+                className="whitespace-nowrap"
+              >
+                Share card →
+              </Button>
             </div>
           </div>
 
-          {/* Clean 2-tab workspace: Access vs. Details & Share */}
+          {/* 3/3 Referral Reward Progress / Unlocked Strip */}
+          {attendee.referralUnlocked ? (
+            <div className="border border-[#121212] bg-[#e2ff51] p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-space-mono text-[12px] font-bold uppercase text-black">
+                  ✓ 3/3 Ambassador Rewards Unlocked ({attendee.referralCount} referrals)
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadReferralBonusPackHtml(
+                      attendee.displayName || store.user?.displayName || "",
+                      store.summitYear,
+                    );
+                    store.toast("Bonus Starter Kit downloaded.", "success");
+                  }}
+                  className="cursor-pointer bg-[#121212] px-3 py-1.5 font-space-mono text-[11px] font-bold uppercase text-[#e2ff51] transition-colors hover:bg-[#6408cd] hover:text-white"
+                >
+                  Download Bonus Starter Kit →
+                </button>
+              </div>
+              <p className="mt-1.5 font-switzer text-[13px] leading-[1.35] text-black/85">
+                VIP Ambassador badge active on your Share Card
+                {!freeMode && attendee.status !== "paid_pro"
+                  ? " · Automatic 25% Pro pass reward discount ready at checkout."
+                  : "."}
+              </p>
+            </div>
+          ) : (
+            <div className="border border-black/15 bg-[#f4ebff]/55 p-3">
+              <div className="flex items-center justify-between font-space-mono text-[11px] uppercase text-black/75">
+                <span>Referral Reward Progress (VIP Badge · Starter Kit · 25% Off Pro)</span>
+                <span className="font-bold tabular-nums text-[#6408cd]">
+                  {Math.min(3, attendee.referralCount)}/3
+                </span>
+              </div>
+              <div className="mt-1.5 flex gap-1">
+                {[0, 1, 2].map((i) => (
+                  <span
+                    key={i}
+                    className={`h-[4px] flex-1 ${
+                      i < attendee.referralCount ? "bg-[#6408cd]" : "bg-black/15"
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Clean 2-tab workspace: Access vs. Share & Details */}
           <div
             role="tablist"
             aria-label="Pass sections"
@@ -1238,7 +1359,7 @@ function PassPortal() {
                   : "text-black/65 hover:text-black"
               }`}
             >
-              Share &amp; details
+              Share card &amp; details
             </button>
           </div>
 
@@ -1291,6 +1412,8 @@ function PassPortal() {
             </div>
           ) : (
             <div className="space-y-4 pt-1">
+              <ShareCardGenerator />
+
               {displayRefUrl ? (
                 <div>
                   <div className="flex items-center justify-between font-space-mono text-[12px] text-black/70">
@@ -1370,6 +1493,406 @@ function PassPortal() {
         </>
       )}
     </div>
+  );
+}
+
+function StudioCheckoutForm() {
+  const store = useSummit();
+  const { close, open } = useFlow();
+  const profile = useProfileState();
+  const [studioName, setStudioName] = useState(store.attendee.organization || "");
+  const [studioCountry, setStudioCountry] = useState(store.attendee.city || AEC_LOCATIONS[0]);
+  const [studioCity, setStudioCity] = useState(store.attendee.localCity || "");
+  const [tier, setTier] = useState<PaidTier>("standard");
+  const [quantity, setQuantity] = useState(3);
+  const [pending, setPending] = useState(false);
+  const [waitingPaystack, setWaitingPaystack] = useState(false);
+  const [error, setError] = useState("");
+  const [paystackMode, setPaystackMode] = useState<"paystack" | "sandbox" | null>(null);
+  const [authUrl, setAuthUrl] = useState("");
+  const [confirmedRef, setConfirmedRef] = useState("");
+
+  useEffect(() => {
+    fetch("/api/health")
+      .then((r) => r.json())
+      .then((data: { mode?: "paystack" | "sandbox" }) => {
+        if (data.mode) setPaystackMode(data.mode);
+      })
+      .catch(() => setPaystackMode("sandbox"));
+  }, []);
+
+  if (!store.configFlags.paymentsEnabled || store.phase === "waitlist") {
+    return (
+      <div className="space-y-4">
+        <p className="font-switzer text-[15px] leading-[1.45] text-black">
+          Direct team checkout opens alongside general registration. You can submit a studio group
+          inquiry below in the meantime.
+        </p>
+        <Button
+          type="button"
+          onClick={() => open({ kind: "inquiry", inquiryKind: "studio" })}
+          className="w-full"
+        >
+          Open studio group inquiry →
+        </Button>
+      </div>
+    );
+  }
+
+  const priceInfo = store.priceFor(tier);
+  const earlyBirdActive = Boolean(priceInfo?.earlyBird);
+  const ebAvail = earlyBirdActive ? Math.max(0, store.earlySeatsLeft(tier)) : 0;
+  const ebSeats = earlyBirdActive ? Math.min(quantity, ebAvail) : 0;
+  const regSeats = quantity - ebSeats;
+  const earlyUnit = tier === "standard" ? PRICES.standard.early : PRICES.pro.early;
+  const regUnit = store.regularPriceFor(tier);
+  const estimatedTotal = ebSeats * earlyUnit + regSeats * regUnit;
+
+  async function submitBulk(event: FormEvent) {
+    event.preventDefault();
+    if (!store.user) {
+      setError("Sign in with Google above first.");
+      return;
+    }
+    if (!profile.displayName.trim() || studioName.trim().length < 2) {
+      setError("Enter your full name and studio / firm name.");
+      return;
+    }
+    setError("");
+    setPending(true);
+    setWaitingPaystack(true);
+
+    try {
+      const idToken = await store.getIdToken();
+      if (!idToken) {
+        setError("Session expired. Sign in again.");
+        setPending(false);
+        setWaitingPaystack(false);
+        return;
+      }
+
+      const initRes = await fetch("/api/paystack/initialize", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          tier,
+          quantity,
+          earlyBird: earlyBirdActive,
+          studioName: studioName.trim(),
+          studioCountry,
+          studioCity: studioCity.trim() || studioCountry,
+          callbackOrigin: window.location.origin,
+        }),
+      });
+      const initData = (await initRes.json()) as {
+        error?: string;
+        mode?: "paystack" | "sandbox";
+        authorizationUrl?: string;
+        reference?: string;
+        chargeNgn?: number;
+        totalNgn?: number;
+        quantity?: number;
+        exp?: number;
+        signature?: string;
+      };
+
+      if (!initRes.ok || !initData.reference) {
+        setError(initData.error || "Unable to initialize studio bulk checkout.");
+        setPending(false);
+        setWaitingPaystack(false);
+        return;
+      }
+
+      if (initData.mode === "paystack" && initData.authorizationUrl) {
+        try {
+          window.sessionStorage.setItem(
+            "ctrlbuild.pendingProfile",
+            JSON.stringify({
+              tier,
+              quantity,
+              earlyBird: earlyBirdActive,
+              studioName: studioName.trim(),
+              studioCountry,
+              studioCity: studioCity.trim() || studioCountry,
+              profile: {
+                displayName: profile.displayName,
+                discipline: profile.discipline,
+                organization: studioName.trim(),
+                city: studioCountry,
+                localCity: studioCity.trim(),
+              },
+            }),
+          );
+        } catch {
+          /* ignore */
+        }
+        setAuthUrl(initData.authorizationUrl);
+        setPending(false);
+        return;
+      }
+
+      const verifyRes = await fetch("/api/paystack/verify", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          tier,
+          quantity,
+          reference: initData.reference,
+          chargeNgn: initData.chargeNgn,
+          totalNgn: initData.totalNgn,
+          exp: initData.exp,
+          signature: initData.signature,
+        }),
+      });
+      const verifyData = (await verifyRes.json()) as {
+        verified?: boolean;
+        mode?: "paystack" | "sandbox";
+        reference?: string;
+        chargeNgn?: number;
+        totalNgn?: number;
+        feeKobo?: number;
+        channel?: string;
+        paidAt?: string;
+        error?: string;
+      };
+
+      if (!verifyRes.ok || !verifyData.verified || !verifyData.reference || !verifyData.totalNgn) {
+        setError(verifyData.error || "Payment verification failed.");
+        setPending(false);
+        setWaitingPaystack(false);
+        return;
+      }
+
+      const saved = await store.completeVerifiedBulkPurchase({
+        tier,
+        quantity,
+        studioName: studioName.trim(),
+        studioCountry,
+        studioCity: studioCity.trim() || studioCountry,
+        chargeNgn: verifyData.chargeNgn,
+        totalNgn: verifyData.totalNgn,
+        feeKobo: verifyData.feeKobo,
+        orderMode: verifyData.mode === "paystack" ? "live" : "sandbox",
+        channel: verifyData.channel,
+        paidAt: verifyData.paidAt,
+        paymentReference: verifyData.reference,
+        earlyBird: earlyBirdActive,
+        profile: {
+          displayName: profile.displayName,
+          discipline: profile.discipline,
+          organization: studioName.trim(),
+          city: studioCountry,
+          localCity: studioCity.trim(),
+        },
+      });
+      if (saved) {
+        setConfirmedRef(verifyData.reference);
+        setWaitingPaystack(false);
+        store.toast(
+          `${studioName.trim()} (${quantity} passes) published to Participating Studios Wall!`,
+          "success",
+        );
+      }
+    } catch {
+      setError("Studio bulk checkout failed. Please try again.");
+      setWaitingPaystack(false);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  if (confirmedRef) {
+    return (
+      <div className="space-y-4">
+        <div className="border border-[#121212] bg-[#e2ff51] p-4">
+          <p className="font-space-mono text-[12px] font-bold uppercase text-black">
+            ✓ Participating Studio Listed
+          </p>
+          <p className="mt-1 font-jost text-[26px] leading-tight text-black">
+            {studioName} · {quantity} {tierName(tier)} passes
+          </p>
+          <p className="mt-2 font-space-mono text-[12px] text-black/80">
+            Reference: <strong>{confirmedRef}</strong> · Published to Participating Studios Wall
+          </p>
+        </div>
+        <Button type="button" onClick={() => open({ kind: "lookup" })} className="w-full">
+          Open My pass &amp; Share Card →
+        </Button>
+        <Button type="button" variant="outline" onClick={close} className="w-full">
+          Done
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <form onSubmit={submitBulk} noValidate className="space-y-4">
+      <div className="border border-[#6408cd]/35 bg-[#f4ebff] p-3.5">
+        <p className="font-space-mono text-[12px] font-bold uppercase text-[#6408cd]">
+          3–10 Team Passes · Auto-Listed on Studios Wall
+        </p>
+        <p className="mt-1 font-switzer text-[14px] text-black/80">
+          Pay once via Paystack for 3 to 10 passes and automatically publish{" "}
+          <strong>your studio name, city &amp; pass count</strong> on the public Participating
+          Studios Wall.
+        </p>
+      </div>
+
+      <GoogleAccountBar />
+
+      {store.user ? (
+        <div className="space-y-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block">
+              <span className="font-space-mono text-[12px] uppercase text-black/70">
+                Lead buyer name
+              </span>
+              <input
+                type="text"
+                required
+                maxLength={LIMITS.displayNameMax}
+                value={profile.displayName}
+                onChange={(e) => profile.setDisplayName(e.target.value)}
+                placeholder="Your full name"
+                className={`${INPUT} mt-1`}
+              />
+            </label>
+            <label className="block">
+              <span className="font-space-mono text-[12px] uppercase text-black/70">
+                Studio / Firm name
+              </span>
+              <input
+                type="text"
+                required
+                maxLength={140}
+                value={studioName}
+                onChange={(e) => setStudioName(e.target.value)}
+                placeholder="e.g. Studio Forma Lagos"
+                className={`${INPUT} mt-1`}
+              />
+            </label>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block">
+              <span className="font-space-mono text-[12px] uppercase text-black/70">Country</span>
+              <select
+                value={studioCountry}
+                onChange={(e) => setStudioCountry(e.target.value)}
+                className={`${INPUT} mt-1`}
+              >
+                {AEC_LOCATIONS.map((loc) => (
+                  <option key={loc} value={loc}>
+                    {loc}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="font-space-mono text-[12px] uppercase text-black/70">City</span>
+              <input
+                type="text"
+                maxLength={80}
+                value={studioCity}
+                onChange={(e) => setStudioCity(e.target.value)}
+                placeholder="e.g. Lagos, Nairobi, Accra"
+                className={`${INPUT} mt-1`}
+              />
+            </label>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block">
+              <span className="font-space-mono text-[12px] uppercase text-black/70">
+                Pass tier
+              </span>
+              <select
+                value={tier}
+                onChange={(e) => setTier(e.target.value as PaidTier)}
+                className={`${INPUT} mt-1`}
+              >
+                <option value="standard">Standard Pass</option>
+                <option value="pro">Pro Pass</option>
+              </select>
+            </label>
+
+            <label className="block">
+              <span className="font-space-mono text-[12px] uppercase text-black/70">
+                Team seats ({quantity})
+              </span>
+              <div className="mt-1 flex items-center border border-[#383838] bg-white">
+                <button
+                  type="button"
+                  onClick={() => setQuantity((q) => Math.max(3, q - 1))}
+                  className="px-3 py-2 font-space-mono text-[15px] font-bold hover:bg-[#f6f6f6]"
+                >
+                  −
+                </button>
+                <span className="flex-1 text-center font-space-mono text-[14px] font-bold tabular-nums">
+                  {quantity} seats
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setQuantity((q) => Math.min(10, q + 1))}
+                  className="px-3 py-2 font-space-mono text-[15px] font-bold hover:bg-[#f6f6f6]"
+                >
+                  +
+                </button>
+              </div>
+            </label>
+          </div>
+
+          <div className="border border-[#383838] bg-[#f9f9f9] p-3.5">
+            <div className="flex items-baseline justify-between">
+              <span className="font-space-mono text-[12px] uppercase text-black/70">
+                {quantity} × {tierName(tier)} passes
+              </span>
+              <span className="font-jost text-[28px] leading-none font-medium tabular-nums text-black">
+                {naira(estimatedTotal)}
+              </span>
+            </div>
+            <p className="mt-1 font-space-mono text-[11px] uppercase text-black/60">
+              {ebSeats > 0 ? `${ebSeats} early-bird` : ""}
+              {ebSeats > 0 && regSeats > 0 ? " + " : ""}
+              {regSeats > 0 ? `${regSeats} regular` : ""} · Verified in 1 Paystack payment
+            </p>
+          </div>
+        </div>
+      ) : null}
+
+      {waitingPaystack ? (
+        <p className="border border-black bg-[#e2ff52] px-3 py-2.5 font-space-mono text-[12px] font-bold uppercase text-black">
+          Waiting for Paystack. Don&apos;t close this page.
+        </p>
+      ) : null}
+
+      {error ? <ErrorNote>{error}</ErrorNote> : null}
+
+      {store.user ? (
+        authUrl ? (
+          <a
+            href={authUrl}
+            className="inline-flex w-full items-center justify-center bg-[#2c2c2c] px-4 py-3 font-space-grotesk text-[15px] font-bold text-[#e2ff51] hover:bg-black"
+          >
+            Continue to Paystack ({naira(estimatedTotal)}) →
+          </a>
+        ) : (
+          <Button type="submit" disabled={pending} className="w-full">
+            {pending
+              ? "Processing…"
+              : paystackMode === "sandbox"
+                ? `Pay ${naira(estimatedTotal)} for ${quantity} passes (Sandbox)`
+                : `Pay ${naira(estimatedTotal)} with Paystack`}
+          </Button>
+        )
+      ) : null}
+    </form>
   );
 }
 

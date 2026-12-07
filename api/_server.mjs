@@ -690,8 +690,41 @@ function estimatePaystackFeeKobo(amountNgn) {
   const waived = amountNgn < 2500 ? 0 : 1e4;
   return Math.min(2e5, Math.round(amountKobo * 0.015) + waived);
 }
+async function fetchVerifiedReferralCount(uid, bearerToken) {
+  if (!uid || !bearerToken) return 0;
+  try {
+    const { endpoint, collectionId } = runQueryEndpointFor("referrals");
+    const r = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${bearerToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: "referrerUid" },
+              op: "EQUAL",
+              value: { stringValue: uid }
+            }
+          },
+          limit: 25
+        }
+      })
+    });
+    if (!r.ok) return 0;
+    const rows = await r.json();
+    return rows.filter((row) => Boolean(row.document)).length;
+  } catch {
+    return 0;
+  }
+}
 function signSandboxTicket(payload) {
-  const canonical = `${payload.uid}|${payload.tier}|${payload.amountNgn}|${payload.totalNgn}|${payload.reference}|${payload.exp}`;
+  const qty = Math.max(1, Math.min(10, Math.floor(payload.quantity ?? 1)));
+  const disc = payload.referralDiscountApplied ? 1 : 0;
+  const canonical = `${payload.uid}|${payload.tier}|${payload.amountNgn}|${payload.totalNgn}|${qty}|${disc}|${payload.reference}|${payload.exp}`;
   return crypto.createHmac("sha256", RECEIPT_SECRET).update(canonical).digest("hex");
 }
 function verifySandboxTicket(payload, signature) {
@@ -906,18 +939,58 @@ function createApiApp() {
         res.status(400).json({ error: "Invalid pass tier." });
         return;
       }
+      const rawQty = Number(body.quantity ?? 1);
+      if (!Number.isInteger(rawQty) || rawQty !== 1 && (rawQty < 3 || rawQty > 10)) {
+        res.status(400).json({ error: "Select 1 individual pass or 3 to 10 studio bulk passes." });
+        return;
+      }
+      const quantity = rawQty;
+      const isBulk = quantity >= 3;
+      const studioName = typeof body.studioName === "string" ? body.studioName.trim().slice(0, 140) : "";
+      const studioCountry = typeof body.studioCountry === "string" ? body.studioCountry.trim().slice(0, 80) : "";
+      const studioCity = typeof body.studioCity === "string" ? body.studioCity.trim().slice(0, 80) : "";
+      if (isBulk && studioName.length < 2) {
+        res.status(400).json({ error: "Enter your studio or firm name for bulk checkout." });
+        return;
+      }
       const nowMs = Date.now();
       const ebStartsMs = liveCfg.earlyBirdStartsAt ? Date.parse(liveCfg.earlyBirdStartsAt) : NaN;
       const ebEndsMs = liveCfg.earlyBirdEndsAt ? Date.parse(liveCfg.earlyBirdEndsAt) : NaN;
       const withinWindow = (Number.isNaN(ebStartsMs) || nowMs >= ebStartsMs) && (Number.isNaN(ebEndsMs) || nowMs <= ebEndsMs);
       const earlyBird = Boolean(body.earlyBird) && withinWindow;
-      const alreadyPaidNgn = typeof body.alreadyPaidNgn === "number" ? body.alreadyPaidNgn : 0;
-      const { chargeNgn, totalNgn } = computeServerPricing(tier, earlyBird, alreadyPaidNgn, liveCfg);
-      const reference = `CB_${tier.toUpperCase()}_${Date.now()}_${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+      const alreadyPaidNgn = !isBulk && typeof body.alreadyPaidNgn === "number" ? body.alreadyPaidNgn : 0;
+      let chargeNgn = 0;
+      let totalNgn = 0;
+      let referralDiscountApplied = false;
+      if (isBulk) {
+        const ebAvail = tier === "standard" ? liveCfg.standardEbRemaining : liveCfg.proEbRemaining;
+        const tierEarly = tier === "standard" ? liveCfg.standardEarlyPrice : liveCfg.proEarlyPrice;
+        const tierReg = tier === "standard" ? liveCfg.standardRegularPrice : liveCfg.proRegularPrice;
+        const ebSeats = earlyBird ? Math.min(quantity, Math.max(0, ebAvail)) : 0;
+        const regSeats = quantity - ebSeats;
+        chargeNgn = ebSeats * tierEarly + regSeats * tierReg;
+        totalNgn = chargeNgn;
+      } else {
+        const base = computeServerPricing(tier, earlyBird, alreadyPaidNgn, liveCfg);
+        chargeNgn = base.chargeNgn;
+        totalNgn = base.totalNgn;
+        if (tier === "pro" && req.rawToken) {
+          const refCount = await fetchVerifiedReferralCount(user.uid, req.rawToken);
+          if (refCount >= 3) {
+            referralDiscountApplied = true;
+            const discountedCharge = Math.max(100, Math.round(chargeNgn * 0.75));
+            const minDiscountedTotal = Math.max(100, Math.round(liveCfg.proEarlyPrice * 0.75));
+            const safePrior = Math.max(0, Math.floor(alreadyPaidNgn));
+            chargeNgn = discountedCharge;
+            totalNgn = safePrior > 0 ? Math.max(minDiscountedTotal, safePrior + discountedCharge) : discountedCharge;
+          }
+        }
+      }
+      const reference = `CB_${isBulk ? "BULK_" : ""}${tier.toUpperCase()}_${Date.now()}_${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
       const paystackKey = process.env.PAYSTACK_SECRET_KEY;
       if (paystackKey) {
         const origin = safeCallbackOrigin(body.callbackOrigin, req);
-        const callbackUrl = origin ? `${origin}/?paystack_ref=${encodeURIComponent(reference)}&tier=${tier}` : void 0;
+        const callbackUrl = origin ? `${origin}/?paystack_ref=${encodeURIComponent(reference)}&tier=${tier}&qty=${quantity}` : void 0;
         try {
           const response = await fetch("https://api.paystack.co/transaction/initialize", {
             method: "POST",
@@ -934,10 +1007,15 @@ function createApiApp() {
               metadata: {
                 uid: user.uid,
                 tier,
+                quantity,
                 earlyBird,
                 chargeNgn,
                 totalNgn,
-                isUpgrade: tier === "pro" && alreadyPaidNgn > 0
+                referralDiscountApplied,
+                studioName: isBulk ? studioName : void 0,
+                studioCountry: isBulk ? studioCountry : void 0,
+                studioCity: isBulk ? studioCity : void 0,
+                isUpgrade: !isBulk && tier === "pro" && alreadyPaidNgn > 0
               }
             })
           });
@@ -953,7 +1031,9 @@ function createApiApp() {
             reference: data.data.reference || reference,
             authorizationUrl: data.data.authorization_url,
             chargeNgn,
-            totalNgn
+            totalNgn,
+            quantity,
+            referralDiscountApplied
           });
           return;
         } catch {
@@ -967,6 +1047,8 @@ function createApiApp() {
         tier,
         amountNgn: chargeNgn,
         totalNgn,
+        quantity,
+        referralDiscountApplied,
         reference,
         exp
       });
@@ -975,6 +1057,8 @@ function createApiApp() {
         reference,
         chargeNgn,
         totalNgn,
+        quantity,
+        referralDiscountApplied,
         exp,
         signature
       });
@@ -1018,7 +1102,18 @@ function createApiApp() {
             res.status(400).json({ error: "Summit is in Free Access mode \u2014 no payment is required." });
             return;
           }
-          const minExpected = tier === "standard" ? liveCfg.standardEarlyPrice : liveCfg.proEarlyPrice;
+          const rawMetaQty = Number(tx.metadata?.quantity ?? body.quantity ?? 1);
+          const quantity2 = Number.isInteger(rawMetaQty) && rawMetaQty >= 3 && rawMetaQty <= 10 ? rawMetaQty : 1;
+          let referralDiscountApplied2 = Boolean(tx.metadata?.referralDiscountApplied);
+          if (referralDiscountApplied2 && tier === "pro" && quantity2 === 1 && req.rawToken) {
+            const refCount = await fetchVerifiedReferralCount(user.uid, req.rawToken);
+            if (refCount < 3) referralDiscountApplied2 = false;
+          } else {
+            referralDiscountApplied2 = false;
+          }
+          const tierEarly = tier === "standard" ? liveCfg.standardEarlyPrice : liveCfg.proEarlyPrice;
+          const minUnit = referralDiscountApplied2 ? Math.round(tierEarly * 0.75) : tierEarly;
+          const minExpected = minUnit * quantity2;
           const paidNgn = Math.floor((tx.amount || 0) / 100);
           const metaTotal = Number(tx.metadata?.totalNgn);
           const totalNgn2 = Number.isFinite(metaTotal) && metaTotal >= minExpected ? Math.floor(metaTotal) : paidNgn;
@@ -1033,6 +1128,11 @@ function createApiApp() {
             reference,
             chargeNgn: paidNgn,
             totalNgn: totalNgn2,
+            quantity: quantity2,
+            referralDiscountApplied: referralDiscountApplied2,
+            studioName: tx.metadata?.studioName || void 0,
+            studioCountry: tx.metadata?.studioCountry || void 0,
+            studioCity: tx.metadata?.studioCity || void 0,
             feeKobo,
             channel: tx.channel || "card",
             paidAt: tx.paid_at || (/* @__PURE__ */ new Date()).toISOString()
@@ -1045,10 +1145,22 @@ function createApiApp() {
       }
       const chargeNgn = typeof body.chargeNgn === "number" ? Math.floor(body.chargeNgn) : 0;
       const totalNgn = typeof body.totalNgn === "number" ? Math.floor(body.totalNgn) : 0;
+      const rawQty = Number(body.quantity ?? 1);
+      const quantity = Number.isInteger(rawQty) && rawQty >= 3 && rawQty <= 10 ? rawQty : 1;
+      const referralDiscountApplied = Boolean(body.referralDiscountApplied);
       const exp = typeof body.exp === "number" ? body.exp : 0;
       const signature = typeof body.signature === "string" ? body.signature : "";
       if (!verifySandboxTicket(
-        { uid: user.uid, tier, amountNgn: chargeNgn, totalNgn, reference, exp },
+        {
+          uid: user.uid,
+          tier,
+          amountNgn: chargeNgn,
+          totalNgn,
+          quantity,
+          referralDiscountApplied,
+          reference,
+          exp
+        },
         signature
       )) {
         res.status(403).json({ error: "Invalid or expired sandbox payment token." });
@@ -1060,6 +1172,8 @@ function createApiApp() {
         reference,
         chargeNgn,
         totalNgn,
+        quantity,
+        referralDiscountApplied,
         feeKobo: estimatePaystackFeeKobo(chargeNgn),
         channel: "card",
         paidAt: (/* @__PURE__ */ new Date()).toISOString()
@@ -8771,7 +8885,8 @@ Sign in to My Pass to access your links and schedule.
           "orders",
           "referrals",
           "referralCodes",
-          "nextEdition"
+          "nextEdition",
+          "publicStats"
         );
       }
       if (scopes.inquiriesAndPartners) {
@@ -8897,6 +9012,85 @@ Sign in to My Pass to access your links and schedule.
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Failed to run clean database reset.";
+        res.status(500).json({ error: msg });
+      }
+    }
+  );
+  app.post(
+    "/api/admin/community/rebuild",
+    requireAdminRoles(["owner", "ops"]),
+    async (req, res) => {
+      const token = req.rawToken;
+      if (!token) {
+        res.status(401).json({ error: "Bearer token required." });
+        return;
+      }
+      try {
+        const [registrations, referrals] = await Promise.all([
+          fsListCollection("registrations", token, 2e3),
+          fsListCollection("referrals", token, 5e3)
+        ]);
+        const refCountsByUid = /* @__PURE__ */ new Map();
+        for (const r of referrals) {
+          const rUid = String(r.referrerUid || "");
+          if (rUid) refCountsByUid.set(rUid, (refCountsByUid.get(rUid) || 0) + 1);
+        }
+        const countryCounts = {};
+        const cityCounts = {};
+        const leaderboardCandidates = [];
+        let totalRegistrations = 0;
+        for (const reg of registrations) {
+          if (reg.anonymised) continue;
+          totalRegistrations += 1;
+          const country = String(reg.city || "Nigeria").trim().slice(0, 80) || "Nigeria";
+          const cityLabel = String(reg.localCity || reg.city || "Nigeria").trim().slice(0, 80) || country;
+          countryCounts[country] = (countryCounts[country] || 0) + 1;
+          cityCounts[cityLabel] = (cityCounts[cityLabel] || 0) + 1;
+          const count = refCountsByUid.get(String(reg.uid || "")) || 0;
+          const code = String(reg.referralCode || "").trim();
+          const rawName = String(reg.displayName || "Builder").trim();
+          const parts = rawName.split(/\s+/).filter(Boolean);
+          const alias = parts.length > 1 ? `${parts[0].slice(0, 18)} ${parts[parts.length - 1][0].toUpperCase()}.` : (parts[0] || "Builder").slice(0, 20);
+          if (code && count > 0) {
+            leaderboardCandidates.push({
+              code,
+              alias: alias.replace(/@/g, ""),
+              discipline: String(reg.discipline || "AEC Builder").slice(0, 48),
+              country,
+              referralCount: count
+            });
+          }
+        }
+        leaderboardCandidates.sort((a, b) => b.referralCount - a.referralCount);
+        const topLeaderboard = leaderboardCandidates.slice(0, 10);
+        const writeRes = await fsCommitWrites(
+          [
+            {
+              docPath: "publicStats/community",
+              data: {
+                totalRegistrations,
+                countryCounts,
+                cityCounts,
+                leaderboard: topLeaderboard
+              },
+              serverTimeFields: ["updatedAt"]
+            }
+          ],
+          token
+        );
+        if (!writeRes.ok) {
+          res.status(500).json({ error: writeRes.error || "Failed rebuilding community stats." });
+          return;
+        }
+        res.json({
+          ok: true,
+          totalRegistrations,
+          countryCounts,
+          cityCounts,
+          leaderboard: topLeaderboard
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed rebuilding community stats.";
         res.status(500).json({ error: msg });
       }
     }
